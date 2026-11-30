@@ -1,18 +1,211 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import {
-  REFRESH_COOKIE_NAME,
-  PERMISSIONS_POLICY_HEADER,
-  PRODUCTION_CSP_HEADER,
-  sealRefreshToken,
-  openRefreshToken,
-  parseCookies,
-  isSecureCookieContext,
-  buildRefreshCookieHeader,
-  buildClearRefreshCookieHeader,
-  buildOAuthCallbackHtml,
-} from '../src/lib/server/authSecurity';
+
+// ============================================================================
+// Self-contained security helpers (zero relative imports so Vercel Node ESM
+// serverless runtime never fails with ERR_MODULE_NOT_FOUND / FUNCTION_INVOCATION_FAILED)
+// ============================================================================
+
+const REFRESH_COOKIE_NAME = 'levelup_g_rt';
+const REFRESH_COOKIE_PATH = '/api/auth/google';
+const REFRESH_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 180; // 180 days
+
+const PERMISSIONS_POLICY_HEADER =
+  'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
+
+const PRODUCTION_CSP_HEADER = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.googleapis.com",
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self' data:",
+  "img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com https://lh3.googleusercontent.com",
+  "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://oauth2.googleapis.com https://accounts.google.com https://levelupstudy.vercel.app wss://*.firebaseio.com",
+  "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.google.com",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self' https://accounts.google.com",
+].join('; ');
+
+function escapeHtml(input: string): string {
+  return String(input)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeJsonForScript(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function deriveCookieKey(secretMaterial: string): Buffer {
+  const trimmed = secretMaterial.trim();
+  if (!trimmed) {
+    throw new Error('Missing cookie encryption key material');
+  }
+  return crypto.createHash('sha256').update(`levelup-g-rt-aes256gcm-v1:${trimmed}`).digest();
+}
+
+function sealRefreshToken(refreshToken: string, secretMaterial: string): string {
+  const key = deriveCookieKey(secretMaterial);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const plaintext = Buffer.from(JSON.stringify({ rt: refreshToken, v: 1 }), 'utf8');
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return [
+    'v1',
+    iv.toString('base64url'),
+    authTag.toString('base64url'),
+    ciphertext.toString('base64url'),
+  ].join('.');
+}
+
+function openRefreshToken(cookieValue: string, secretMaterial: string): string | null {
+  if (!cookieValue || typeof cookieValue !== 'string' || !secretMaterial.trim()) {
+    return null;
+  }
+  try {
+    const parts = cookieValue.split('.');
+    if (parts.length !== 4 || parts[0] !== 'v1') return null;
+    const iv = Buffer.from(parts[1], 'base64url');
+    const authTag = Buffer.from(parts[2], 'base64url');
+    const ciphertext = Buffer.from(parts[3], 'base64url');
+    if (iv.length !== 12 || authTag.length !== 16 || ciphertext.length === 0) return null;
+
+    const key = deriveCookieKey(secretMaterial);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(authTag);
+    const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    const parsed = JSON.parse(plaintext);
+    if (parsed && parsed.v === 1 && typeof parsed.rt === 'string' && parsed.rt.length > 0) {
+      return parsed.rt;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader || typeof cookieHeader !== 'string') return result;
+  for (const pair of cookieHeader.split(';')) {
+    const idx = pair.indexOf('=');
+    if (idx <= 0) continue;
+    const key = pair.slice(0, idx).trim();
+    const rawVal = pair.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(rawVal);
+    } catch {
+      result[key] = rawVal;
+    }
+  }
+  return result;
+}
+
+function isSecureCookieContext(protoHeader?: string, hostHeader?: string): boolean {
+  const proto = (protoHeader || '').split(',')[0].trim().toLowerCase();
+  const host = (hostHeader || '').split(',')[0].split(':')[0].trim().toLowerCase();
+  if (proto === 'http' && (host === 'localhost' || host === '127.0.0.1')) {
+    return false;
+  }
+  return true;
+}
+
+function buildRefreshCookieHeader(sealedValue: string, isSecure: boolean): string {
+  const base = `${REFRESH_COOKIE_NAME}=${encodeURIComponent(sealedValue)}; HttpOnly; Path=${REFRESH_COOKIE_PATH}; Max-Age=${REFRESH_COOKIE_MAX_AGE_SECONDS}`;
+  if (isSecure) {
+    return `${base}; Secure; SameSite=None; Partitioned`;
+  }
+  return `${base}; SameSite=Lax`;
+}
+
+function buildClearRefreshCookieHeader(isSecure: boolean): string {
+  const base = `${REFRESH_COOKIE_NAME}=; HttpOnly; Path=${REFRESH_COOKIE_PATH}; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+  if (isSecure) {
+    return `${base}; Secure; SameSite=None; Partitioned`;
+  }
+  return `${base}; SameSite=Lax`;
+}
+
+function buildOAuthCallbackHtml(params: {
+  authCode: string;
+  authError: string;
+  authState: string;
+  callbackPath: string;
+}): string {
+  const { authCode, authError, authState, callbackPath } = params;
+  const safeErrorDisplay = authError
+    ? `Authentication error: ${escapeHtml(authError)}`
+    : 'Authentication successful! Closing window...';
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Connecting Google Account...</title>
+</head>
+<body style="font-family: system-ui, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; background: #09090b; color: #f4f4f5;">
+  <div style="text-align: center; max-width: 400px; padding: 20px;">
+    <h3 style="margin-bottom: 8px;">LevelUp Study</h3>
+    <p style="color: #a1a1aa; font-size: 14px;">${safeErrorDisplay}</p>
+  </div>
+  <script>
+    (function() {
+      var callbackRedirectUri = window.location.origin + ${safeJsonForScript(callbackPath)};
+      var authCode = ${safeJsonForScript(authCode)};
+      var authError = ${safeJsonForScript(authError)};
+      var authState = ${safeJsonForScript(authState)};
+      var payload = {
+        type: 'GOOGLE_AUTH_CALLBACK',
+        code: authCode,
+        error: authError,
+        state: authState,
+        redirectUri: callbackRedirectUri
+      };
+      var sentToOpener = false;
+      if (window.opener && window.opener !== window) {
+        try {
+          window.opener.postMessage(payload, window.location.origin);
+          sentToOpener = true;
+        } catch(e) {}
+      }
+      try {
+        var bc = new BroadcastChannel('levelup_google_auth');
+        bc.postMessage(payload);
+        bc.close();
+      } catch(e) {}
+      if (sentToOpener) {
+        setTimeout(function() { window.close(); }, 200);
+      } else {
+        var qs = authError
+          ? 'google_auth_error=' + encodeURIComponent(authError)
+          : 'google_auth_code=' + encodeURIComponent(authCode);
+        if (authState) {
+          qs += '&google_auth_state=' + encodeURIComponent(authState);
+        }
+        window.location.href = '/?' + qs;
+      }
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+// ============================================================================
+// OAuth Client Discovery & Request Handler
+// ============================================================================
 
 interface OAuthClientRecord {
   clientId: string;
@@ -305,13 +498,17 @@ export default async function handler(
       return;
     }
 
-    const host =
+    const rawHost =
       (typeof req.headers['x-forwarded-host'] === 'string' && req.headers['x-forwarded-host']) ||
-      req.headers.host ||
+      (typeof req.headers.host === 'string' && req.headers.host) ||
       'levelupstudy.vercel.app';
-    const proto =
+    const host = rawHost.split(',')[0].trim() || 'levelupstudy.vercel.app';
+
+    const rawProto =
       (typeof req.headers['x-forwarded-proto'] === 'string' && req.headers['x-forwarded-proto']) ||
       'https';
+    const proto = rawProto.split(',')[0].trim() === 'http' ? 'http' : 'https';
+
     const isSecure = isSecureCookieContext(proto, host);
     const parsedUrl = new URL(req.url || '/', `${proto}://${host}`);
     const pathname = parsedUrl.pathname.replace(/\/+$/, '') || '/';
@@ -439,7 +636,8 @@ export default async function handler(
         });
       }
 
-      const cookies = parseCookies(req.headers.cookie);
+      const cookieHeader = typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined;
+      const cookies = parseCookies(cookieHeader);
       const cookieRefreshToken = cookies[REFRESH_COOKIE_NAME]
         ? openRefreshToken(cookies[REFRESH_COOKIE_NAME], getCookieSecretMaterial(activeClient))
         : null;

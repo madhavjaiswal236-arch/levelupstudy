@@ -283,4 +283,45 @@ describe('Operation Fortress security & reliability regressions', () => {
       'Physics - Rotational Motion (Day 1)'
     );
   });
+
+  it('Vercel api/index.ts handler runs cleanly as a self-contained ESM function', async () => {
+    const { default: apiHandler } = await import('../../api/index');
+
+    const invoke = async (method: string, url: string, headers: Record<string, string> = {}) => {
+      let status = 200;
+      const outHeaders: Record<string, string> = {};
+      let body = '';
+      const req: any = { method, url, headers: { host: 'levelupstudy.vercel.app', ...headers } };
+      const res: any = {
+        get statusCode() { return status; },
+        set statusCode(v: number) { status = v; },
+        setHeader(k: string, v: string) { outHeaders[k.toLowerCase()] = String(v); },
+        end(chunk?: string) { if (chunk) body += chunk; },
+      };
+      await apiHandler(req, res);
+      return { status, headers: outHeaders, body };
+    };
+
+    const health = await invoke('GET', '/api/health');
+    expect(health.status).toBe(200);
+    expect(JSON.parse(health.body).status).toBe('ok');
+
+    const cfg = await invoke('GET', '/api/auth/google/config?origin=https://levelupstudy.vercel.app', {
+      'x-forwarded-host': 'levelupstudy.vercel.app, proxy.internal',
+      'x-forwarded-proto': 'https, http',
+    });
+    expect(cfg.status).toBe(200);
+    expect(JSON.parse(cfg.body).clientId).toBeTruthy();
+
+    const cb = await invoke('GET', '/api/auth/google/callback?error=%3Cscript%3E1%3C/script%3E&state=lu_oauth_test');
+    expect(cb.status).toBe(200);
+    expect(cb.body).not.toContain('<script>1</script>');
+    expect(cb.body).toContain('&lt;script&gt;1&lt;/script&gt;');
+
+    const logoutRes = await invoke('POST', '/api/auth/google/logout', {
+      origin: 'https://levelupstudy.vercel.app',
+    });
+    expect(logoutRes.status).toBe(200);
+    expect(logoutRes.headers['set-cookie']).toContain('Max-Age=0');
+  });
 });
