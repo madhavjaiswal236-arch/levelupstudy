@@ -8,6 +8,11 @@ import {
   auth,
 } from "@/lib/firebase";
 import { reconcileState, hasMeaningfulUserData } from "@/lib/sync/reconciliation";
+import {
+  isSensitiveStorageKey,
+  stripSensitiveStorageKeys,
+  validateAndSanitizeBackupPayload,
+} from "@/lib/sync/backupSchema";
 import React, {
   createContext,
   useContext,
@@ -25,7 +30,7 @@ import { reconstructPlanFromTodos } from "@/lib/backlog/engine";
 import { getLevelFromXp, getLocalDateString, isCurrentDayTask, getLogicalDate, setCachedRolloverTime } from "@/lib/utils";
 export { getLogicalDate, setCachedRolloverTime };
 import { sanitizeAndHealTodos, getActiveStudyBlock, calculateNextAvailableStudySlot } from "@/lib/studyBlock";
-import { deleteCalendarEvent, deleteGoogleTask } from "@/lib/calendar";
+import { deleteCalendarEvent, deleteGoogleTask, resetStudyCalendarCache } from "@/lib/calendar";
 import { StudentScheduleProfile, DEFAULT_SCHEDULE_PROFILE } from "@/lib/coach/student-model/profile";
 export type { StudentScheduleProfile };
 import { Preferences } from "@capacitor/preferences";
@@ -325,7 +330,7 @@ interface AppState {
     chapterName: string,
     updates: Partial<Chapter>,
   ) => void;
-  resetApp: () => void;
+  resetApp: () => Promise<boolean>;
   logoutUser: () => Promise<void>;
   firebaseUser: import("firebase/auth").User | null;
   setFirebaseUser: React.Dispatch<
@@ -582,8 +587,111 @@ export const calculate8HourGoalXp = (
   return { goalXp, daysRemaining, totalHours };
 };
 
-const BACKUP_STORAGE_KEY = `${LOCAL_STORAGE_KEY}_backup`;
-const VAULT_STORAGE_KEY = `${LOCAL_STORAGE_KEY}_vault`;
+const ACTIVE_NAMESPACE_KEY = "levelup_active_uid";
+const LEGACY_OWNER_UID_KEY = "levelup_legacy_migrated_uid";
+
+export interface ScopedStorageKeys {
+  namespace: string;
+  primary: string;
+  backup: string;
+  vault: string;
+  backlogPlan: string;
+  scheduleProfile: string;
+  extendedSettings: string;
+  appStartDate: string;
+}
+
+export function getScopedStorageKeys(uid?: string | null): ScopedStorageKeys {
+  const ns = uid && /^[A-Za-z0-9_-]{3,128}$/.test(uid) ? uid : "guest";
+  return {
+    namespace: ns,
+    primary: `${LOCAL_STORAGE_KEY}_${ns}`,
+    backup: `${LOCAL_STORAGE_KEY}_backup_${ns}`,
+    vault: `${LOCAL_STORAGE_KEY}_vault_${ns}`,
+    backlogPlan: `jee_tracker_backlog_plan_${ns}`,
+    scheduleProfile: `LEVELUP_SCHEDULE_PROFILE_${ns}`,
+    extendedSettings: `app_settings_extended_${ns}`,
+    appStartDate: `levelup_app_start_date_${ns}`,
+  };
+}
+
+function getPersistedActiveNamespace(): string {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const saved = localStorage.getItem(ACTIVE_NAMESPACE_KEY);
+      if (saved && (saved === "guest" || /^[A-Za-z0-9_-]{3,128}$/.test(saved))) {
+        return saved;
+      }
+    }
+  } catch {}
+  return "guest";
+}
+
+function setPersistedActiveNamespace(ns: string) {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      localStorage.setItem(ACTIVE_NAMESPACE_KEY, ns);
+    }
+  } catch {}
+}
+
+/**
+ * One-time safe migration of pre-namespaced legacy keys into the claiming UID namespace.
+ * Never migrates legacy keys to a second distinct account (FORT-001).
+ */
+export function migrateLegacyUnscopedDataToNamespace(targetUid: string): boolean {
+  if (typeof window === "undefined" || !window.localStorage) return false;
+  const keys = getScopedStorageKeys(targetUid);
+  try {
+    // If target namespace already has real data, never overwrite it
+    const existingScoped =
+      safeParseLocalKey(keys.primary) ||
+      safeParseLocalKey(keys.backup) ||
+      safeParseLocalKey(keys.vault);
+    if (existingScoped && hasMeaningfulUserData(existingScoped)) {
+      return false;
+    }
+
+    const claimedBy = localStorage.getItem(LEGACY_OWNER_UID_KEY);
+    if (claimedBy && claimedBy !== targetUid) {
+      return false;
+    }
+
+    const legacyCandidates = [
+      safeParseLocalKey(LOCAL_STORAGE_KEY),
+      safeParseLocalKey(`${LOCAL_STORAGE_KEY}_backup`),
+      safeParseLocalKey(`${LOCAL_STORAGE_KEY}_vault`),
+    ].filter(Boolean);
+
+    const legacyBest = legacyCandidates.find((c) => hasMeaningfulUserData(c));
+    if (!legacyBest) return false;
+
+    const legacyJson = JSON.stringify(legacyBest);
+    localStorage.setItem(keys.primary, legacyJson);
+    localStorage.setItem(keys.backup, legacyJson);
+    localStorage.setItem(keys.vault, legacyJson);
+
+    const legacyPlan = localStorage.getItem("jee_tracker_backlog_plan");
+    if (legacyPlan) localStorage.setItem(keys.backlogPlan, legacyPlan);
+    const legacySchedule = localStorage.getItem("LEVELUP_SCHEDULE_PROFILE");
+    if (legacySchedule) localStorage.setItem(keys.scheduleProfile, legacySchedule);
+    const legacyExt = localStorage.getItem("app_settings_extended");
+    if (legacyExt) localStorage.setItem(keys.extendedSettings, legacyExt);
+    const legacyStart = localStorage.getItem("levelup_app_start_date");
+    if (legacyStart) localStorage.setItem(keys.appStartDate, legacyStart);
+
+    // Record owner and remove unscoped legacy copies so another account can never inherit them
+    if (targetUid !== "guest") {
+      localStorage.setItem(LEGACY_OWNER_UID_KEY, targetUid);
+      localStorage.removeItem(LOCAL_STORAGE_KEY);
+      localStorage.removeItem(`${LOCAL_STORAGE_KEY}_backup`);
+      localStorage.removeItem(`${LOCAL_STORAGE_KEY}_vault`);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   taskReminders: true,
@@ -613,22 +721,40 @@ function safeParseLocalKey(key: string): any | null {
   }
 }
 
-function readBestLocalSnapshot(): any | null {
+function readBestLocalSnapshot(uid?: string | null): any | null {
+  const keys = getScopedStorageKeys(uid);
   const candidates = [
-    safeParseLocalKey(LOCAL_STORAGE_KEY),
-    safeParseLocalKey(BACKUP_STORAGE_KEY),
-    safeParseLocalKey(VAULT_STORAGE_KEY),
+    safeParseLocalKey(keys.primary),
+    safeParseLocalKey(keys.backup),
+    safeParseLocalKey(keys.vault),
   ].filter(Boolean);
+
+  // If no scoped data exists yet for guest and legacy has never been claimed by an account, read legacy safely
+  if (candidates.length === 0 && typeof window !== "undefined" && window.localStorage) {
+    const claimedBy = localStorage.getItem(LEGACY_OWNER_UID_KEY);
+    if (!claimedBy || (uid && claimedBy === uid)) {
+      const legacyCandidates = [
+        safeParseLocalKey(LOCAL_STORAGE_KEY),
+        safeParseLocalKey(`${LOCAL_STORAGE_KEY}_backup`),
+        safeParseLocalKey(`${LOCAL_STORAGE_KEY}_vault`),
+      ].filter(Boolean);
+      if (legacyCandidates.length > 0) {
+        candidates.push(...legacyCandidates);
+      }
+    }
+  }
 
   if (candidates.length === 0) return null;
 
   // Prefer the first snapshot that contains actual user data so an accidental empty primary key
-  // automatically self-heals from _backup or _vault.
+  // automatically self-heals from _backup or _vault within the same user namespace.
   const best = candidates.find((c) => hasMeaningfulUserData(c)) || candidates[0];
 
   if (!best.backlogPlan && typeof window !== "undefined") {
     try {
-      const backupPlanStr = localStorage.getItem("jee_tracker_backlog_plan");
+      const backupPlanStr =
+        localStorage.getItem(keys.backlogPlan) ||
+        (!localStorage.getItem(LEGACY_OWNER_UID_KEY) ? localStorage.getItem("jee_tracker_backlog_plan") : null);
       if (backupPlanStr) {
         best.backlogPlan = JSON.parse(backupPlanStr);
       }
@@ -638,9 +764,10 @@ function readBestLocalSnapshot(): any | null {
   return best;
 }
 
-function hasExistingLocalUserDataOnDisk(): boolean {
-  const keys = [LOCAL_STORAGE_KEY, BACKUP_STORAGE_KEY, VAULT_STORAGE_KEY];
-  for (const key of keys) {
+function hasExistingLocalUserDataOnDisk(uid?: string | null): boolean {
+  const keys = getScopedStorageKeys(uid);
+  const keyList = [keys.primary, keys.backup, keys.vault];
+  for (const key of keyList) {
     const parsed = safeParseLocalKey(key);
     if (parsed && hasMeaningfulUserData(parsed)) {
       return true;
@@ -650,19 +777,8 @@ function hasExistingLocalUserDataOnDisk(): boolean {
 }
 
 let idleBackupHandle: any = null;
-function scheduleIdleBackupWrite(jsonString: string, updateVault: boolean) {
-  if (typeof window === "undefined" || !window.localStorage) return;
-  const writeBackups = () => {
-    idleBackupHandle = null;
-    try {
-      localStorage.setItem(BACKUP_STORAGE_KEY, jsonString);
-      if (updateVault) {
-        localStorage.setItem(VAULT_STORAGE_KEY, jsonString);
-      }
-    } catch {}
-  };
-
-  if (idleBackupHandle !== null) {
+function cancelPendingIdleBackupWrite() {
+  if (idleBackupHandle !== null && typeof window !== "undefined") {
     if (typeof (window as any).cancelIdleCallback === "function") {
       (window as any).cancelIdleCallback(idleBackupHandle);
     } else {
@@ -670,6 +786,21 @@ function scheduleIdleBackupWrite(jsonString: string, updateVault: boolean) {
     }
     idleBackupHandle = null;
   }
+}
+
+function scheduleIdleBackupWrite(jsonString: string, updateVault: boolean, keys: ScopedStorageKeys) {
+  if (typeof window === "undefined" || !window.localStorage) return;
+  const writeBackups = () => {
+    idleBackupHandle = null;
+    try {
+      localStorage.setItem(keys.backup, jsonString);
+      if (updateVault) {
+        localStorage.setItem(keys.vault, jsonString);
+      }
+    } catch {}
+  };
+
+  cancelPendingIdleBackupWrite();
 
   if (typeof (window as any).requestIdleCallback === "function") {
     idleBackupHandle = (window as any).requestIdleCallback(writeBackups, { timeout: 1500 });
@@ -681,11 +812,13 @@ function scheduleIdleBackupWrite(jsonString: string, updateVault: boolean) {
 function safePersistLocalState(
   stateObj: any,
   preSerializedJson?: string,
-  options?: { forceAllowEmpty?: boolean; immediateBackup?: boolean }
+  options?: { forceAllowEmpty?: boolean; immediateBackup?: boolean; uid?: string | null }
 ): string | null {
+  const effectiveUid = options?.uid !== undefined ? options.uid : getPersistedActiveNamespace();
+  const keys = getScopedStorageKeys(effectiveUid === "guest" ? null : effectiveUid);
   const meaningful = hasMeaningfulUserData(stateObj);
   if (!meaningful && !options?.forceAllowEmpty && !Capacitor.isNativePlatform()) {
-    if (hasExistingLocalUserDataOnDisk()) {
+    if (hasExistingLocalUserDataOnDisk(effectiveUid === "guest" ? null : effectiveUid)) {
       console.warn(
         "[Local-First Guard] Blocked empty state from overwriting existing local user data."
       );
@@ -696,17 +829,17 @@ function safePersistLocalState(
   const jsonString = preSerializedJson || JSON.stringify(stateObj);
 
   if (Capacitor.isNativePlatform()) {
-    Preferences.set({ key: LOCAL_STORAGE_KEY, value: jsonString }).catch(() => {});
+    Preferences.set({ key: keys.primary, value: jsonString }).catch(() => {});
   } else if (typeof window !== "undefined" && window.localStorage) {
     try {
-      localStorage.setItem(LOCAL_STORAGE_KEY, jsonString);
+      localStorage.setItem(keys.primary, jsonString);
       if (options?.immediateBackup) {
-        localStorage.setItem(BACKUP_STORAGE_KEY, jsonString);
+        localStorage.setItem(keys.backup, jsonString);
         if (meaningful) {
-          localStorage.setItem(VAULT_STORAGE_KEY, jsonString);
+          localStorage.setItem(keys.vault, jsonString);
         }
       } else {
-        scheduleIdleBackupWrite(jsonString, meaningful);
+        scheduleIdleBackupWrite(jsonString, meaningful, keys);
       }
     } catch (e) {
       console.warn("[Local-First Guard] localStorage write warning:", e);
@@ -903,12 +1036,67 @@ function normalizeParsedLocalState(parsed: any) {
   };
 }
 
+function buildBlankDefaultState(appStartDateOverride?: string) {
+  const todayKey = getStandardDateKey(getLogicalDate());
+  return {
+    appStartDate: appStartDateOverride || todayKey,
+    xp: 0,
+    xpGainedToday: 0,
+    spentXpToday: 0,
+    totalSpentXp: 0,
+    hoursStudiedToday: 0,
+    level: 1,
+    questionsSolved: 0,
+    dailyTarget: 100,
+    accuracy: 0,
+    speedScore: 0,
+    streakDays: 0,
+    lastStudyDate: null as string | null,
+    focusBadges: 0,
+    syllabus: initialSyllabusData,
+    activeBoost: null as { multiplier: number; expiresAt: number } | null,
+    class11EndDate: null as string | null,
+    totalXpGoal: 800000,
+    isClass11SetupDone: false,
+    scheduleProfile: DEFAULT_SCHEDULE_PROFILE as StudentScheduleProfile,
+    backlogPriorities: {} as Record<string, "Must-Do" | "Review">,
+    backlogPlan: null as BacklogPlan | null,
+    hasSeenRules: false,
+    todos: [] as Todo[],
+    loggedTasksToday: [] as Todo[],
+    pendingTasks: [] as Todo[],
+    history: [] as PlayHistoryEntry[],
+    practiceSessions: [] as PracticeSession[],
+    playerName: "Player 1",
+    habits: [] as Habit[],
+    lifeMetrics: createDefaultLifeMetrics(),
+    monthlyGoals: [] as MonthlyGoal[],
+    lastBossDayDate: null as string | null,
+    bossDayTargetXp: null as number | null,
+    bossDayCompleted: false,
+    equippedTitle: "",
+    equippedAura: "",
+    unlockedItems: [] as string[],
+    ongoingChapters: {} as Record<string, string>,
+    notificationSettings: DEFAULT_NOTIFICATION_SETTINGS,
+    lastSyncTimestamp: 0,
+    needsRollover: false,
+    pendingMissedDays: [] as string[],
+  };
+}
+
 function buildInitialBootstrap() {
   const isNative = Capacitor.isNativePlatform();
+  const initialNs = getPersistedActiveNamespace();
+  const initialUid = initialNs === "guest" ? null : initialNs;
+  const scopedKeys = getScopedStorageKeys(initialUid);
+
   const defaultAppStart = (() => {
     try {
       if (typeof window !== "undefined") {
-        const saved = localStorage.getItem("levelup_app_start_date");
+        const saved =
+          localStorage.getItem(scopedKeys.appStartDate) ||
+          localStorage.getItem("levelup_app_start_date");
         if (saved) return saved;
       }
     } catch {}
@@ -918,7 +1106,9 @@ function buildInitialBootstrap() {
   const defaultScheduleProfile = (() => {
     try {
       if (typeof window !== "undefined") {
-        const saved = localStorage.getItem("LEVELUP_SCHEDULE_PROFILE");
+        const saved =
+          localStorage.getItem(scopedKeys.scheduleProfile) ||
+          localStorage.getItem("LEVELUP_SCHEDULE_PROFILE");
         if (saved) return JSON.parse(saved);
       }
     } catch {}
@@ -926,14 +1116,14 @@ function buildInitialBootstrap() {
   })();
 
   if (!isNative && typeof window !== "undefined") {
-    const bestLocal = readBestLocalSnapshot();
+    const bestLocal = readBestLocalSnapshot(initialUid);
     if (bestLocal) {
       const normalized = normalizeParsedLocalState(bestLocal);
-      // Immediately seed vault if primary/backup had meaningful data and vault didn't exist yet
+      // Immediately seed UID-scoped vault if primary/backup had meaningful data and vault didn't exist yet
       if (hasMeaningfulUserData(bestLocal)) {
         try {
-          if (!localStorage.getItem(VAULT_STORAGE_KEY)) {
-            localStorage.setItem(VAULT_STORAGE_KEY, JSON.stringify(bestLocal));
+          if (!localStorage.getItem(scopedKeys.vault)) {
+            localStorage.setItem(scopedKeys.vault, JSON.stringify(bestLocal));
           }
         } catch {}
       }
@@ -949,49 +1139,8 @@ function buildInitialBootstrap() {
     isLoadedImmediately: !isNative,
     hadSavedData: false,
     state: {
-      appStartDate: defaultAppStart,
-      xp: 0,
-      xpGainedToday: 0,
-      spentXpToday: 0,
-      totalSpentXp: 0,
-      hoursStudiedToday: 0,
-      level: 1,
-      questionsSolved: 0,
-      dailyTarget: 100,
-      accuracy: 0,
-      speedScore: 0,
-      streakDays: 0,
-      lastStudyDate: null as string | null,
-      focusBadges: 0,
-      syllabus: initialSyllabusData,
-      activeBoost: null as { multiplier: number; expiresAt: number } | null,
-      class11EndDate: null as string | null,
-      totalXpGoal: 800000,
-      isClass11SetupDone: false,
+      ...buildBlankDefaultState(defaultAppStart),
       scheduleProfile: defaultScheduleProfile as StudentScheduleProfile,
-      backlogPriorities: {} as Record<string, "Must-Do" | "Review">,
-      backlogPlan: null as BacklogPlan | null,
-      hasSeenRules: false,
-      todos: [] as Todo[],
-      loggedTasksToday: [] as Todo[],
-      pendingTasks: [] as Todo[],
-      history: [] as PlayHistoryEntry[],
-      practiceSessions: [] as PracticeSession[],
-      playerName: "Player 1",
-      habits: [] as Habit[],
-      lifeMetrics: createDefaultLifeMetrics(),
-      monthlyGoals: [] as MonthlyGoal[],
-      lastBossDayDate: null as string | null,
-      bossDayTargetXp: null as number | null,
-      bossDayCompleted: false,
-      equippedTitle: "",
-      equippedAura: "",
-      unlockedItems: [] as string[],
-      ongoingChapters: {} as Record<string, string>,
-      notificationSettings: DEFAULT_NOTIFICATION_SETTINGS,
-      lastSyncTimestamp: 0,
-      needsRollover: false,
-      pendingMissedDays: [] as string[],
     },
   };
 }
@@ -1190,6 +1339,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   >(null);
   const [hasToken, setHasToken] = useState<boolean>(false);
   const [isCloudSyncComplete, setIsCloudSyncComplete] = useState<boolean>(false);
+  const activeUidRef = useRef<string | null>(
+    (() => {
+      const ns = getPersistedActiveNamespace();
+      return ns === "guest" ? null : ns;
+    })()
+  );
+  const isResettingRef = useRef<boolean>(false);
+  const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSavedCloudJsonRef = useRef<string>("");
   const lastSavedLocalJsonRef = useRef<string>("");
   const isRemoteSyncingRef = useRef<boolean>(false);
@@ -1245,17 +1402,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     lastSyncTimestamp: lastSyncTimestampRef.current,
   };
 
-  // Helper: always guarantees local disk/vault fallback if in-memory state looks blank
-  const getReliableLocalState = useCallback(() => {
+  // Helper: always guarantees UID-isolated local disk/vault fallback if in-memory state looks blank (FORT-001)
+  const getReliableLocalState = useCallback((explicitUid?: string | null) => {
+    const uid = explicitUid !== undefined ? explicitUid : activeUidRef.current;
     const inMemory = latestStateRef.current || {};
-    if (hasMeaningfulUserData(inMemory)) {
+    if (explicitUid === undefined && hasMeaningfulUserData(inMemory)) {
       return inMemory;
     }
-    const diskBest = readBestLocalSnapshot();
+    const diskBest = readBestLocalSnapshot(uid);
     if (diskBest && hasMeaningfulUserData(diskBest)) {
-      return { ...inMemory, ...diskBest };
+      return explicitUid !== undefined ? diskBest : { ...inMemory, ...diskBest };
     }
-    return inMemory;
+    return explicitUid !== undefined ? buildBlankDefaultState() : inMemory;
   }, []);
 
   const remoteSyncResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1371,6 +1529,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const unsubscribe = initAuth((user, token) => {
+      if (!user || (activeUidRef.current && activeUidRef.current !== user.uid)) {
+        resetStudyCalendarCache();
+      }
       setFirebaseUser(user);
       setHasToken(!!token);
       if (!user) {
@@ -1433,9 +1594,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [applyStateSnapshot]);
 
-  // Save state on change (debounced, deduplicated, and protected against empty overwrites)
+  // Save state on change (debounced, deduplicated, UID-isolated, and protected against reset race)
   useEffect(() => {
-    if (!isLoaded || isStorageCorruptedRef.current) return;
+    if (!isLoaded || isStorageCorruptedRef.current || isResettingRef.current) return;
 
     const now = Date.now();
     const cameFromRemote = isRemoteSyncingRef.current;
@@ -1453,11 +1614,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
 
     const saveTimeoutId = setTimeout(() => {
+      saveTimeoutRef.current = null;
+      if (isResettingRef.current) return;
+
+      const scopedKeys = getScopedStorageKeys(activeUidRef.current);
       const stateToSave = {
         ...latestStateRef.current,
         extendedSettings: (() => {
           try {
-            const es = typeof localStorage !== "undefined" ? localStorage.getItem("app_settings_extended") : null;
+            const es =
+              typeof localStorage !== "undefined"
+                ? localStorage.getItem(scopedKeys.extendedSettings) || localStorage.getItem("app_settings_extended")
+                : null;
             return es ? JSON.parse(es) : null;
           } catch {
             return null;
@@ -1470,7 +1638,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       // Skip redundant disk writes when serialized snapshot hasn't changed
       if (jsonString !== lastSavedLocalJsonRef.current) {
-        const persisted = safePersistLocalState(stateToSave, jsonString);
+        const persisted = safePersistLocalState(stateToSave, jsonString, { uid: activeUidRef.current });
         if (persisted) {
           lastSavedLocalJsonRef.current = persisted;
         }
@@ -1491,9 +1659,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       }
     }, 400);
+    saveTimeoutRef.current = saveTimeoutId;
 
     return () => {
       clearTimeout(saveTimeoutId);
+      if (saveTimeoutRef.current === saveTimeoutId) {
+        saveTimeoutRef.current = null;
+      }
     };
   }, [
     isLoaded,
@@ -1544,12 +1716,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Dedicated single-instance listener for page unload, visibility hidden and mobile pause
   useEffect(() => {
     const flushCurrentState = () => {
-      if (!isLoaded || isRemoteSyncingRef.current) return;
+      // Suppress beforeunload persistence while resetApp() is wiping storage (FORT-009)
+      if (!isLoaded || isRemoteSyncingRef.current || isResettingRef.current) return;
       const stateToSave = latestStateRef.current;
       if (!stateToSave || Object.keys(stateToSave).length === 0) return;
       const currentJson = JSON.stringify(stateToSave);
       if (currentJson !== lastSavedLocalJsonRef.current) {
-        const persisted = safePersistLocalState(stateToSave, currentJson, { immediateBackup: true });
+        const persisted = safePersistLocalState(stateToSave, currentJson, {
+          immediateBackup: true,
+          uid: activeUidRef.current,
+        });
         if (persisted) {
           lastSavedLocalJsonRef.current = persisted;
         }
@@ -1672,6 +1848,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
 
     const syncCloudOnLogin = async () => {
+      // Switch active local storage namespace strictly to this user's UID (FORT-001)
+      const previousUid = activeUidRef.current;
+      const incomingUid = firebaseUser.uid;
+      if (previousUid !== incomingUid) {
+        // Persist outgoing namespace cleanly before switching
+        if (previousUid && hasMeaningfulUserData(latestStateRef.current)) {
+          safePersistLocalState(latestStateRef.current, undefined, {
+            immediateBackup: true,
+            uid: previousUid,
+          });
+        }
+        activeUidRef.current = incomingUid;
+        setPersistedActiveNamespace(incomingUid);
+        // Migrate pre-namespaced legacy data once if unclaimed
+        migrateLegacyUnscopedDataToNamespace(incomingUid);
+
+        // Hydrate THIS user's isolated local vault immediately (never another account's state)
+        const scopedLocal = readBestLocalSnapshot(incomingUid);
+        const scopedNormalized = scopedLocal
+          ? normalizeParsedLocalState(scopedLocal)
+          : buildBlankDefaultState();
+        beginRemoteSyncApply();
+        applyStateSnapshot(scopedNormalized);
+        latestStateRef.current = scopedNormalized;
+        lastSavedLocalJsonRef.current = JSON.stringify(scopedNormalized);
+      }
+
       const timeoutId = setTimeout(() => {
         if (!cancelled) {
           setIsCloudSyncComplete(true);
@@ -1679,26 +1882,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }, 2500);
 
       try {
-        const cloudData = await loadUserDataFromCloud(firebaseUser.uid);
+        const cloudData = await loadUserDataFromCloud(incomingUid);
         clearTimeout(timeoutId);
         if (cancelled) return;
 
-        // Cloud network error or offline: ALWAYS keep local data intact as last resort
+        // Cloud network error or offline: ALWAYS keep THIS user's local vault intact as last resort
         if (!cloudData) {
           setIsCloudSyncComplete(true);
           return;
         }
 
-        const currentLocal = getReliableLocalState();
+        const currentLocal = getReliableLocalState(incomingUid);
         const localHasData = hasMeaningfulUserData(currentLocal);
         const cloudHasData =
           (cloudData as any).__docExists !== false && hasMeaningfulUserData(cloudData);
 
         if ((cloudData as any).__docExists === false || (!cloudHasData && localHasData)) {
           // Cloud is missing/empty while local has data: NEVER wipe local, heal cloud from local!
-          if (localHasData && firebaseUser?.uid) {
-            const persisted = safePersistLocalState(currentLocal, undefined, { immediateBackup: true });
-            await saveUserDataToCloud(firebaseUser.uid, currentLocal, true);
+          if (localHasData && incomingUid) {
+            const persisted = safePersistLocalState(currentLocal, undefined, {
+              immediateBackup: true,
+              uid: incomingUid,
+            });
+            await saveUserDataToCloud(incomingUid, currentLocal, true);
             if (persisted) {
               lastSavedCloudJsonRef.current = persisted;
               lastSavedLocalJsonRef.current = persisted;
@@ -1708,7 +1914,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        // NON-REVERTING SMART RECONCILIATION (local-first protected)
+        // NON-REVERTING SMART RECONCILIATION (local-first protected within UID namespace)
         const { mergedState, needsCloudUpload } = reconcileState(currentLocal, cloudData);
         const mergedJson = JSON.stringify(mergedState);
 
@@ -2584,15 +2790,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
     addXp(Math.round(sessionXp));
   }, [updateStreak, addXp]);
 
-  const resetApp = useCallback(async () => {
-    try {
-      await deleteUserAccountAndCloudData();
-    } catch (e) {
-      console.error("Error during cloud deletion / logout:", e);
+  const resetApp = useCallback(async (): Promise<boolean> => {
+    // Require fresh Google re-authentication before deleting cloud data when signed in (FORT-016)
+    if (auth.currentUser) {
+      const deleted = await deleteUserAccountAndCloudData({ requireReauth: true });
+      if (!deleted) {
+        return false;
+      }
+    } else {
       try {
         await logout();
-      } catch (err) {}
+      } catch {}
     }
+
+    // Arm reset guard BEFORE clearing storage so beforeunload cannot resurrect wiped state (FORT-009)
+    isResettingRef.current = true;
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    cancelPendingIdleBackupWrite();
+
     try {
       if (Capacitor.isNativePlatform()) {
         await Preferences.clear();
@@ -2603,27 +2821,46 @@ export function AppProvider({ children }: { children: ReactNode }) {
       sessionStorage.clear();
     } catch (e) {}
     window.location.reload();
+    return true;
   }, []);
 
   const logoutUser = useCallback(async () => {
-    // Persist current local state safely BEFORE signing out so local data is NEVER lost
+    // 1. Persist outgoing user's data into THEIR OWN UID-namespaced vault so offline data is NEVER lost (FORT-001)
+    const outgoingUid = firebaseUser?.uid || activeUidRef.current;
     try {
-      const currentLocal = getReliableLocalState();
-      if (hasMeaningfulUserData(currentLocal)) {
-        safePersistLocalState(currentLocal, undefined, { immediateBackup: true });
+      if (outgoingUid) {
+        const currentLocal = getReliableLocalState();
+        if (hasMeaningfulUserData(currentLocal)) {
+          safePersistLocalState(currentLocal, undefined, {
+            immediateBackup: true,
+            uid: outgoingUid,
+          });
+        }
       }
     } catch (e) {}
 
+    // 2. Sign out Firebase, clear secondary calendar cache & clear HttpOnly Google refresh cookie
+    resetStudyCalendarCache();
     try {
       await logout();
     } catch (e) {}
+
+    // 3. Switch active namespace strictly to clean "guest" and reset active React state (zero cross-account leak!)
+    activeUidRef.current = null;
+    setPersistedActiveNamespace("guest");
+
+    const guestSnapshot = readBestLocalSnapshot(null);
+    const nextState = guestSnapshot ? normalizeParsedLocalState(guestSnapshot) : buildBlankDefaultState();
+    beginRemoteSyncApply();
+    applyStateSnapshot(nextState);
+    latestStateRef.current = nextState;
+
     setFirebaseUser(null);
     setHasToken(false);
+    lastSavedLocalJsonRef.current = JSON.stringify(nextState);
     lastSavedCloudJsonRef.current = "";
     hasUnsavedLocalChangesRef.current = false;
-    // IMPORTANT: Do NOT delete localStorage or wipe user data on logout!
-    // Local data stays safely preserved as the guaranteed last-resort fallback.
-  }, [getReliableLocalState]);
+  }, [firebaseUser, getReliableLocalState, beginRemoteSyncApply, applyStateSnapshot]);
 
   const submitMissedDayReasons = useCallback((
     reasons: { date: string; reason: string }[],
@@ -2830,15 +3067,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
           storedStartDate = localStorage.getItem("levelup_app_start_date");
         } catch (e) {}
 
-        // Complete dictionary of all localStorage keys for zero-loss recovery
+        // Complete dictionary of non-sensitive localStorage keys (excludes OAuth/auth & other users' vaults, FORT-006)
+        const activeScoped = getScopedStorageKeys(activeUidRef.current);
         try {
           for (let i = 0; i < localStorage.length; i++) {
             const k = localStorage.key(i);
-            if (k) {
-              const val = localStorage.getItem(k);
-              if (val !== null) {
-                localStorageDump[k] = val;
-              }
+            if (!k || isSensitiveStorageKey(k)) continue;
+            // Exclude other users' UID-scoped state vaults from export
+            if (
+              k.startsWith(`${LOCAL_STORAGE_KEY}_`) &&
+              k !== activeScoped.primary &&
+              k !== activeScoped.backup &&
+              k !== activeScoped.vault
+            ) {
+              continue;
+            }
+            const val = localStorage.getItem(k);
+            if (val !== null) {
+              localStorageDump[k] = val;
             }
           }
         } catch (e) {}
@@ -2939,7 +3185,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       const safeName = (baseState.playerName || "student").toLowerCase().replace(/[^a-z0-9]/g, "_");
-      const dateStr = new Date().toISOString().split("T")[0];
+      const dateStr = getLocalDateString();
       a.href = url;
       a.download = `levelup_tracker360_full_backup_${safeName}_${dateStr}.json`;
       document.body.appendChild(a);
@@ -2958,42 +3204,37 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return { success: false, message: "Invalid backup format: root must be a valid JSON object." };
       }
 
-      const data = parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data) ? parsed.data : parsed;
+      const rawData = parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data) ? parsed.data : parsed;
 
-      // Schema validation & sanity checks against corrupted or malicious backups
-      if (data.xp !== undefined && (typeof data.xp !== "number" || isNaN(data.xp) || data.xp < 0)) {
-        return { success: false, message: "Corrupted backup: XP must be a non-negative number." };
+      // Strict runtime schema validation & prototype-pollution rejection (FORT-021)
+      const validation = validateAndSanitizeBackupPayload(rawData);
+      if (validation.valid === false || !('data' in validation)) {
+        const errMsg = 'error' in validation ? validation.error : 'Invalid backup file.';
+        return { success: false, message: errMsg };
       }
-      if (data.level !== undefined && (typeof data.level !== "number" || isNaN(data.level) || data.level < 1)) {
-        return { success: false, message: "Corrupted backup: Level must be a positive integer." };
-      }
-      if (data.todos !== undefined && !Array.isArray(data.todos)) {
-        return { success: false, message: "Corrupted backup: 'todos' must be an array." };
-      }
-      if (data.history !== undefined && !Array.isArray(data.history)) {
-        return { success: false, message: "Corrupted backup: 'history' must be an array." };
-      }
-      if (data.syllabus !== undefined && (typeof data.syllabus !== "object" || Array.isArray(data.syllabus))) {
-        return { success: false, message: "Corrupted backup: 'syllabus' must be a valid object." };
-      }
+      const data = validation.data;
 
       const currentLocal = latestStateRef.current || {};
       const { mergedState } = reconcileState(currentLocal, data);
 
-      // Deep restore to localStorage so all components find their data immediately on this device
+      // Deep restore to UID-scoped localStorage so all components find their data immediately on this device
       if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+        const scopedKeys = getScopedStorageKeys(activeUidRef.current);
         try {
           if (mergedState.backlogPlan) {
-            localStorage.setItem("jee_tracker_backlog_plan", JSON.stringify(mergedState.backlogPlan));
+            localStorage.setItem(scopedKeys.backlogPlan, JSON.stringify(mergedState.backlogPlan));
           }
           if (mergedState.scheduleProfile) {
+            localStorage.setItem(scopedKeys.scheduleProfile, JSON.stringify(mergedState.scheduleProfile));
             localStorage.setItem("LEVELUP_SCHEDULE_PROFILE", JSON.stringify(mergedState.scheduleProfile));
           }
           if (mergedState.extendedSettings || data.extendedSettings || data.app_settings_extended) {
-            localStorage.setItem("app_settings_extended", JSON.stringify(mergedState.extendedSettings || data.extendedSettings || data.app_settings_extended));
+            const extJson = JSON.stringify(mergedState.extendedSettings || data.extendedSettings || data.app_settings_extended);
+            localStorage.setItem(scopedKeys.extendedSettings, extJson);
+            localStorage.setItem("app_settings_extended", extJson);
           }
           if (mergedState.appStartDate || data.appStartDate) {
-            localStorage.setItem("levelup_app_start_date", mergedState.appStartDate || data.appStartDate);
+            localStorage.setItem(scopedKeys.appStartDate, mergedState.appStartDate || data.appStartDate);
           }
           if (data.storeItems) {
             localStorage.setItem("store_items", JSON.stringify(data.storeItems));
@@ -3004,7 +3245,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (data.arcadeIssuedCodes) {
             localStorage.setItem("arcade_issued_codes", JSON.stringify(data.arcadeIssuedCodes));
           }
-          if (data.theme) {
+          if (data.theme === "dark" || data.theme === "light") {
             localStorage.setItem("theme", data.theme);
             if (data.theme === "dark") document.documentElement.classList.add("dark");
             else document.documentElement.classList.remove("dark");
@@ -3016,14 +3257,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
             localStorage.setItem("visited_tabs", typeof data.visitedTabs === "string" ? data.visitedTabs : JSON.stringify(data.visitedTabs));
           }
 
-          // Hydrate from localStorageDump for any extra keys
-          if (data.localStorageDump && typeof data.localStorageDump === "object") {
-            Object.entries(data.localStorageDump).forEach(([k, v]) => {
-              if (typeof v === "string" && !localStorage.getItem(k)) {
-                localStorage.setItem(k, v);
-              }
-            });
-          }
+          // Hydrate strictly non-sensitive keys from sanitized localStorageDump (FORT-006, FORT-021)
+          const safeDump = stripSensitiveStorageKeys(data.localStorageDump);
+          Object.entries(safeDump).forEach(([k, v]) => {
+            if (!isSensitiveStorageKey(k) && !localStorage.getItem(k)) {
+              localStorage.setItem(k, v);
+            }
+          });
         } catch (e) {
           console.warn("Error hydrating localStorage keys during backup import:", e);
         }

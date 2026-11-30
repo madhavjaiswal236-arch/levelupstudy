@@ -40,7 +40,7 @@ import {
   updateCalendarEventTime,
   deleteCalendarEvent,
   markCalendarEventCompleted,
-  fetchGoogleCalendarEvents,
+  fetchGoogleCalendarEventsDetailed,
 } from "../lib/calendar";
 import {
   format,
@@ -114,6 +114,58 @@ const safeFormat = (val: any, fmt: string, fallback = ""): string => {
   }
 };
 
+/**
+ * Merges async calendar sync output into the latest React `todos` state (FORT-017).
+ * Prevents long-running sync operations from overwriting user completions, edits,
+ * deletions, or newly added tasks made while the sync was in flight.
+ */
+function mergeSyncedTodosWithLatest(
+  latestTodos: Todo[],
+  syncedTodos: Todo[],
+  syncStartedAtMs: number
+): Todo[] {
+  const latestById = new Map<string, Todo>();
+  latestTodos.forEach((t) => latestById.set(String(t.id), t));
+
+  const syncedIds = new Set<string>();
+  const merged: Todo[] = syncedTodos.map((synced) => {
+    const idKey = String(synced.id);
+    syncedIds.add(idKey);
+    const live = latestById.get(idKey);
+    if (!live) return synced;
+
+    const liveUpdatedMs = Number(live.updatedAt || 0);
+    const liveMutatedDuringSync = liveUpdatedMs > syncStartedAtMs;
+    if (!liveMutatedDuringSync) return synced;
+
+    // Preserve user mutations made while sync was running, while keeping newly minted calendarEventId
+    return {
+      ...synced,
+      text: live.text,
+      completed: live.completed,
+      completedAt: live.completedAt,
+      completedDate: live.completedDate,
+      homeworkDone: live.homeworkDone,
+      dppDone: live.dppDone,
+      isDeleted: live.isDeleted,
+      deletedAt: live.deletedAt,
+      updatedAt: Math.max(liveUpdatedMs, Number(synced.updatedAt || 0)),
+      calendarEventId: synced.calendarEventId || live.calendarEventId,
+      calendarSynced: synced.calendarSynced || live.calendarSynced,
+    };
+  });
+
+  // Preserve any brand-new tasks created by the user while sync was running
+  latestTodos.forEach((live) => {
+    const idKey = String(live.id);
+    if (!syncedIds.has(idKey) && Number(live.updatedAt || 0) > syncStartedAtMs) {
+      merged.push(live);
+    }
+  });
+
+  return merged;
+}
+
 export function StudyCalendar({
   onClose,
   dailyXpRequired = 100,
@@ -140,6 +192,7 @@ export function StudyCalendar({
     notifyCalendarPreviewClosed,
     hasToken,
     setHasToken,
+    firebaseUser,
     setFirebaseUser,
     backlogPlan,
     scheduleProfile,
@@ -162,6 +215,36 @@ export function StudyCalendar({
   );
 
   const [googleEvents, setGoogleEvents] = useState<any[]>([]);
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== "undefined" ? navigator.onLine : true
+  );
+  const [calendarSyncHealth, setCalendarSyncHealth] = useState<
+    "synced" | "syncing" | "offline" | "error" | "reconnect" | "disconnected"
+  >(hasToken ? "synced" : "disconnected");
+  const [lastSyncErrorMsg, setLastSyncErrorMsg] = useState<string>("");
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => {
+      setIsOnline(false);
+      setCalendarSyncHealth("offline");
+    };
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
+  // Clear remote Google Calendar events immediately on logout / token revocation (FORT-001)
+  useEffect(() => {
+    if (!firebaseUser || (!hasToken && !getAccessTokenSync())) {
+      setGoogleEvents([]);
+      setCalendarSyncHealth(isOnline ? "disconnected" : "offline");
+    }
+  }, [firebaseUser, hasToken, isOnline]);
 
   const [toastMessage, setToastMessage] = useState("");
 
@@ -211,6 +294,17 @@ export function StudyCalendar({
   useEffect(() => {
     let isMounted = true;
     const sync = async () => {
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        if (isMounted) setCalendarSyncHealth("offline");
+        return;
+      }
+      if (!firebaseUser) {
+        if (isMounted) {
+          setGoogleEvents([]);
+          setCalendarSyncHealth("disconnected");
+        }
+        return;
+      }
       try {
         const defaultStart = addDays(new Date(), -14);
         let fetchEnd = addDays(new Date(), 30);
@@ -224,14 +318,30 @@ export function StudyCalendar({
           }
         }
 
-        const events = await fetchGoogleCalendarEvents(
+        const detailed = await fetchGoogleCalendarEventsDetailed(
           defaultStart,
           fetchEnd,
         );
         if (!isMounted) return;
-        if (events && events.length > 0) {
-          setGoogleEvents(events);
+
+        if (!detailed.complete) {
+          const errLower = (detailed.error || "").toLowerCase();
+          if (errLower.includes("not connected") || errLower.includes("no google access token")) {
+            setCalendarSyncHealth("disconnected");
+          } else if (errLower.includes("expired") || errLower.includes("401")) {
+            setCalendarSyncHealth("reconnect");
+            setLastSyncErrorMsg(detailed.error || "Google Calendar session expired.");
+          } else {
+            setCalendarSyncHealth("error");
+            setLastSyncErrorMsg(detailed.error || "Calendar sync failed.");
+          }
+          return;
         }
+
+        setCalendarSyncHealth("synced");
+        setLastSyncErrorMsg("");
+        const events = detailed.events;
+        setGoogleEvents(events);
 
         const hasActiveRoadmap = Boolean(backlogPlan?.roadmap && backlogPlan.roadmap.length > 0);
 
@@ -315,8 +425,12 @@ export function StudyCalendar({
           });
           return updated ? next : prev;
         });
-      } catch (err) {
+      } catch (err: any) {
         console.error("Failed to background sync calendar", err);
+        if (isMounted) {
+          setCalendarSyncHealth("error");
+          setLastSyncErrorMsg(err?.message || "Calendar sync error");
+        }
       }
     };
 
@@ -331,7 +445,7 @@ export function StudyCalendar({
       clearInterval(interval);
       window.removeEventListener("focus", handleFocus);
     };
-  }, [setTodos, backlogPlan]);
+  }, [setTodos, backlogPlan, firebaseUser, hasToken]);
 
   const visibleDays = useMemo(() => {
     if (view === "Day") return [startOfDay(currentDate)];
@@ -681,6 +795,8 @@ export function StudyCalendar({
     }
     isSyncingRef.current = true;
     setIsSyncing(true);
+    setCalendarSyncHealth("syncing");
+    const syncStartedAtMs = Date.now();
 
     if (autoSyncTimerRef.current) {
       clearTimeout(autoSyncTimerRef.current);
@@ -706,25 +822,45 @@ export function StudyCalendar({
           hasGoogleAuth: hasAuth,
         });
 
-        setCalendarTodos(result.finalTodos);
-        await saveStateToCloudNow({ todos: result.finalTodos });
+        let mergedFinalTodos = result.finalTodos;
+        setCalendarTodos((latest) => {
+          mergedFinalTodos = mergeSyncedTodosWithLatest(latest, result.finalTodos, syncStartedAtMs);
+          return mergedFinalTodos;
+        });
+        await saveStateToCloudNow({ todos: mergedFinalTodos });
 
         if (hasAuth) {
-          setGoogleEvents((prev) => {
-            const outside = prev.filter((ge) => {
-              const { startDate, endDate } = getGoogleEventDateBounds(ge);
-              if (!startDate || !endDate) return false;
-              return endDate < result.planStartDate || startDate > result.planEndDate;
-            });
-            return [...outside, ...result.remainingGoogleEvents];
-          });
-          if (result.failedGoogleCount > 0) {
+          if (result.abortedDueToFetchError) {
             allSuccess = false;
-            errorMessage = `Synced ${result.createdGoogleCount + result.keptGoogleCount}/${result.roadmapTaskCount} roadmap tasks to Google Calendar (${result.failedGoogleCount} rate-limited — click Sync again to finish remaining).`;
+            errorMessage =
+              result.fetchError ||
+              "Could not reach Google Calendar cleanly — skipped calendar edits to protect your existing events. Please retry.";
+            setCalendarSyncHealth(
+              errorMessage.toLowerCase().includes("expired") ? "reconnect" : "error"
+            );
+            setLastSyncErrorMsg(errorMessage);
           } else {
-            customSuccessMsg = `Synced ${result.roadmapTaskCount} roadmap tasks (${result.createdGoogleCount} created, ${result.keptGoogleCount} matched, ${result.deletedGoogleCount} stray calendar events & ${result.deletedLocalCount} extra tasks cleared).`;
+            setGoogleEvents((prev) => {
+              const outside = prev.filter((ge) => {
+                const { startDate, endDate } = getGoogleEventDateBounds(ge);
+                if (!startDate || !endDate) return false;
+                return endDate < result.planStartDate || startDate > result.planEndDate;
+              });
+              return [...outside, ...result.remainingGoogleEvents];
+            });
+            if (result.failedGoogleCount > 0) {
+              allSuccess = false;
+              errorMessage = `Synced ${result.createdGoogleCount + result.keptGoogleCount}/${result.roadmapTaskCount} roadmap tasks to "LevelUp Study" calendar (${result.failedGoogleCount} rate-limited — click Apply Timeline again to finish remaining).`;
+              setCalendarSyncHealth("error");
+              setLastSyncErrorMsg(errorMessage);
+            } else {
+              setCalendarSyncHealth("synced");
+              setLastSyncErrorMsg("");
+              customSuccessMsg = `Synced ${result.roadmapTaskCount} roadmap tasks to "LevelUp Study" calendar (${result.createdGoogleCount} created, ${result.keptGoogleCount} matched, ${result.deletedGoogleCount} stray study events & ${result.deletedLocalCount} extra tasks cleared).`;
+            }
           }
         } else {
+          setCalendarSyncHealth(isOnline ? "disconnected" : "offline");
           customSuccessMsg = `Synced ${result.roadmapTaskCount} tasks strictly to your roadmap (${result.deletedLocalCount} extra tasks cleared).`;
         }
       } else {
@@ -785,16 +921,26 @@ export function StudyCalendar({
           setCalendarTodos(currentTodosState);
         }
 
-        // Step 1: Fetch Google Calendar events in range if authenticated (-14 days to +30 days)
+        // Step 1: Fetch LevelUp Study Google Calendar events fail-closed if authenticated (-14 days to +30 days)
         let gcalEvents: any[] = [];
+        let gcalFetchComplete = false;
         if (hasAuth) {
-          try {
-            gcalEvents = await fetchGoogleCalendarEvents(
-              addDays(new Date(), -14),
-              addDays(new Date(), 30)
+          const detailed = await fetchGoogleCalendarEventsDetailed(
+            addDays(new Date(), -14),
+            addDays(new Date(), 30)
+          );
+          if (detailed.complete) {
+            gcalEvents = detailed.events;
+            gcalFetchComplete = true;
+          } else {
+            allSuccess = false;
+            errorMessage =
+              detailed.error ||
+              "Could not reach Google Calendar cleanly — skipped remote calendar edits.";
+            setCalendarSyncHealth(
+              errorMessage.toLowerCase().includes("expired") ? "reconnect" : "error"
             );
-          } catch (fetchErr) {
-            console.warn("Error fetching Google Calendar events:", fetchErr);
+            setLastSyncErrorMsg(errorMessage);
           }
         }
 
@@ -962,7 +1108,7 @@ export function StudyCalendar({
           ...Array.from(conflictingGoogleEventIdsToDelete),
           ...duplicateGoogleEventIdsToDelete,
         ]);
-        if (hasAuth && allGoogleIdsToDelete.size > 0) {
+        if (hasAuth && gcalFetchComplete && allGoogleIdsToDelete.size > 0) {
           for (const gid of allGoogleIdsToDelete) {
             try {
               await deleteCalendarEvent(gid);
@@ -986,10 +1132,10 @@ export function StudyCalendar({
             : t
         );
         if (allLocalIdsToDelete.size > 0) {
-          setCalendarTodos(cleanTodos);
+          setCalendarTodos((latest) => mergeSyncedTodosWithLatest(latest, cleanTodos, syncStartedAtMs));
         }
 
-        if (hasAuth) {
+        if (hasAuth && gcalFetchComplete) {
           const eventsToUpdate = cleanTodos
             .filter(
               (t) =>
@@ -1099,16 +1245,29 @@ export function StudyCalendar({
                 await new Promise((resolve) => setTimeout(resolve, 260));
               }
             }
-            setCalendarTodos(cleanTodos);
+              setCalendarTodos((latest) => mergeSyncedTodosWithLatest(latest, cleanTodos, syncStartedAtMs));
+          }
+          if (allSuccess) {
+            setCalendarSyncHealth("synced");
+            setLastSyncErrorMsg("");
           }
         }
-        await saveStateToCloudNow({ todos: cleanTodos });
+        let mergedCleanTodos = cleanTodos;
+        setCalendarTodos((latest) => {
+          mergedCleanTodos = mergeSyncedTodosWithLatest(latest, cleanTodos, syncStartedAtMs);
+          return mergedCleanTodos;
+        });
+        await saveStateToCloudNow({ todos: mergedCleanTodos });
       }
     } catch (e: any) {
       console.error(e);
       allSuccess = false;
       errorMessage =
         e.message || "Failed to apply all changes to Google Calendar.";
+      setCalendarSyncHealth(
+        errorMessage.toLowerCase().includes("expired") ? "reconnect" : "error"
+      );
+      setLastSyncErrorMsg(errorMessage);
     } finally {
       isSyncingRef.current = false;
       setIsSyncing(false);
@@ -1218,6 +1377,7 @@ export function StudyCalendar({
     }
 
     const activeBlock = getActiveStudyBlock(scheduleProfile, backlogPlan);
+    const autoScheduleStartedAtMs = Date.now();
     const workingTodos = [...todos];
     const scheduledIds: (string | number)[] = [];
 
@@ -1324,8 +1484,12 @@ export function StudyCalendar({
         }
       }
 
-      setCalendarTodos([...workingTodos]);
-      await saveStateToCloudNow({ todos: workingTodos });
+      let mergedWorkingTodos = [...workingTodos];
+      setCalendarTodos((latest) => {
+        mergedWorkingTodos = mergeSyncedTodosWithLatest(latest, workingTodos, autoScheduleStartedAtMs);
+        return mergedWorkingTodos;
+      });
+      await saveStateToCloudNow({ todos: mergedWorkingTodos });
     }
 
     if (failedCount > 0) {
@@ -3575,9 +3739,48 @@ export function StudyCalendar({
                 <BrainCircuit className="w-4 h-4 text-purple-500" />
                 <span className="hidden sm:inline">Spaced Review</span>
               </button>
-              {Boolean(hasToken || getAccessTokenSync() || (typeof window !== 'undefined' && (localStorage.getItem('google_refresh_token') || localStorage.getItem('google_access_token')))) ? (
-                <span className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20" title="Google Calendar connected and syncing silently">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              {!isOnline ? (
+                <span
+                  className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20"
+                  title="Offline — changes are saved safely to your local vault and will sync when back online"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                  Offline
+                </span>
+              ) : calendarSyncHealth === "reconnect" ? (
+                <button
+                  type="button"
+                  onClick={handleConnectGoogle}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 transition-colors border border-amber-500/30"
+                  title={lastSyncErrorMsg || "Google Calendar session expired — click to reconnect"}
+                >
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-500" />
+                  <span>Reconnect Google</span>
+                </button>
+              ) : calendarSyncHealth === "error" ? (
+                <button
+                  type="button"
+                  onClick={() => handleCalendarSync()}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 transition-colors border border-rose-500/30"
+                  title={lastSyncErrorMsg || "Calendar sync encountered an error — click to retry"}
+                >
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-500" />
+                  <span>Sync Issue</span>
+                </button>
+              ) : calendarSyncHealth === "syncing" || isSyncing ? (
+                <span
+                  className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20"
+                  title="Syncing your dedicated LevelUp Study calendar"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-ping" />
+                  Syncing
+                </span>
+              ) : Boolean(hasToken || getAccessTokenSync()) && calendarSyncHealth === "synced" ? (
+                <span
+                  className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20"
+                  title="Connected to your dedicated LevelUp Study calendar"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                   Synced
                 </span>
               ) : (
@@ -3585,7 +3788,7 @@ export function StudyCalendar({
                   type="button"
                   onClick={handleConnectGoogle}
                   className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 text-slate-700 dark:text-slate-300 transition-colors border border-slate-200 dark:border-white/10"
-                  title="Connect Google Calendar once to sync your study timeline"
+                  title="Connect Google Calendar once to sync your dedicated LevelUp Study timeline"
                 >
                   <CalendarIcon className="w-3.5 h-3.5 text-blue-500" />
                   <span>Connect Google</span>

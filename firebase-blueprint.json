@@ -5,21 +5,24 @@
       "description": "User progress data, level, XP, syllabus, and study stats synced across devices.",
       "type": "object",
       "properties": {
-        "xp": { "type": "number", "description": "Total XP earned" },
-        "level": { "type": "number", "description": "Current player level" },
-        "questionsSolved": { "type": "number", "description": "Total questions solved" },
-        "streakDays": { "type": "number", "description": "Current streak in days" },
-        "todos": { "type": "array", "description": "User to-do list items" },
-        "pendingTasks": { "type": "array", "description": "User pending tasks" },
+        "xp": { "type": "number", "minimum": 0, "maximum": 10000000, "description": "Total XP earned (non-null bounded number)" },
+        "level": { "type": "number", "minimum": 1, "maximum": 200, "description": "Current player level" },
+        "questionsSolved": { "type": "number", "minimum": 0, "maximum": 500000, "description": "Total questions solved" },
+        "streakDays": { "type": "number", "minimum": 0, "maximum": 5000, "description": "Current streak in days" },
+        "playerName": { "type": "string", "maxLength": 80, "description": "Display name" },
+        "todos": { "type": "array", "maxItems": 2500, "description": "User to-do list items" },
+        "pendingTasks": { "type": "array", "maxItems": 2500, "description": "User pending tasks" },
+        "history": { "type": "array", "maxItems": 2500, "description": "Daily study history records" },
         "syllabus": { "type": "object", "description": "Syllabus chapter progress" },
-        "updatedAt": { "type": "string", "description": "ISO timestamp of last sync" }
-      }
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last sync (request.time)" }
+      },
+      "required": ["updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": "User",
-      "description": "User document containing all personal progress and state"
+      "description": "Owner-isolated user document containing personal progress and study state"
     }
   }
 }

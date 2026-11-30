@@ -34,22 +34,22 @@ export function validateSanityBounds(record: {
   correct?: number;
 }): { valid: boolean; reason?: string } {
   if (record.hours !== undefined && record.hours !== null) {
-    if (isNaN(record.hours) || record.hours < 0 || record.hours > SANITY_BOUNDS.MAX_HOURS_PER_DAY) {
+    if (!Number.isFinite(record.hours) || record.hours < 0 || record.hours > SANITY_BOUNDS.MAX_HOURS_PER_DAY) {
       return { valid: false, reason: `Hours ${record.hours} exceeds valid range [0, 24]` };
     }
   }
   if (record.sleep !== undefined && record.sleep !== null) {
-    if (isNaN(record.sleep) || record.sleep < 0 || record.sleep > SANITY_BOUNDS.MAX_SLEEP_HOURS) {
+    if (!Number.isFinite(record.sleep) || record.sleep < 0 || record.sleep > SANITY_BOUNDS.MAX_SLEEP_HOURS) {
       return { valid: false, reason: `Sleep ${record.sleep} exceeds valid range [0, 24]` };
     }
   }
   if (record.screen !== undefined && record.screen !== null) {
-    if (isNaN(record.screen) || record.screen < 0 || record.screen > SANITY_BOUNDS.MAX_SCREEN_HOURS) {
+    if (!Number.isFinite(record.screen) || record.screen < 0 || record.screen > SANITY_BOUNDS.MAX_SCREEN_HOURS) {
       return { valid: false, reason: `Screen ${record.screen} exceeds valid range [0, 24]` };
     }
   }
   if (record.attempted !== undefined && record.correct !== undefined) {
-    if (record.correct > record.attempted) {
+    if (!Number.isFinite(record.attempted) || !Number.isFinite(record.correct) || record.attempted < 0 || record.correct < 0 || record.correct > record.attempted) {
       return { valid: false, reason: `Correct (${record.correct}) exceeds attempted (${record.attempted})` };
     }
   }

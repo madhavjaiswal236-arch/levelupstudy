@@ -12,6 +12,15 @@ import { Todo, generateUniqueTaskId } from '@/context/AppContext';
 import { getLocalDateString } from '@/lib/utils';
 export { getTaskSignature, getTaskSignaturesWithLegacy } from './signature';
 
+export const MAX_PLAN_HORIZON_DAYS = 730;
+export const MAX_LECTURES_PER_CHAPTER = 200;
+export const MAX_QUESTIONS_PER_CHAPTER = 5000;
+
+function finiteOr(val: unknown, fallback: number): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 export function calculateDateDiffDays(startDateStr: string, endDateStr: string): number {
   if (!startDateStr || !endDateStr) return 1;
   const sClean = startDateStr.includes('T') ? startDateStr.split('T')[0] : startDateStr;
@@ -23,14 +32,15 @@ export function calculateDateDiffDays(startDateStr: string, endDateStr: string):
     const e = new Date(endDateStr);
     if (!isNaN(s.getTime()) && !isNaN(e.getTime())) {
       const diff = e.getTime() - s.getTime();
-      return Math.max(1, Math.round(diff / (1000 * 60 * 60 * 24)) + 1);
+      return Math.min(MAX_PLAN_HORIZON_DAYS, Math.max(1, Math.round(diff / (1000 * 60 * 60 * 24)) + 1));
     }
     return 1;
   }
-  const start = new Date(sy, sm - 1, sd);
-  const end = new Date(ey, em - 1, ed);
-  const diffTime = end.getTime() - start.getTime();
-  return Math.max(1, Math.round(diffTime / (1000 * 60 * 60 * 24)) + 1);
+  // Use UTC noon timestamps so DST transitions never shift calendar day differences (FORT-022)
+  const startUtc = Date.UTC(sy, sm - 1, sd, 12, 0, 0);
+  const endUtc = Date.UTC(ey, em - 1, ed, 12, 0, 0);
+  const diffDays = Math.round((endUtc - startUtc) / (1000 * 60 * 60 * 24)) + 1;
+  return Math.min(MAX_PLAN_HORIZON_DAYS, Math.max(1, diffDays));
 }
 
 export function addDaysToDate(dateStr: string, daysToAdd: number): string {
@@ -68,27 +78,32 @@ export function calculateMetrics(
 
   subjects.forEach(subject => {
     subject.chapters.forEach(chap => {
-      const lecs = chap.selectedLectures && chap.selectedLectures.length > 0
+      const rawLecs = chap.selectedLectures && chap.selectedLectures.length > 0
         ? chap.selectedLectures.length
-        : Math.max(0, chap.lecturesRemaining || 0);
-      const dur = Math.max(15, chap.lectureDurationMinutes || 120);
+        : Math.max(0, Math.floor(finiteOr(chap.lecturesRemaining, 0)));
+      const lecs = Math.min(MAX_LECTURES_PER_CHAPTER, Math.max(0, rawLecs));
+      const dur = Math.min(480, Math.max(15, finiteOr(chap.lectureDurationMinutes, 120)));
       totalLectures += lecs;
       totalLectureMinutes += lecs * dur;
 
       if (chap.practice?.enabled) {
-        const qCount = Math.max(0, chap.practice.questionCount || 0);
+        const qCount = Math.min(MAX_QUESTIONS_PER_CHAPTER, Math.max(0, Math.floor(finiteOr(chap.practice.questionCount, 0))));
         totalPracticeQuestions += qCount;
-        const pMins = Math.round(chap.practice.customDurationMinutes || (qCount * (chap.practice.estimatedMinutesPerQuestion || 2)));
+        const minsPerQ = Math.min(30, Math.max(0.25, finiteOr(chap.practice.estimatedMinutesPerQuestion, 2)));
+        const customDur = chap.practice.customDurationMinutes ? finiteOr(chap.practice.customDurationMinutes, 0) : 0;
+        const pMins = Math.round(customDur > 0 ? Math.min(6000, customDur) : qCount * minsPerQ);
         totalPracticeMinutes += pMins;
       }
 
       if (settings.revisionEnabled && lecs > 0) {
-        const revSessions = Math.max(1, Math.floor(lecs / (settings.revisionAfterEveryNLectures || 6)));
-        totalRevisionMinutes += revSessions * (settings.revisionDurationMinutes || 45);
+        const revEvery = Math.max(1, Math.floor(finiteOr(settings.revisionAfterEveryNLectures, 6)));
+        const revDur = Math.min(240, Math.max(15, finiteOr(settings.revisionDurationMinutes, 45)));
+        const revSessions = Math.max(1, Math.floor(lecs / revEvery));
+        totalRevisionMinutes += revSessions * revDur;
       }
 
       if (settings.testEnabled && settings.testAfterChapterCompletion && lecs > 0) {
-        totalTestMinutes += settings.testDurationMinutes || 90;
+        totalTestMinutes += Math.min(360, Math.max(15, finiteOr(settings.testDurationMinutes, 90)));
       }
     });
   });
@@ -96,12 +111,12 @@ export function calculateMetrics(
   const totalWorkloadMinutes = totalLectureMinutes + totalPracticeMinutes + totalRevisionMinutes + totalTestMinutes;
   const totalWorkloadHours = +(totalWorkloadMinutes / 60).toFixed(1);
 
-  const calendarDays = calculateDateDiffDays(settings.startDate, settings.deadlineDate);
-  const buffer = Math.max(0, settings.bufferDays || 0);
+  const calendarDays = Math.min(MAX_PLAN_HORIZON_DAYS, calculateDateDiffDays(settings.startDate, settings.deadlineDate));
+  const buffer = Math.min(calendarDays - 1, Math.max(0, Math.floor(finiteOr(settings.bufferDays, 0))));
   const availableStudyDays = Math.max(1, calendarDays - buffer);
 
   // Compute effective daily capacity accounting for weekday vs weekend distribution
-  let effectiveTargetDailyMinutes = Math.max(30, settings.targetDailyMinutes || 240);
+  let effectiveTargetDailyMinutes = Math.min(960, Math.max(30, finiteOr(settings.targetDailyMinutes, 240)));
   if (settings.weekdayDailyMinutes && settings.weekendDailyMinutes) {
     let weekdayCount = 0;
     let weekendCount = 0;
@@ -211,17 +226,29 @@ export function generateRoadmap(plan: BacklogPlan): RoadmapDay[] {
     const subTasks: InternalTaskItem[] = [];
 
     sortedChapters.forEach(chap => {
-      const lectureList = (chap.selectedLectures && chap.selectedLectures.length > 0)
-        ? [...chap.selectedLectures].sort((a, b) => a - b)
+      const rawLectureList = (chap.selectedLectures && chap.selectedLectures.length > 0)
+        ? [...chap.selectedLectures].filter((n) => Number.isFinite(Number(n))).sort((a, b) => a - b)
         : ((chap as any).lectures && Array.isArray((chap as any).lectures) && (chap as any).lectures.length > 0)
-        ? [...(chap as any).lectures].sort((a: number, b: number) => a - b)
-        : Array.from({ length: Math.max(0, chap.lecturesRemaining || 0) }, (_, i) => i + 1);
+        ? [...(chap as any).lectures].filter((n: any) => Number.isFinite(Number(n))).sort((a: number, b: number) => a - b)
+        : Array.from(
+            { length: Math.min(MAX_LECTURES_PER_CHAPTER, Math.max(0, Math.floor(finiteOr(chap.lecturesRemaining, 0)))) },
+            (_, i) => i + 1
+          );
+      const lectureList = rawLectureList.slice(0, MAX_LECTURES_PER_CHAPTER);
 
       const lecs = lectureList.length;
-      const lecDur = Math.max(15, Math.round(chap.lectureDurationMinutes || 120));
-      const practiceEnabled = Boolean(chap.practice?.enabled && chap.practice.questionCount > 0);
+      const lecDur = Math.min(480, Math.max(15, Math.round(finiteOr(chap.lectureDurationMinutes, 120))));
+      const clampedQuestions = Math.min(
+        MAX_QUESTIONS_PER_CHAPTER,
+        Math.max(0, Math.floor(finiteOr(chap.practice?.questionCount, 0)))
+      );
+      const practiceEnabled = Boolean(chap.practice?.enabled && clampedQuestions > 0);
+      const minsPerQ = Math.min(30, Math.max(0.25, finiteOr(chap.practice?.estimatedMinutesPerQuestion, 2)));
+      const customPracticeDur = chap.practice?.customDurationMinutes
+        ? Math.min(6000, Math.max(0, finiteOr(chap.practice.customDurationMinutes, 0)))
+        : 0;
       const totalPracticeMins = practiceEnabled
-        ? Math.max(15, Math.round(chap.practice.customDurationMinutes || (chap.practice.questionCount * (chap.practice.estimatedMinutesPerQuestion || 2))))
+        ? Math.max(15, Math.round(customPracticeDur || clampedQuestions * minsPerQ))
         : 0;
 
       // Group lectures and practice smartly
@@ -464,7 +491,7 @@ export function generateRoadmap(plan: BacklogPlan): RoadmapDay[] {
     });
 
     currentDayIndex++;
-    if (currentDayIndex > 365) break; // Hard safety cap
+    if (currentDayIndex > MAX_PLAN_HORIZON_DAYS) break; // Hard safety cap (FORT-013)
   }
 
   return roadmap;

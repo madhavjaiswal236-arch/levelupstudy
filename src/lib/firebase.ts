@@ -1,5 +1,15 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, User, signInWithCredential, getRedirectResult } from 'firebase/auth';
+import {
+  getAuth,
+  signInWithPopup,
+  reauthenticateWithPopup,
+  reauthenticateWithCredential,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  User,
+  signInWithCredential,
+  getRedirectResult,
+} from 'firebase/auth';
 import { 
   getFirestore, 
   initializeFirestore, 
@@ -19,6 +29,7 @@ import { Capacitor } from '@capacitor/core';
 import { Preferences } from '@capacitor/preferences';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import { firebaseAppletConfig } from './firebaseConfig';
+import { isSensitiveStorageKey } from './sync/backupSchema';
 
 const metaEnv = (import.meta as any).env || {};
 
@@ -65,23 +76,21 @@ if (typeof window !== 'undefined') {
 }
 export const db = dbInstance;
 
-// Test connection to Firestore on initialization
+// Verify Firestore connection only when authenticated (removes public /test/connection probe, FORT-010)
 export async function testFirestoreConnection(): Promise<boolean> {
   if (typeof window === 'undefined') return true;
+  const uid = auth.currentUser?.uid;
+  if (!uid) return true;
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    console.log('[Firestore] Connected successfully to database:', firestoreDatabaseId);
+    await getDocFromServer(doc(db, 'users', uid));
     return true;
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn("[Firestore] Client is offline or waiting for network connection.");
-    } else {
-      console.log('[Firestore] Connection verification completed.');
+      console.warn('[Firestore] Client is offline or waiting for network connection.');
     }
     return false;
   }
 }
-testFirestoreConnection();
 
 // Save user data to Firestore
 export enum OperationType {
@@ -99,35 +108,32 @@ export interface FirestoreErrorInfo {
   path: string | null;
   authInfo: {
     userId?: string | null;
-    email?: string | null;
     emailVerified?: boolean | null;
     isAnonymous?: boolean | null;
     tenantId?: string | null;
     providerInfo?: {
       providerId?: string | null;
-      email?: string | null;
     }[];
   };
 }
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  // Redact PII (raw email addresses) from client error logs (FORT-024)
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
+      userId: auth.currentUser?.uid ? `${auth.currentUser.uid.slice(0, 6)}…` : null,
       emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
       tenantId: auth.currentUser?.tenantId,
       providerInfo: auth.currentUser?.providerData?.map(provider => ({
         providerId: provider.providerId,
-        email: provider.email,
       })) || []
     },
     operationType,
     path
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  console.error('Firestore Error:', JSON.stringify(errInfo));
   return errInfo;
 }
 
@@ -136,7 +142,8 @@ export function sanitizeForFirestore(val: any): any {
     return null;
   }
   if (typeof val === 'number') {
-    return isNaN(val) ? 0 : val;
+    // Guard against NaN, Infinity, and -Infinity (FORT-014)
+    return Number.isFinite(val) ? val : 0;
   }
   if (val === null || typeof val !== 'object') {
     return val;
@@ -153,13 +160,18 @@ export function sanitizeForFirestore(val: any): any {
 
   const cleaned: Record<string, any> = {};
   for (const [key, value] of Object.entries(val)) {
+    // Never persist OAuth tokens or sensitive credentials to Firestore (FORT-006)
+    if (isSensitiveStorageKey(key)) continue;
     if (value !== undefined && typeof value !== 'function' && typeof value !== 'symbol') {
       if (key === 'xp') {
-        cleaned[key] = Math.max(0, Number(value) || 0);
+        const n = Number(value);
+        cleaned[key] = Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
       } else if (key === 'level') {
-        cleaned[key] = Math.max(1, Number(value) || 1);
-      } else if (key === 'streakDays') {
-        cleaned[key] = Math.max(0, Number(value) || 0);
+        const n = Number(value);
+        cleaned[key] = Number.isFinite(n) ? Math.max(1, Math.round(n)) : 1;
+      } else if (key === 'streakDays' || key === 'questionsSolved') {
+        const n = Number(value);
+        cleaned[key] = Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
       } else {
         cleaned[key] = sanitizeForFirestore(value);
       }
@@ -450,36 +462,88 @@ if (typeof window !== 'undefined' && !Capacitor.isNativePlatform()) {
   prefetchGoogleAuthConfig();
 }
 
-export const persistRefreshToken = async (token: string | null) => {
-  cachedRefreshToken = token;
+// Purge any legacy plaintext OAuth tokens from browser storage on web (FORT-006)
+function purgeLegacyWebTokenStorage() {
+  if (typeof window === 'undefined' || Capacitor.isNativePlatform()) return;
   try {
-    if (token) {
-      if (Capacitor.isNativePlatform()) {
+    localStorage.removeItem('google_refresh_token');
+    localStorage.removeItem('google_access_token');
+    localStorage.removeItem('google_token_expires_at');
+    sessionStorage.removeItem('google_access_token');
+    sessionStorage.removeItem('google_token_expires_at');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+if (typeof window !== 'undefined' && !Capacitor.isNativePlatform()) {
+  purgeLegacyWebTokenStorage();
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export function generateCryptoRandomToken(byteLength = 32): string {
+  const bytes = new Uint8Array(byteLength);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return bytesToBase64Url(bytes);
+}
+
+export async function generatePkceChallenge(verifier: string): Promise<string | null> {
+  try {
+    if (typeof crypto === 'undefined' || !crypto.subtle) return null;
+    const data = new TextEncoder().encode(verifier);
+    const digest = await crypto.subtle.digest('SHA-256', data);
+    return bytesToBase64Url(new Uint8Array(digest));
+  } catch {
+    return null;
+  }
+}
+
+let hasWebRefreshCookieHint = false;
+
+export const persistRefreshToken = async (token: string | null) => {
+  if (Capacitor.isNativePlatform()) {
+    cachedRefreshToken = token;
+    try {
+      if (token) {
         await Preferences.set({ key: 'google_refresh_token', value: token });
       } else {
-        localStorage.setItem('google_refresh_token', token);
-      }
-    } else {
-      if (Capacitor.isNativePlatform()) {
         await Preferences.remove({ key: 'google_refresh_token' });
-      } else {
-        localStorage.removeItem('google_refresh_token');
       }
+    } catch (e) {
+      console.warn('Refresh token persistence error:', e);
     }
-  } catch (e) {
-    console.warn('Refresh token persistence error:', e);
+  } else {
+    // On web, refresh tokens live exclusively inside server HttpOnly cookies (FORT-006)
+    cachedRefreshToken = null;
+    purgeLegacyWebTokenStorage();
+    if (!token) {
+      hasWebRefreshCookieHint = false;
+    }
   }
 };
 
 export const getRefreshToken = async (): Promise<string | null> => {
+  if (!Capacitor.isNativePlatform()) {
+    // Web refresh tokens are managed server-side via HttpOnly cookies
+    return null;
+  }
   if (cachedRefreshToken) return cachedRefreshToken;
   try {
-    if (Capacitor.isNativePlatform()) {
-      const res = await Preferences.get({ key: 'google_refresh_token' });
-      cachedRefreshToken = res.value;
-    } else {
-      cachedRefreshToken = localStorage.getItem('google_refresh_token');
-    }
+    const res = await Preferences.get({ key: 'google_refresh_token' });
+    cachedRefreshToken = res.value;
   } catch (e) {
     console.warn('Failed to hydrate refresh token:', e);
   }
@@ -492,26 +556,17 @@ const persistOAuthToken = async (token: string | null, expiresAt: number) => {
   cachedAccessToken = token;
   cachedTokenExpiresAt = expiresAt;
   try {
-    if (token) {
-      if (Capacitor.isNativePlatform()) {
+    if (Capacitor.isNativePlatform()) {
+      if (token) {
         await Preferences.set({ key: 'google_access_token', value: token });
         await Preferences.set({ key: 'google_token_expires_at', value: String(expiresAt) });
       } else {
-        localStorage.setItem('google_access_token', token);
-        localStorage.setItem('google_token_expires_at', String(expiresAt));
-        sessionStorage.setItem('google_access_token', token);
-        sessionStorage.setItem('google_token_expires_at', String(expiresAt));
-      }
-    } else {
-      if (Capacitor.isNativePlatform()) {
         await Preferences.remove({ key: 'google_access_token' });
         await Preferences.remove({ key: 'google_token_expires_at' });
-      } else {
-        localStorage.removeItem('google_access_token');
-        localStorage.removeItem('google_token_expires_at');
-        sessionStorage.removeItem('google_access_token');
-        sessionStorage.removeItem('google_token_expires_at');
       }
+    } else {
+      // Keep short-lived web access token in JS memory ONLY; never write to localStorage/sessionStorage (FORT-006)
+      purgeLegacyWebTokenStorage();
     }
   } catch (e) {
     console.warn('Token persistence error:', e);
@@ -521,28 +576,37 @@ const persistOAuthToken = async (token: string | null, expiresAt: number) => {
 export const invalidateOAuthToken = async () => {
   await persistOAuthToken(null, 0);
   await persistRefreshToken(null);
+  hasWebRefreshCookieHint = false;
+  if (typeof window !== 'undefined' && !Capacitor.isNativePlatform()) {
+    try {
+      await fetch('/api/auth/google/logout', {
+        method: 'POST',
+        credentials: 'include',
+      });
+    } catch {
+      // ignore network error on logout
+    }
+  }
   try {
     localStorage.removeItem('google_oauth_client_id');
-    sessionStorage.removeItem('google_access_token');
-    sessionStorage.removeItem('google_token_expires_at');
+    sessionStorage.removeItem('google_oauth_state');
+    sessionStorage.removeItem('google_oauth_code_verifier');
+    purgeLegacyWebTokenStorage();
   } catch (e) {}
 };
 
 const hydratePersistedToken = async (): Promise<string | null> => {
+  if (!Capacitor.isNativePlatform()) {
+    // Web keeps access tokens in memory only; refresh occurs via HttpOnly server cookie
+    return cachedAccessToken && cachedTokenExpiresAt > Date.now() + 60 * 1000 ? cachedAccessToken : null;
+  }
   try {
-    let tokenVal: string | null = null;
-    let expVal: string | null = null;
-    if (Capacitor.isNativePlatform()) {
-      const [tokenRes, expRes] = await Promise.all([
-        Preferences.get({ key: 'google_access_token' }),
-        Preferences.get({ key: 'google_token_expires_at' }),
-      ]);
-      tokenVal = tokenRes.value;
-      expVal = expRes.value;
-    } else {
-      tokenVal = localStorage.getItem('google_access_token') || sessionStorage.getItem('google_access_token');
-      expVal = localStorage.getItem('google_token_expires_at') || sessionStorage.getItem('google_token_expires_at');
-    }
+    const [tokenRes, expRes] = await Promise.all([
+      Preferences.get({ key: 'google_access_token' }),
+      Preferences.get({ key: 'google_token_expires_at' }),
+    ]);
+    const tokenVal = tokenRes.value;
+    const expVal = expRes.value;
     if (tokenVal) {
       const exp = expVal ? parseInt(expVal, 10) : 0;
       if (exp > Date.now() + 60 * 1000) {
@@ -567,22 +631,43 @@ const processRedirectAuthCodeIfPresent = async (
 
   try {
     const params = new URLSearchParams(window.location.search);
+    const returnedState = params.get('google_auth_state') || params.get('state') || '';
+    const isLevelUpDirectOAuth = returnedState.startsWith('lu_oauth_');
     const googleAuthCode = params.get('google_auth_code');
-    const oauthDirectCode = params.get('state') === 'google_offline_auth' ? params.get('code') : null;
+    const oauthDirectCode = isLevelUpDirectOAuth ? params.get('code') : null;
     const code = googleAuthCode || oauthDirectCode;
-    const authError = params.get('google_auth_error') || (params.get('state') === 'google_offline_auth' ? params.get('error') : null);
+    const authError = params.get('google_auth_error') || (isLevelUpDirectOAuth ? params.get('error') : null);
 
     if (!code && !authError) return;
 
     // Clean URL immediately so reloads don't re-submit a single-use code
     const cleanUrl = new URL(window.location.href);
-    ['google_auth_code', 'google_auth_error', 'code', 'scope', 'authuser', 'prompt', 'state', 'error'].forEach((k) =>
-      cleanUrl.searchParams.delete(k)
-    );
+    [
+      'google_auth_code',
+      'google_auth_error',
+      'google_auth_state',
+      'code',
+      'scope',
+      'authuser',
+      'prompt',
+      'state',
+      'error',
+    ].forEach((k) => cleanUrl.searchParams.delete(k));
     window.history.replaceState({}, document.title, cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
 
     if (authError) {
       console.warn('Google OAuth redirect returned error:', authError);
+      return;
+    }
+
+    const expectedState = sessionStorage.getItem('google_oauth_state');
+    const storedCodeVerifier = sessionStorage.getItem('google_oauth_code_verifier') || undefined;
+    sessionStorage.removeItem('google_oauth_state');
+    sessionStorage.removeItem('google_oauth_code_verifier');
+
+    // Enforce strict CSRF state verification (FORT-003)
+    if (!expectedState || !returnedState || returnedState !== expectedState) {
+      console.warn('Rejected OAuth redirect due to missing or mismatched CSRF state.');
       return;
     }
 
@@ -594,7 +679,12 @@ const processRedirectAuthCodeIfPresent = async (
       sessionStorage.removeItem('google_offline_redirect_uri');
       sessionStorage.removeItem('google_offline_client_id');
 
-      const result = await connectGoogleCalendarOffline(code, storedRedirectUri, storedClientId);
+      const result = await connectGoogleCalendarOffline(
+        code,
+        storedRedirectUri,
+        storedClientId,
+        storedCodeVerifier
+      );
       if (result && onAuthChange) {
         onAuthChange(result.user || auth.currentUser, result.accessToken || cachedAccessToken);
       }
@@ -636,10 +726,10 @@ export const initAuth = (
       }
       if (onAuthChange) onAuthChange(user, cachedAccessToken);
 
-      // Silently refresh expired Google Calendar token in background if refresh token exists
+      // Silently refresh Google Calendar access token using HttpOnly server cookie (web) or native storage
       if (!cachedAccessToken) {
-        const rt = await getRefreshToken();
-        if (rt) {
+        const shouldAttemptRefresh = !Capacitor.isNativePlatform() || Boolean(await getRefreshToken());
+        if (shouldAttemptRefresh) {
           refreshGoogleToken().then((refreshed) => {
             if (refreshed && onAuthChange && auth.currentUser?.uid === user.uid) {
               onAuthChange(auth.currentUser, refreshed);
@@ -700,15 +790,7 @@ export const googleSignIn = async (_useRedirectIfBlocked: boolean = false): Prom
         if (syncToken) {
           return { user: auth.currentUser, accessToken: syncToken };
         }
-        const storedExp = parseInt(localStorage.getItem('google_token_expires_at') || '0', 10);
-        const storedTok = localStorage.getItem('google_access_token');
-        if (storedTok && storedExp > Date.now() + 60 * 1000) {
-          cachedAccessToken = storedTok;
-          cachedTokenExpiresAt = storedExp;
-          return { user: auth.currentUser, accessToken: storedTok };
-        }
-        const hasStoredRt = cachedRefreshToken || localStorage.getItem('google_refresh_token');
-        if (hasStoredRt) {
+        if (hasWebRefreshCookieHint) {
           const refreshed = await refreshGoogleToken();
           if (refreshed) {
             return { user: auth.currentUser, accessToken: refreshed };
@@ -828,33 +910,40 @@ export const refreshGoogleToken = async (): Promise<string | null> => {
         }
       }
 
-      // 3. Web & Offline-to-Online Silent Refresh
-      const refreshToken = await getRefreshToken();
-      if (refreshToken) {
+      // 3. Web (HttpOnly cookie) & Native (Preferences token) Silent Refresh (FORT-006)
+      const isNative = Capacitor.isNativePlatform();
+      const nativeRefreshToken = isNative ? await getRefreshToken() : null;
+      if (!isNative || nativeRefreshToken) {
         try {
           const storedClientId = typeof window !== 'undefined' ? localStorage.getItem('google_oauth_client_id') : null;
           const res = await fetch('/api/auth/google/refresh', {
             method: 'POST',
+            credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              refresh_token: refreshToken,
+              ...(isNative && nativeRefreshToken ? { refresh_token: nativeRefreshToken } : {}),
               ...(storedClientId ? { client_id: storedClientId } : {}),
             }),
           });
           if (res.ok) {
             const data = await res.json();
             if (data.access_token) {
+              hasWebRefreshCookieHint = true;
               const exp = Date.now() + (data.expires_in || 3500) * 1000;
               await persistOAuthToken(data.access_token, exp);
-              console.log('Successfully refreshed Google Calendar access token silently!');
               return data.access_token;
             }
           } else {
             const errData = await res.json().catch(() => ({}));
-            console.warn('Backend refresh returned non-ok status:', res.status, errData);
-            if (errData?.details?.includes('invalid_grant') || errData?.error?.includes('invalid_grant')) {
-              console.warn('Google refresh token revoked or expired. User re-consent required.');
-              await persistRefreshToken(null);
+            if (
+              res.status === 401 ||
+              errData?.details?.includes('invalid_grant') ||
+              errData?.error?.includes('invalid_grant')
+            ) {
+              hasWebRefreshCookieHint = false;
+              if (isNative) {
+                await persistRefreshToken(null);
+              }
             }
           }
         } catch (fetchErr) {
@@ -862,10 +951,9 @@ export const refreshGoogleToken = async (): Promise<string | null> => {
         }
       }
 
-      console.warn('OAuth token expired and no valid refresh token found.');
       return null;
     } catch (error) {
-      console.error("Failed to refresh token:", error);
+      console.error('Failed to refresh token:', error);
       return null;
     }
   })();
@@ -879,22 +967,27 @@ export const refreshGoogleToken = async (): Promise<string | null> => {
 
 
 /**
- * Exchanges authorization code for access_token, refresh_token, AND id_token,
+ * Exchanges authorization code for access_token, HttpOnly refresh cookie, AND id_token,
  * then signs the user into Firebase Auth so one single login handles everything.
  */
 export const connectGoogleCalendarOffline = async (
   code: string,
   redirectUri?: string,
-  clientId?: string
-): Promise<{ user: User | null; accessToken: string; refreshToken?: string } | null> => {
+  clientId?: string,
+  codeVerifier?: string
+): Promise<{ user: User | null; accessToken: string } | null> => {
   try {
+    const isNative = Capacitor.isNativePlatform();
     const res = await fetch('/api/auth/google/exchange', {
       method: 'POST',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         code,
         redirect_uri: redirectUri,
         ...(clientId ? { client_id: clientId } : {}),
+        ...(codeVerifier ? { code_verifier: codeVerifier } : {}),
+        client_platform: isNative ? 'capacitor' : 'web',
       }),
     });
     if (!res.ok) {
@@ -914,8 +1007,10 @@ export const connectGoogleCalendarOffline = async (
     if (data.access_token) {
       const exp = Date.now() + (data.expires_in || 3500) * 1000;
       await persistOAuthToken(data.access_token, exp);
-      if (data.refresh_token) {
+      if (isNative && data.refresh_token) {
         await persistRefreshToken(data.refresh_token);
+      } else if (data.has_refresh_cookie) {
+        hasWebRefreshCookieHint = true;
       }
       if (data.client_id && typeof window !== 'undefined') {
         try {
@@ -943,7 +1038,6 @@ export const connectGoogleCalendarOffline = async (
       return {
         user: fbUser,
         accessToken: data.access_token,
-        refreshToken: data.refresh_token,
       };
     }
     return null;
@@ -955,13 +1049,13 @@ export const connectGoogleCalendarOffline = async (
 
 
 /**
- * Opens a Google OAuth consent popup requesting OpenID + Calendar + Tasks with offline access (refresh_token).
- * Signs into Firebase AND stores persistent Calendar refresh token in one click.
+ * Opens a Google OAuth consent popup with PKCE S256 + cryptographic state nonce (FORT-003),
+ * requesting OpenID + Calendar + Tasks with offline access stored in an HttpOnly cookie (FORT-006).
  */
 export const startGoogleOfflineAuthFlow = async (
   customClientId?: string,
   customRedirectUri?: string
-): Promise<{ user: User | null; accessToken: string; refreshToken?: string } | null> => {
+): Promise<{ user: User | null; accessToken: string } | null> => {
   if (typeof window === 'undefined') return null;
 
   const effectiveCfg = getEffectiveOfflineOAuthConfig();
@@ -986,22 +1080,36 @@ export const startGoogleOfflineAuthFlow = async (
     throw new Error('Google OAuth Client ID is not configured.');
   }
 
+  // Generate cryptographic CSRF state nonce & PKCE S256 verifier/challenge (FORT-003)
+  const expectedState = `lu_oauth_${generateCryptoRandomToken(24)}`;
+  const codeVerifier = generateCryptoRandomToken(48);
+  const codeChallenge = await generatePkceChallenge(codeVerifier);
+
   try {
     sessionStorage.setItem('google_offline_redirect_uri', redirectUri);
     sessionStorage.setItem('google_offline_client_id', clientId);
+    sessionStorage.setItem('google_oauth_state', expectedState);
+    if (codeChallenge) {
+      sessionStorage.setItem('google_oauth_code_verifier', codeVerifier);
+    } else {
+      sessionStorage.removeItem('google_oauth_code_verifier');
+    }
   } catch (e) {}
 
-  const hasStoredRefresh = Boolean(localStorage.getItem('google_refresh_token'));
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri,
     response_type: 'code',
     scope: 'openid email profile https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/tasks',
     access_type: 'offline',
-    prompt: hasStoredRefresh ? 'select_account' : 'consent select_account',
+    prompt: hasWebRefreshCookieHint ? 'select_account' : 'consent select_account',
     include_granted_scopes: 'true',
-    state: 'google_offline_auth',
+    state: expectedState,
   });
+  if (codeChallenge) {
+    params.set('code_challenge', codeChallenge);
+    params.set('code_challenge_method', 'S256');
+  }
 
   const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
 
@@ -1031,10 +1139,21 @@ export const startGoogleOfflineAuthFlow = async (
       if (bc) {
         try { bc.close(); } catch (e) {}
       }
+      try {
+        sessionStorage.removeItem('google_oauth_state');
+        sessionStorage.removeItem('google_oauth_code_verifier');
+      } catch {}
     };
 
     const handlePayload = async (data: any) => {
       if (resolved || !data || data.type !== 'GOOGLE_AUTH_CALLBACK') return;
+
+      // Verify cryptographic CSRF state nonce before accepting auth code (FORT-003)
+      if (!data.state || data.state !== expectedState) {
+        console.warn('Ignored Google OAuth callback with mismatched or missing state.');
+        return;
+      }
+
       resolved = true;
       cleanup();
 
@@ -1045,7 +1164,12 @@ export const startGoogleOfflineAuthFlow = async (
       if (data.code) {
         try {
           const finalRedirectUri = data.redirectUri || redirectUri;
-          const result = await connectGoogleCalendarOffline(data.code, finalRedirectUri, clientId);
+          const result = await connectGoogleCalendarOffline(
+            data.code,
+            finalRedirectUri,
+            clientId,
+            codeChallenge ? codeVerifier : undefined
+          );
           return resolve(result);
         } catch (err) {
           return reject(err);
@@ -1055,6 +1179,8 @@ export const startGoogleOfflineAuthFlow = async (
     };
 
     const messageHandler = (event: MessageEvent) => {
+      // Strictly reject cross-origin postMessage events (FORT-003)
+      if (event.origin !== window.location.origin) return;
       handlePayload(event.data);
     };
 
@@ -1067,7 +1193,6 @@ export const startGoogleOfflineAuthFlow = async (
 
     const checkTimer = setInterval(() => {
       if (popup.closed) {
-        // Brief grace period for BroadcastChannel/postMessage delivery before concluding user closed popup
         setTimeout(() => {
           if (!resolved) {
             resolved = true;
@@ -1090,10 +1215,41 @@ export const logout = async () => {
   await invalidateOAuthToken();
 };
 
-export const deleteUserAccountAndCloudData = async (): Promise<boolean> => {
+/**
+ * Forces a fresh interactive Google sign-in re-authentication before destructive cloud actions (FORT-016).
+ */
+export const reauthenticateCurrentUser = async (): Promise<boolean> => {
+  const user = auth.currentUser;
+  if (!user) return true;
+  try {
+    if (Capacitor.isNativePlatform()) {
+      const result = await FirebaseAuthentication.signInWithGoogle();
+      if (!result.credential?.idToken) return false;
+      const cred = GoogleAuthProvider.credential(result.credential.idToken, result.credential.accessToken);
+      await reauthenticateWithCredential(user, cred);
+      return true;
+    }
+    const provider = getProvider(false);
+    await reauthenticateWithPopup(user, provider);
+    return true;
+  } catch (err) {
+    console.warn('Re-authentication failed or cancelled:', err);
+    return false;
+  }
+};
+
+export const deleteUserAccountAndCloudData = async (
+  options: { requireReauth?: boolean } = { requireReauth: true }
+): Promise<boolean> => {
   try {
     const user = auth.currentUser;
     if (user) {
+      if (options.requireReauth !== false) {
+        const reauthed = await reauthenticateCurrentUser();
+        if (!reauthed) {
+          return false;
+        }
+      }
       const uid = user.uid;
       try {
         await deleteDoc(doc(db, 'users', uid));

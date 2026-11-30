@@ -4,9 +4,10 @@ import { BacklogPlan, RoadmapDay } from './types';
 import { addDaysToDate } from './engine';
 import { getTaskSignaturesWithLegacy } from './signature';
 import {
-  fetchGoogleCalendarEvents,
+  fetchGoogleCalendarEventsDetailed,
   batchDeleteCalendarEvents,
   createCalendarEventDirect,
+  CalendarEventsFetchResult,
 } from '@/lib/calendar';
 
 export function normalizeCalendarTitle(title?: string | null): string {
@@ -267,13 +268,15 @@ export function buildTodosFromRoadmapPreservingProgress(
 
 export interface RoadmapCalendarOps {
   fetchEvents?: (timeMin: Date, timeMax: Date) => Promise<any[]>;
+  fetchEventsDetailed?: (timeMin: Date, timeMax: Date) => Promise<CalendarEventsFetchResult>;
   batchDeleteEvents?: (ids: (string | undefined | null)[]) => Promise<number>;
   createEventDirect?: (
     title: string,
     startTime: Date,
     endTime: Date,
     type: string,
-    isCompleted: boolean
+    isCompleted: boolean,
+    taskId?: string | number
   ) => Promise<{ id: string; startTime: string; endTime: string } | null>;
 }
 
@@ -288,6 +291,8 @@ export interface SyncScheduleWithRoadmapResult {
   failedGoogleCount: number;
   keptGoogleCount: number;
   remainingGoogleEvents: any[];
+  abortedDueToFetchError?: boolean;
+  fetchError?: string;
 }
 
 export interface SyncScheduleOptions {
@@ -301,8 +306,10 @@ export interface SyncScheduleOptions {
 /**
  * Full authoritative sync:
  * 1. Syncs local `todos` strictly to `backlogPlan.roadmap` and tombstones all non-roadmap tasks inside `[planStartDate .. planEndDate]`.
- * 2. If `hasGoogleAuth`, fetches ALL Google Calendar events in `[planStartDate .. planEndDate]`, keeps exact 1-to-1 roadmap matches,
- *    DELETES every other event inside `[planStartDate .. planEndDate]`, and creates all missing roadmap events cleanly with rate-limit pacing & retries.
+ * 2. If `hasGoogleAuth`, fetches ALL events from the dedicated "LevelUp Study" secondary Google Calendar in `[planStartDate .. planEndDate]`
+ *    using fail-closed error handling (FORT-005): if the fetch fails or is incomplete, Google Calendar mutations are aborted cleanly.
+ *    Otherwise, keeps exact 1-to-1 roadmap matches, deletes stray LevelUp Study events inside `[planStartDate .. planEndDate]`,
+ *    and creates all missing roadmap events cleanly with rate-limit pacing & retries.
  */
 export async function syncScheduleWithRoadmap(params: {
   backlogPlan: BacklogPlan;
@@ -315,7 +322,6 @@ export async function syncScheduleWithRoadmap(params: {
   const { backlogPlan, todos, hasGoogleAuth, todayStr, calendarOps, syncOptions } = params;
   const roadmap = backlogPlan.roadmap || [];
 
-  const fetchEventsFn = calendarOps?.fetchEvents ?? fetchGoogleCalendarEvents;
   const batchDeleteFn = calendarOps?.batchDeleteEvents ?? batchDeleteCalendarEvents;
   const createDirectFn = calendarOps?.createEventDirect ?? createCalendarEventDirect;
 
@@ -354,13 +360,55 @@ export async function syncScheduleWithRoadmap(params: {
   // Also expand end bound slightly in case a heavy day rolls past midnight
   const fetchEnd = new Date(rangeEnd.getTime() + 12 * 60 * 60 * 1000);
 
-  let gcalEvents: any[] = [];
-  try {
-    gcalEvents = await fetchEventsFn(rangeStart, fetchEnd);
-  } catch (err) {
-    console.warn('Could not fetch Google Calendar events for roadmap range:', err);
-    gcalEvents = [];
+  // Fail-closed Google Calendar fetch (FORT-005): NEVER proceed to delete/create if fetch fails or is partial.
+  let fetchResult: CalendarEventsFetchResult;
+  if (calendarOps?.fetchEventsDetailed) {
+    try {
+      fetchResult = await calendarOps.fetchEventsDetailed(rangeStart, fetchEnd);
+    } catch (err: any) {
+      fetchResult = {
+        events: [],
+        complete: false,
+        error: err?.message || 'Calendar fetch threw an error.',
+      };
+    }
+  } else if (calendarOps?.fetchEvents) {
+    try {
+      const evs = await calendarOps.fetchEvents(rangeStart, fetchEnd);
+      fetchResult = { events: Array.isArray(evs) ? evs : [], complete: true };
+    } catch (err: any) {
+      fetchResult = {
+        events: [],
+        complete: false,
+        error: err?.message || 'Calendar fetch threw an error.',
+      };
+    }
+  } else {
+    fetchResult = await fetchGoogleCalendarEventsDetailed(rangeStart, fetchEnd);
   }
+
+  if (!fetchResult.complete) {
+    console.warn(
+      'Aborting Google Calendar mutations because calendar fetch did not complete cleanly:',
+      fetchResult.error
+    );
+    return {
+      finalTodos: syncedTodos,
+      planStartDate,
+      planEndDate,
+      roadmapTaskCount: activeRoadmapTodos.length,
+      deletedLocalCount,
+      deletedGoogleCount: 0,
+      createdGoogleCount: 0,
+      failedGoogleCount: activeRoadmapTodos.length,
+      keptGoogleCount: 0,
+      remainingGoogleEvents: [],
+      abortedDueToFetchError: true,
+      fetchError: fetchResult.error || 'Could not fetch Google Calendar events cleanly.',
+    };
+  }
+
+  const gcalEvents: any[] = fetchResult.events;
 
   const TWO_MIN_MS = 2 * 60 * 1000;
   const keptGoogleIds = new Set<string>();
@@ -421,7 +469,7 @@ export async function syncScheduleWithRoadmap(params: {
     };
   });
 
-  // Delete EVERY non-kept Google Calendar event inside [planStartDate .. planEndDate]
+  // Delete non-kept events inside the dedicated LevelUp Study secondary calendar within [planStartDate .. planEndDate]
   const googleIdsToDelete = new Set<string>();
 
   gcalEvents.forEach((ge) => {
@@ -489,7 +537,8 @@ export async function syncScheduleWithRoadmap(params: {
       startDt,
       endDt,
       task.type || 'Lecture',
-      Boolean(task.completed)
+      Boolean(task.completed),
+      task.id
     );
     if (created?.id) {
       updatedRoadmapTodos[idx] = {

@@ -46,29 +46,33 @@ export function migrateMentorState(rawState: any): VersionedMentorState {
     quarantinedRecords: Array.isArray(rawState.quarantinedRecords) ? rawState.quarantinedRecords : [],
   };
 
-  // Step 1: Migrate v1 -> v2
-  if (state.schemaVersion < 2) {
-    // Validate masteries and sanitize
-    const sanitizedMasteries: Record<string, any> = {};
-    for (const [key, val] of Object.entries(state.chapterMasteries)) {
-      if (val && typeof val === "object") {
-        sanitizedMasteries[key] = {
-          key,
-          pL: Math.min(0.99, Math.max(0.01, typeof (val as any).pL === "number" ? (val as any).pL : 0.2)),
-          evidenceCount: Number((val as any).evidenceCount) || 0,
-          distinctDays: Number((val as any).distinctDays) || 0,
-          halfLifeDays: Math.min(90, Math.max(1, Number((val as any).halfLifeDays) || 1.6)),
-          lastRetrievalDate: (val as any).lastRetrievalDate || null,
-          errorTotals: (val as any).errorTotals || {
-            KNOWLEDGE_DEFICIT: 0,
-            PROCEDURAL_FLAW: 0,
-            ATTENTIONAL_SLIP: 0,
-            TRANSFER_FAILURE: 0,
-          },
-        };
-      }
+  // Step 1: Migrate v1 -> v2 (and defensively sanitize finite numerics on every load — FORT-014)
+  const sanitizedMasteries: Record<string, any> = {};
+  for (const [key, val] of Object.entries(state.chapterMasteries || {})) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    if (val && typeof val === "object") {
+      const rawPL = Number((val as any).pL);
+      const rawEv = Number((val as any).evidenceCount);
+      const rawDays = Number((val as any).distinctDays);
+      const rawHalfLife = Number((val as any).halfLifeDays);
+      sanitizedMasteries[key] = {
+        key,
+        pL: Math.min(0.99, Math.max(0.01, Number.isFinite(rawPL) ? rawPL : 0.2)),
+        evidenceCount: Number.isFinite(rawEv) ? Math.max(0, Math.floor(rawEv)) : 0,
+        distinctDays: Number.isFinite(rawDays) ? Math.max(0, Math.floor(rawDays)) : 0,
+        halfLifeDays: Math.min(90, Math.max(1, Number.isFinite(rawHalfLife) ? rawHalfLife : 1.6)),
+        lastRetrievalDate: typeof (val as any).lastRetrievalDate === "string" ? (val as any).lastRetrievalDate : null,
+        errorTotals: (val as any).errorTotals || {
+          KNOWLEDGE_DEFICIT: 0,
+          PROCEDURAL_FLAW: 0,
+          ATTENTIONAL_SLIP: 0,
+          TRANSFER_FAILURE: 0,
+        },
+      };
     }
-    state.chapterMasteries = sanitizedMasteries;
+  }
+  state.chapterMasteries = sanitizedMasteries;
+  if (state.schemaVersion < 2) {
     state.schemaVersion = 2;
   }
 

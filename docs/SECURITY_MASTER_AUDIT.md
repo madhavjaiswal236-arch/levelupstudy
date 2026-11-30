@@ -26,10 +26,11 @@ Following an exhaustive forensic audit, LevelUp Study is rated as **architectura
 
 ### Critical Security Guarantees Confirmed:
 1. **Absolute Cross-User Isolation:** No user can read, update, or delete another student's task records, syllabus progress, or notes. Firestore security rules strictly enforce `request.auth.uid == userId` across all documents and subcollections.
-2. **Zero Hardcoded Secrets in Source Control:** No private keys, database passwords, or service-account credentials were found in the codebase.
-3. **Android Platform Hardening:** The Android manifest explicitly disables ADB backups (`allowBackup="false"`), restricts file provider permissions, and enforces strict TLS via `network_security_config.xml`.
-4. **Hardened Hosting Headers:** `firebase.json` and `vercel.json` now enforce `nosniff`, `SAMEORIGIN`, `HSTS` (`max-age=63072000`), and `Permissions-Policy`.
-5. **Anti-Tampering XP Controls:** Experience points (XP) updates are delta-bounded to $\le 50,000$ per update and absolute-bounded to $\le 10,000,000$ in Firestore security rules.
+2. **Zero Hardcoded Secrets & HttpOnly Refresh Tokens:** No private keys or credentials exist in source control. Web Google OAuth uses PKCE (`S256`), single-use state nonces, strict `window.location.origin` `postMessage` verification, memory-only access tokens, and AES-256-GCM encrypted `HttpOnly; Secure; SameSite=None; Partitioned` refresh cookies.
+3. **UID-Isolated Local Vaults & Dedicated Study Calendar:** Local storage and offline backup vaults are isolated per user UID on logout (`jee_tracker_state_<uid>`), and Google Calendar sync operates exclusively on a dedicated **LevelUp Study** secondary calendar with `levelupManaged` private metadata and fail-closed reconciliation.
+4. **Android Platform Hardening:** The Android manifest disables ADB backups (`allowBackup="false"`), enforces strict TLS via `network_security_config.xml` (`usesCleartextTraffic="false"`), scopes `FileProvider` strictly to `exports/`, uses `VISIBILITY_PRIVATE` notifications, and enables R8 minification & resource shrinking in release builds.
+5. **Hardened Hosting Headers & Self-Hosted Fonts:** `vercel.json` and `server.ts` enforce strict `Content-Security-Policy`, `Permissions-Policy`, `nosniff`, `SAMEORIGIN`, and `HSTS`. Fonts are self-hosted via `@fontsource-variable`.
+6. **Anti-Tampering Firestore Rules:** World-readable `/test/{testId}` was removed; `firestore.rules` requires `request.resource.data.updatedAt == request.time`, disables collection listing (`allow list: if false`), blocks null resets, and bounds XP deltas to `<= 2,500` per update (`<= 10,000,000` total).
 
 ---
 
@@ -37,31 +38,31 @@ Following an exhaustive forensic audit, LevelUp Study is rated as **architectura
 
 | OWASP Category | Risk Level in LevelUp Study | Evidence & Remediated State |
 | :--- | :---: | :--- |
-| **A01: Broken Access Control** | **LOW (Mitigated)** | Firestore rules enforce `request.auth.uid == userId`. API routes validate origins. |
-| **A02: Cryptographic Failures** | **LOW (Mitigated)** | HSTS enforced. Android `network_security_config.xml` blocks cleartext traffic. |
-| **A03: Injection** | **LOW (Mitigated)** | React 19 JSX prevents HTML/DOM injection. No SQL database in use. |
-| **A04: Insecure Design** | **LOW (Mitigated)** | Canonical task contract (`taskContract.ts`) ensures idempotent XP accounting. |
-| **A05: Security Misconfiguration** | **LOW (Remediated)** | Bound `firestore.rules` to `firebase.json`. Added security headers across all hosting platforms. |
-| **A06: Vulnerable & Outdated Components** | **MEDIUM** | 47 transitive vulnerabilities in dev dependencies (`glob`, `rollup`). Runtime dependencies are secure. |
-| **A07: Identification & Auth Failures** | **LOW (Mitigated)** | Google OAuth 2.0 with Firebase Authentication. Aligned with authorized project `o-auth-1`. |
-| **A08: Software & Data Integrity Failures** | **LOW (Mitigated)** | Package lockfile committed. Anti-tampering delta limits on XP and question counts. |
-| **A09: Security Logging & Monitoring** | **MEDIUM** | Client-side console logging avoids leaking tokens; remote audit logging limited by Spark plan. |
-| **A10: Server-Side Request Forgery (SSRF)** | **LOW / N/A** | Express server does not fetch arbitrary external URLs based on user input. |
+| **A01: Broken Access Control** | **LOW (Mitigated)** | Firestore rules enforce `request.auth.uid == userId` and `list: false`. Local vaults are UID-namespaced. Dedicated secondary calendar isolates user events. |
+| **A02: Cryptographic Failures** | **LOW (Mitigated)** | HSTS enforced. AES-256-GCM encrypted `HttpOnly` refresh cookies. Android `network_security_config.xml` blocks cleartext traffic. |
+| **A03: Injection** | **LOW (Mitigated)** | React 19 JSX prevents DOM injection; OAuth callback HTML escapes error strings and uses `safeJsonForScript`; backup imports reject prototype-pollution keys. |
+| **A04: Insecure Design** | **LOW (Mitigated)** | Fail-closed calendar sync prevents destructive wipes on API failure; re-auth + typed `DELETE` confirmation protects destructive account resets; bounded backlog engine (`<= 730` days). |
+| **A05: Security Misconfiguration** | **LOW (Remediated)** | Bound `firestore.rules` to `firebase.json`; strict CSP + `Permissions-Policy`; leaked `public/assets/aistudio/` artifacts removed; production console logs stripped. |
+| **A06: Vulnerable & Outdated Components** | **LOW (Remediated)** | Unused packages removed (`@google/genai`, `shadcn`); Capacitor v8 pinned; `npm audit fix` resolved all critical vulnerabilities (`0 critical`). |
+| **A07: Identification & Auth Failures** | **LOW (Mitigated)** | Google OAuth 2.0 with PKCE, state nonce verification, strict origin checks, and Firebase Authentication. |
+| **A08: Software & Data Integrity Failures** | **LOW (Mitigated)** | Package lockfile committed; canonical sync reconciliation eliminates write loops; backup schema validation enforced; anti-tampering XP delta limits (`<= 2,500`). |
+| **A09: Security Logging & Monitoring** | **LOW (Mitigated)** | Production bundles strip `console.*`/`debugger`; client logs redact email PII and tokens. |
+| **A10: Server-Side Request Forgery (SSRF)** | **LOW / N/A** | Express server only communicates with fixed Google OAuth endpoints and validates referer/origin on state-changing routes. |
 
 ---
 
 ## 4. REMEDIATIONS IMPLEMENTED IN CODEBASE
 
-1. **Firestore Deployment Integration:** Updated [`firebase.json`](file:///c:/Users/pc/Downloads/levelup-study%20(5)/firebase.json) to declare `"firestore": { "rules": "firestore.rules" }`.
-2. **Hosting Security Headers:** Configured `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, and `HSTS` in both [`firebase.json`](file:///c:/Users/pc/Downloads/levelup-study%20(5)/firebase.json) and [`vercel.json`](file:///c:/Users/pc/Downloads/levelup-study%20(5)/vercel.json).
-3. **Android Cleartext Traffic Prohibition:** Created [`android/app/src/main/res/xml/network_security_config.xml`](file:///c:/Users/pc/Downloads/levelup-study%20(5)/android/app/src/main/res/xml/network_security_config.xml) with `cleartextTrafficPermitted="false"` and linked to `<application>` in [`AndroidManifest.xml`](file:///c:/Users/pc/Downloads/levelup-study%20(5)/android/app/src/main/AndroidManifest.xml).
-4. **Firestore Security Rules Hardening:** Enhanced [`firestore.rules`](file:///c:/Users/pc/Downloads/levelup-study%20(5)/firestore.rules) to validate `uid` consistency and bound `questionsSolved` ($\le 500,000$).
-5. **Legal & Compliance Infrastructure:** Created official [`public/privacy.html`](file:///c:/Users/pc/Downloads/levelup-study%20(5)/public/privacy.html) and [`public/terms.html`](file:///c:/Users/pc/Downloads/levelup-study%20(5)/public/terms.html).
+1. **Operation Fortress (November 2026 — FORT-001..FORT-030):** Completed full remediation across Web SPA, Node/Vercel OAuth backend, Cloud Firestore rules, Android/Capacitor config, and npm supply chain (see `docs/SECURITY_VULNERABILITY_REGISTER.md` Section 3 for the complete finding matrix).
+2. **Firestore Security Rules & Deployment:** Hardened `firestore.rules` (linted with `@firebase/eslint-plugin-security-rules`) and synced `firebase-blueprint.json`.
+3. **Hosting & Server Security Headers:** Enforced strict CSP, `Permissions-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, and `HSTS` in `vercel.json` and `server.ts`.
+4. **Android Hardening:** Added `android/app/src/main/res/xml/network_security_config.xml`, enabled R8 minification & resource shrinking (`build.gradle` + `proguard-rules.pro`), scoped `file_paths.xml` to `exports/`, and set `VISIBILITY_PRIVATE` notifications.
+5. **Legal & Compliance Infrastructure:** Maintained `public/privacy.html`, `public/terms.html`, `public/home.html` (updated for dedicated secondary calendar disclosure), and root `LICENSE` (MIT).
 
 ---
 
 ## 5. FINAL RELEASE DECISION
 
-**RELEASE RECOMMENDATION: READY FOR RELEASE (WITH DOCUMENTED ACCEPTANCE)**
+**RELEASE RECOMMENDATION: READY FOR RELEASE**
 
-LevelUp Study demonstrates strong security foundations, strict multi-tenant authorization, clean configuration management, and robust privacy protections. The application is suitable for production deployment to students.
+Following completion of Operation Fortress remediation (`FORT-001` through `FORT-030`), LevelUp Study enforces strong multi-tenant isolation, fail-closed external integrations, encrypted server-side session handling, hardened Android packaging, and verified Firestore security rules.

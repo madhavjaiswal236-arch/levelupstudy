@@ -1,6 +1,31 @@
 import { getAccessToken, refreshGoogleToken, invalidateOAuthToken } from './firebase';
 import { getActiveStudyBlock, calculateNextAvailableStudySlot, formatLocalISO } from './studyBlock';
 
+export const LEVELUP_CALENDAR_SUMMARY = 'LevelUp Study';
+export const LEVELUP_CALENDAR_DESCRIPTION =
+  'Dedicated study schedule managed by LevelUp Study. Your primary personal calendar is never modified or cleared.';
+
+// Per-session cache for the dedicated secondary "LevelUp Study" Google Calendar ID (FORT-004)
+let cachedStudyCalendarId: string | null = null;
+let cachedStudyCalendarTokenPrefix: string | null = null;
+let studyCalendarDiscoveryPromise: Promise<string> | null = null;
+
+export function resetStudyCalendarCache(): void {
+  cachedStudyCalendarId = null;
+  cachedStudyCalendarTokenPrefix = null;
+  studyCalendarDiscoveryPromise = null;
+}
+
+export function setStudyCalendarIdForTesting(calendarId: string | null): void {
+  cachedStudyCalendarId = calendarId;
+  cachedStudyCalendarTokenPrefix = null;
+  studyCalendarDiscoveryPromise = null;
+}
+
+export function isLevelUpManagedEvent(ev: any): boolean {
+  return ev?.extendedProperties?.private?.levelupManaged === 'true';
+}
+
 /**
  * Retrieves a valid Google Access Token, attempting background offline refresh
  * if the in-memory token has expired.
@@ -51,7 +76,7 @@ function getRetryDelayMs(res: Response | null, attempt: number, initialDelayMs: 
     const retryAfter = res.headers?.get?.('Retry-After');
     if (retryAfter) {
       const parsedSec = Number(retryAfter);
-      if (!isNaN(parsedSec) && parsedSec > 0) {
+      if (Number.isFinite(parsedSec) && parsedSec > 0) {
         return Math.min(35000, parsedSec * 1000) + Math.floor(Math.random() * 300);
       }
     }
@@ -111,12 +136,12 @@ async function fetchGoogleApi(
       // Handle 401 Unauthorized with token refresh (once)
       if (res.status === 401 && !hasRefreshedToken) {
         hasRefreshedToken = true;
-        console.log("Google API 401 token expired, attempting refresh...");
         const newToken = await refreshGoogleToken();
         if (newToken) {
           token = newToken;
           continue;
         } else {
+          resetStudyCalendarCache();
           await invalidateOAuthToken();
         }
       }
@@ -148,9 +173,109 @@ async function fetchGoogleApi(
   throw new Error(`Google API request failed after ${maxRetries} exponential backoff attempts.`);
 }
 
-export async function createCalendarEvent(title: string, durationMinutes: number = 105, type: string = 'Lecture', isRetry = false, todos: any[] = [], specificStartTime?: Date, specificEndTime?: Date) {
-  let token = await getValidToken();
-  
+/**
+ * Finds or creates the dedicated secondary "LevelUp Study" Google Calendar (FORT-004).
+ * Never falls back to "primary" so personal/work/family events are strictly untouched.
+ */
+export async function getOrCreateStudyCalendarId(): Promise<string> {
+  const token = await getValidToken();
+  if (!token) {
+    throw new Error('No Google Access Token found.');
+  }
+
+  const tokenPrefix = token.slice(0, 16);
+  if (
+    cachedStudyCalendarId &&
+    (cachedStudyCalendarTokenPrefix === null || cachedStudyCalendarTokenPrefix === tokenPrefix)
+  ) {
+    return cachedStudyCalendarId;
+  }
+
+  if (studyCalendarDiscoveryPromise) {
+    return studyCalendarDiscoveryPromise;
+  }
+
+  studyCalendarDiscoveryPromise = (async () => {
+    try {
+      const listRes = await fetchGoogleApi(
+        'https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=writer',
+        'GET'
+      );
+      if (!listRes.ok) {
+        if (listRes.status === 401) {
+          resetStudyCalendarCache();
+          await invalidateOAuthToken();
+          throw new Error('Google Calendar access token expired.');
+        }
+        throw new Error(`Unable to list Google Calendars (HTTP ${listRes.status}).`);
+      }
+
+      const listData = await listRes.json();
+      const items: any[] = Array.isArray(listData?.items) ? listData.items : [];
+      const existing = items.find(
+        (cal) =>
+          cal &&
+          !cal.deleted &&
+          !cal.primary &&
+          typeof cal.id === 'string' &&
+          typeof cal.summary === 'string' &&
+          cal.summary.trim().toLowerCase() === LEVELUP_CALENDAR_SUMMARY.toLowerCase()
+      );
+
+      if (existing?.id) {
+        cachedStudyCalendarId = existing.id;
+        cachedStudyCalendarTokenPrefix = tokenPrefix;
+        return existing.id as string;
+      }
+
+      const createRes = await fetchGoogleApi('https://www.googleapis.com/calendar/v3/calendars', 'POST', {
+        summary: LEVELUP_CALENDAR_SUMMARY,
+        description: LEVELUP_CALENDAR_DESCRIPTION,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      });
+
+      if (!createRes.ok) {
+        if (createRes.status === 401) {
+          resetStudyCalendarCache();
+          await invalidateOAuthToken();
+          throw new Error('Google Calendar access token expired.');
+        }
+        const errText = await createRes.text().catch(() => '');
+        throw new Error(`Unable to create "${LEVELUP_CALENDAR_SUMMARY}" calendar (HTTP ${createRes.status}): ${errText}`);
+      }
+
+      const created = await createRes.json();
+      if (!created?.id) {
+        throw new Error(`Google Calendar did not return an ID for "${LEVELUP_CALENDAR_SUMMARY}".`);
+      }
+
+      cachedStudyCalendarId = created.id;
+      cachedStudyCalendarTokenPrefix = tokenPrefix;
+      return created.id as string;
+    } finally {
+      studyCalendarDiscoveryPromise = null;
+    }
+  })();
+
+  return studyCalendarDiscoveryPromise;
+}
+
+function buildStudyCalendarEventsUrl(calendarId: string, suffix: string = ''): string {
+  return `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events${suffix}`;
+}
+
+export async function createCalendarEvent(
+  title: string,
+  durationMinutes: number = 105,
+  type: string = 'Lecture',
+  isRetry = false,
+  todos: any[] = [],
+  specificStartTime?: Date,
+  specificEndTime?: Date,
+  taskId?: string | number
+) {
+  const token = await getValidToken();
+
   let startTime = specificStartTime;
   let endTime = specificEndTime;
 
@@ -185,12 +310,11 @@ export async function createCalendarEvent(title: string, durationMinutes: number
   const hasConflict = await checkCalendarConflicts(safeStart, safeEnd);
 
   if (!token) {
-    console.log("No token available for calendar, creating local event");
     return {
-      id: 'local-' + Date.now() + '-' + Math.random().toString(36).substr(2, 9),
+      id: 'local-' + Date.now() + '-' + Math.random().toString(36).slice(2, 11),
       hasConflict: hasConflict,
       startTime: formatLocalISO(safeStart),
-      endTime: formatLocalISO(safeEnd)
+      endTime: formatLocalISO(safeEnd),
     };
   }
 
@@ -216,6 +340,12 @@ export async function createCalendarEvent(title: string, durationMinutes: number
       dateTime: safeEnd.toISOString(),
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     },
+    extendedProperties: {
+      private: {
+        levelupManaged: 'true',
+        ...(taskId !== undefined ? { levelupTaskId: String(taskId) } : {}),
+      },
+    },
     reminders: {
       useDefault: false,
       overrides: [
@@ -229,7 +359,9 @@ export async function createCalendarEvent(title: string, durationMinutes: number
   };
 
   try {
-    // Check if an event with the matching title and time range already exists in primary calendar
+    const calendarId = await getOrCreateStudyCalendarId();
+
+    // Check if an event with the matching title and time range already exists in the LevelUp Study calendar
     try {
       const windowStart = new Date(safeStart.getTime() - 25 * 60 * 1000);
       const windowEnd = new Date(safeEnd.getTime() + 25 * 60 * 1000);
@@ -246,7 +378,6 @@ export async function createCalendarEvent(title: string, durationMinutes: number
         );
       });
       if (duplicate && duplicate.id) {
-        console.log("Reusing existing Google Calendar event to prevent duplicates:", duplicate.id);
         await updateCalendarEventTime(duplicate.id, safeStart, safeEnd, title, colorId);
         return { ...duplicate, hasConflict, startTime: formatLocalISO(safeStart), endTime: formatLocalISO(safeEnd) };
       }
@@ -254,12 +385,17 @@ export async function createCalendarEvent(title: string, durationMinutes: number
       console.warn("Could not pre-check calendar duplicates, proceeding with creation:", checkErr);
     }
 
-    const res = await fetchGoogleApi('https://www.googleapis.com/calendar/v3/calendars/primary/events', 'POST', event);
+    const res = await fetchGoogleApi(buildStudyCalendarEventsUrl(calendarId), 'POST', event);
     if (!res.ok) {
       const errorText = await res.text();
       if (res.status === 401) {
+        resetStudyCalendarCache();
         await invalidateOAuthToken();
         throw new Error('Google Calendar access token expired.');
+      }
+      if (res.status === 404 && !isRetry) {
+        resetStudyCalendarCache();
+        return createCalendarEvent(title, durationMinutes, type, true, todos, safeStart, safeEnd, taskId);
       }
       throw new Error(`Google Calendar API error: ${res.status} ${errorText}`);
     }
@@ -276,7 +412,8 @@ export async function createCalendarEventDirect(
   startTime: Date,
   endTime: Date,
   type: string = 'Lecture',
-  isCompleted: boolean = false
+  isCompleted: boolean = false,
+  taskId?: string | number
 ): Promise<{ id: string; startTime: string; endTime: string } | null> {
   const token = await getValidToken();
   if (!token) return null;
@@ -318,6 +455,12 @@ export async function createCalendarEventDirect(
       dateTime: safeEnd.toISOString(),
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     },
+    extendedProperties: {
+      private: {
+        levelupManaged: 'true',
+        ...(taskId !== undefined ? { levelupTaskId: String(taskId) } : {}),
+      },
+    },
     reminders: {
       useDefault: false,
       overrides: [
@@ -330,12 +473,17 @@ export async function createCalendarEventDirect(
     },
   };
 
-  const res = await fetchGoogleApi('https://www.googleapis.com/calendar/v3/calendars/primary/events', 'POST', event);
+  const calendarId = await getOrCreateStudyCalendarId();
+  const res = await fetchGoogleApi(buildStudyCalendarEventsUrl(calendarId), 'POST', event);
   if (!res.ok) {
     const errorText = await res.text();
     if (res.status === 401) {
+      resetStudyCalendarCache();
       await invalidateOAuthToken();
       throw new Error('Google Calendar access token expired.');
+    }
+    if (res.status === 404) {
+      resetStudyCalendarCache();
     }
     throw new Error(`Google Calendar API error: ${res.status} ${errorText}`);
   }
@@ -348,59 +496,74 @@ export async function createCalendarEventDirect(
 }
 
 export async function checkCalendarConflicts(startTime: Date, endTime: Date): Promise<boolean> {
-  let token = await getValidToken();
+  const token = await getValidToken();
   if (!token) return false;
 
   const validStart = startTime && !isNaN(startTime.getTime()) ? startTime : new Date();
-  const validEnd = endTime && !isNaN(endTime.getTime()) && endTime.getTime() > validStart.getTime()
-    ? endTime
-    : new Date(validStart.getTime() + 60 * 60 * 1000);
+  const validEnd =
+    endTime && !isNaN(endTime.getTime()) && endTime.getTime() > validStart.getTime()
+      ? endTime
+      : new Date(validStart.getTime() + 60 * 60 * 1000);
 
   try {
-    const url = `https://www.googleapis.com/calendar/v3/calendars/primary/events?timeMin=${encodeURIComponent(validStart.toISOString())}&timeMax=${encodeURIComponent(validEnd.toISOString())}&singleEvents=true`;
+    const calendarId = await getOrCreateStudyCalendarId();
+    const url = buildStudyCalendarEventsUrl(
+      calendarId,
+      `?timeMin=${encodeURIComponent(validStart.toISOString())}&timeMax=${encodeURIComponent(validEnd.toISOString())}&singleEvents=true`
+    );
     const res = await fetchGoogleApi(url, 'GET');
 
- if (!res.ok) return false;
- 
- const data = await res.json();
- return data.items && data.items.length > 0;
- } catch (err) {
- console.error('Failed to check calendar conflicts:', err);
- return false;
- }
+    if (!res.ok) return false;
+
+    const data = await res.json();
+    return Array.isArray(data.items) && data.items.length > 0;
+  } catch (err) {
+    console.error('Failed to check calendar conflicts:', err);
+    return false;
+  }
 }
 
 export async function markCalendarEventCompleted(eventId: string, isCompleted: boolean, title: string): Promise<boolean> {
- if (!eventId) return false;
- let token = await getValidToken();
- if (!token) return false;
+  if (!eventId || eventId.startsWith('local-')) return false;
+  const token = await getValidToken();
+  if (!token) return false;
 
- try {
- const updatedTitle = isCompleted ? `[Done] ${title}` : title.replace(/^\[Done\]\s*/, '');
- const res = await fetchGoogleApi(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${eventId}`, 'PATCH', { summary: updatedTitle, ...(isCompleted ? { colorId: '10' } : {}) }); // 10 is basil/green
- 
- return res.ok;
- } catch (err) {
- console.error('Failed to mark calendar event completed:', err);
- return false;
- }
+  try {
+    const calendarId = await getOrCreateStudyCalendarId();
+    const updatedTitle = isCompleted ? `[Done] ${title}` : title.replace(/^\[Done\]\s*/, '');
+    const res = await fetchGoogleApi(
+      buildStudyCalendarEventsUrl(calendarId, `/${encodeURIComponent(eventId)}`),
+      'PATCH',
+      { summary: updatedTitle, ...(isCompleted ? { colorId: '10' } : {}) } // 10 is basil/green
+    );
+
+    return res.ok;
+  } catch (err) {
+    console.error('Failed to mark calendar event completed:', err);
+    return false;
+  }
 }
 
 export async function deleteCalendarEvent(eventId: string): Promise<boolean> {
   if (!eventId || eventId.startsWith('local-')) return false;
-  let token = await getValidToken();
+  const token = await getValidToken();
   if (!token) return false;
 
   try {
-    const res = await fetchGoogleApi(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${eventId}`, 'DELETE');
+    const calendarId = await getOrCreateStudyCalendarId();
+    const res = await fetchGoogleApi(
+      buildStudyCalendarEventsUrl(calendarId, `/${encodeURIComponent(eventId)}`),
+      'DELETE'
+    );
 
     if (!res.ok && res.status !== 410 && res.status !== 404) {
       if (res.status === 401) {
+        resetStudyCalendarCache();
         await invalidateOAuthToken();
       }
       return false;
     }
-    
+
     return true;
   } catch (err) {
     console.warn('Failed to delete Calendar event:', eventId, err);
@@ -412,8 +575,11 @@ export async function batchDeleteCalendarEvents(eventIds: (string | undefined | 
   const validIds = Array.from(new Set(eventIds.filter((id): id is string => Boolean(id && !id.startsWith('local-')))));
   if (validIds.length === 0) return 0;
 
-  let token = await getValidToken();
+  const token = await getValidToken();
   if (!token) return 0;
+
+  // Ensure secondary calendar ID is resolved once before concurrent deletes
+  await getOrCreateStudyCalendarId();
 
   let deletedCount = 0;
   const failedIds: string[] = [];
@@ -447,12 +613,15 @@ export async function batchDeleteCalendarEvents(eventIds: (string | undefined | 
   return deletedCount;
 }
 
-export async function rescheduleCalendarEvents(eventsToReschedule: { eventId: string, startTime: Date, endTime: Date }[]) {
-  let token = await getValidToken();
+export async function rescheduleCalendarEvents(
+  eventsToReschedule: { eventId: string; startTime: Date; endTime: Date }[]
+) {
+  const token = await getValidToken();
   if (!token) return false;
 
   let allOk = true;
   try {
+    const calendarId = await getOrCreateStudyCalendarId();
     for (const evt of eventsToReschedule) {
       if (!evt.eventId || evt.eventId.startsWith('local-')) continue;
       if (!evt.startTime || isNaN(evt.startTime.getTime()) || !evt.endTime || isNaN(evt.endTime.getTime())) {
@@ -468,13 +637,18 @@ export async function rescheduleCalendarEvents(eventsToReschedule: { eventId: st
         end: {
           dateTime: evt.endTime.toISOString(),
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-        }
+        },
       };
 
-      const res = await fetchGoogleApi(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${evt.eventId}`, 'PATCH', patchBody);
+      const res = await fetchGoogleApi(
+        buildStudyCalendarEventsUrl(calendarId, `/${encodeURIComponent(evt.eventId)}`),
+        'PATCH',
+        patchBody
+      );
 
       if (!res.ok) {
         if (res.status === 401) {
+          resetStudyCalendarCache();
           await invalidateOAuthToken();
           throw new Error('Google Calendar access token expired.');
         }
@@ -489,70 +663,82 @@ export async function rescheduleCalendarEvents(eventsToReschedule: { eventId: st
 }
 
 export async function createGoogleTask(title: string, dueDate?: Date, _isRetry = false): Promise<any> {
- let token = await getValidToken();
- if (!token) return null;
- 
- const taskBody: any = {
- title: title,
- status: "needsAction"
- };
- if (dueDate) {
- taskBody.due = dueDate.toISOString();
- }
+  const token = await getValidToken();
+  if (!token) return null;
 
- try {
- const res = await fetchGoogleApi('https://tasks.googleapis.com/tasks/v1/lists/@default/tasks', 'POST', taskBody);
+  const taskBody: any = {
+    title: title,
+    status: "needsAction",
+  };
+  if (dueDate) {
+    taskBody.due = dueDate.toISOString();
+  }
 
- if (!res.ok) {
- const errorText = await res.text();
- console.error('Google Tasks API error:', res.status, errorText);
- throw new Error(`Google Tasks API error: ${res.status}`);
- }
- return await res.json();
- } catch (err) {
- console.error('Failed to create Google Task:', err);
- throw err;
- }
+  try {
+    const res = await fetchGoogleApi('https://tasks.googleapis.com/tasks/v1/lists/@default/tasks', 'POST', taskBody);
+
+    if (!res.ok) {
+      const errorText = await res.text();
+      console.error('Google Tasks API error:', res.status, errorText);
+      throw new Error(`Google Tasks API error: ${res.status}`);
+    }
+    return await res.json();
+  } catch (err) {
+    console.error('Failed to create Google Task:', err);
+    throw err;
+  }
 }
 
 export async function updateGoogleTaskStatus(taskId: string, status: 'completed' | 'needsAction', _isRetry = false): Promise<boolean> {
- if (!taskId) return false;
- let token = await getValidToken();
- if (!token) return false;
+  if (!taskId) return false;
+  const token = await getValidToken();
+  if (!token) return false;
 
- try {
- const res = await fetchGoogleApi(`https://tasks.googleapis.com/tasks/v1/lists/@default/tasks/${taskId}`, 'PATCH', { id: taskId, status });
+  try {
+    const res = await fetchGoogleApi(
+      `https://tasks.googleapis.com/tasks/v1/lists/@default/tasks/${encodeURIComponent(taskId)}`,
+      'PATCH',
+      { id: taskId, status }
+    );
 
- if (!res.ok) {
- const errorText = await res.text();
- console.error('Failed to update Google Task API Error:', res.status, errorText);
- }
- return res.ok;
- } catch (err) {
- console.error('Failed to update Google Task:', err);
- return false;
- }
+    if (!res.ok) {
+      const errorText = await res.text();
+      console.error('Failed to update Google Task API Error:', res.status, errorText);
+    }
+    return res.ok;
+  } catch (err) {
+    console.error('Failed to update Google Task:', err);
+    return false;
+  }
 }
 
 export async function deleteGoogleTask(taskId: string, _isRetry = false): Promise<boolean> {
- if (!taskId) return false;
- let token = await getValidToken();
- if (!token) return false;
+  if (!taskId) return false;
+  const token = await getValidToken();
+  if (!token) return false;
 
- try {
- const res = await fetchGoogleApi(`https://tasks.googleapis.com/tasks/v1/lists/@default/tasks/${taskId}`, 'DELETE');
+  try {
+    const res = await fetchGoogleApi(
+      `https://tasks.googleapis.com/tasks/v1/lists/@default/tasks/${encodeURIComponent(taskId)}`,
+      'DELETE'
+    );
 
- return res.ok || res.status === 410; // 410 means already deleted
- } catch (err) {
- console.error('Failed to delete Google Task:', err);
- return false;
- }
+    return res.ok || res.status === 410; // 410 means already deleted
+  } catch (err) {
+    console.error('Failed to delete Google Task:', err);
+    return false;
+  }
 }
 
-
-export async function updateCalendarEventTime(eventId: string, startTime?: Date, endTime?: Date, summary?: string, colorId?: string): Promise<boolean> {
+export async function updateCalendarEventTime(
+  eventId: string,
+  startTime?: Date,
+  endTime?: Date,
+  summary?: string,
+  colorId?: string
+): Promise<boolean> {
   if (!eventId || eventId.startsWith('local-')) return true;
-  let token = await getValidToken();
+  const token = await getValidToken();
   if (!token) return false;
 
   const patchBody: any = {};
@@ -562,7 +748,12 @@ export async function updateCalendarEventTime(eventId: string, startTime?: Date,
   if (colorId) patchBody.colorId = colorId;
 
   try {
-    const res = await fetchGoogleApi(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${eventId}`, 'PATCH', patchBody);
+    const calendarId = await getOrCreateStudyCalendarId();
+    const res = await fetchGoogleApi(
+      buildStudyCalendarEventsUrl(calendarId, `/${encodeURIComponent(eventId)}`),
+      'PATCH',
+      patchBody
+    );
     return res.ok;
   } catch (error) {
     console.warn("Could not update Google Calendar event time:", error);
@@ -570,9 +761,37 @@ export async function updateCalendarEventTime(eventId: string, startTime?: Date,
   }
 }
 
-export async function fetchGoogleCalendarEvents(timeMin: Date, timeMax: Date): Promise<any[]> {
-  let token = await getValidToken();
-  if (!token) return [];
+export interface CalendarEventsFetchResult {
+  events: any[];
+  complete: boolean;
+  error?: string;
+  calendarId?: string;
+}
+
+/**
+ * Fail-closed paginated event fetcher for the dedicated "LevelUp Study" secondary calendar (FORT-004, FORT-005).
+ * Returns `complete: false` if authentication fails, any page returns non-OK, pagination is truncated, or an exception occurs.
+ */
+export async function fetchGoogleCalendarEventsDetailed(
+  timeMin: Date,
+  timeMax: Date
+): Promise<CalendarEventsFetchResult> {
+  const token = await getValidToken();
+  if (!token) {
+    return { events: [], complete: false, error: 'Google Calendar is not connected.' };
+  }
+
+  let calendarId: string;
+  try {
+    calendarId = await getOrCreateStudyCalendarId();
+  } catch (err: any) {
+    return {
+      events: [],
+      complete: false,
+      error: err?.message || 'Failed to access the LevelUp Study calendar.',
+    };
+  }
+
   try {
     const allItems: any[] = [];
     let pageToken: string | undefined = undefined;
@@ -581,9 +800,22 @@ export async function fetchGoogleCalendarEvents(timeMin: Date, timeMax: Date): P
 
     do {
       const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
-      const url = `https://www.googleapis.com/calendar/v3/calendars/primary/events?timeMin=${encodeURIComponent(timeMin.toISOString())}&timeMax=${encodeURIComponent(timeMax.toISOString())}&singleEvents=true&maxResults=2500${pageParam}`;
+      const url = buildStudyCalendarEventsUrl(
+        calendarId,
+        `?timeMin=${encodeURIComponent(timeMin.toISOString())}&timeMax=${encodeURIComponent(timeMax.toISOString())}&singleEvents=true&maxResults=2500${pageParam}`
+      );
       const res = await fetchGoogleApi(url, 'GET');
-      if (!res.ok) break;
+      if (!res.ok) {
+        if (res.status === 404) {
+          resetStudyCalendarCache();
+        }
+        return {
+          events: [],
+          complete: false,
+          error: `Google Calendar fetch failed (HTTP ${res.status}).`,
+          calendarId,
+        };
+      }
       const data = await res.json();
       if (Array.isArray(data.items)) {
         allItems.push(...data.items);
@@ -592,8 +824,28 @@ export async function fetchGoogleCalendarEvents(timeMin: Date, timeMax: Date): P
       pageCount++;
     } while (pageToken && pageCount < MAX_PAGES);
 
-    return allItems;
-  } catch (err) {
-    return [];
+    if (pageToken) {
+      return {
+        events: allItems,
+        complete: false,
+        error: 'Calendar response exceeded maximum pagination pages; aborting destructive sync.',
+        calendarId,
+      };
+    }
+
+    return { events: allItems, complete: true, calendarId };
+  } catch (err: any) {
+    return {
+      events: [],
+      complete: false,
+      error: err?.message || 'Network error while fetching Google Calendar events.',
+      calendarId,
+    };
   }
 }
+
+export async function fetchGoogleCalendarEvents(timeMin: Date, timeMax: Date): Promise<any[]> {
+  const result = await fetchGoogleCalendarEventsDetailed(timeMin, timeMax);
+  return result.complete ? result.events : [];
+}
+

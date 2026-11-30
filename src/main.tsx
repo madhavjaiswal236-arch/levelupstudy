@@ -5,16 +5,19 @@ import { Preferences } from '@capacitor/preferences';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
+import { isSensitiveStorageKey } from './lib/sync/backupSchema';
 
-// Early relay if Google redirects an OAuth popup directly back to root origin (?code=...&state=google_offline_auth)
+// Early relay if Google redirects an OAuth popup directly back to root origin (?code=...&state=lu_oauth_...)
 if (typeof window !== 'undefined' && !Capacitor.isNativePlatform()) {
   try {
     const sp = new URLSearchParams(window.location.search);
-    if (sp.get('state') === 'google_offline_auth' && (sp.has('code') || sp.has('error'))) {
+    const returnedState = sp.get('state') || '';
+    if (returnedState.startsWith('lu_oauth_') && (sp.has('code') || sp.has('error'))) {
       const payload = {
         type: 'GOOGLE_AUTH_CALLBACK',
         code: sp.get('code') || '',
         error: sp.get('error') || '',
+        state: returnedState,
         redirectUri: window.location.origin,
       };
       let handedOff = false;
@@ -61,25 +64,31 @@ async function initStorage() {
     try {
       const keysResult = await Preferences.keys();
       for (const key of keysResult.keys) {
+        // Never hydrate or mirror sensitive auth/OAuth keys into WebView localStorage (FORT-006)
+        if (isSensitiveStorageKey(key)) continue;
         const { value } = await Preferences.get({ key });
         if (value !== null) {
           localStorage.setItem(key, value);
         }
       }
 
-      // Proxy localStorage to sync back to Preferences
+      // Proxy localStorage to sync non-sensitive app state back to Preferences
       const originalSetItem = localStorage.setItem.bind(localStorage);
       const originalRemoveItem = localStorage.removeItem.bind(localStorage);
       const originalClear = localStorage.clear.bind(localStorage);
 
       localStorage.setItem = function(key, value) {
         originalSetItem(key, value);
-        Preferences.set({ key, value });
+        if (!isSensitiveStorageKey(key)) {
+          Preferences.set({ key, value });
+        }
       };
 
       localStorage.removeItem = function(key) {
         originalRemoveItem(key);
-        Preferences.remove({ key });
+        if (!isSensitiveStorageKey(key)) {
+          Preferences.remove({ key });
+        }
       };
 
       localStorage.clear = function() {

@@ -67,6 +67,7 @@ import {
   getChromeNotificationPermissionState,
   isInIframe,
 } from "../lib/notifications";
+import { isSensitiveStorageKey } from "../lib/sync/backupSchema";
 
 const Settings = React.memo(function Settings() {
   const {
@@ -112,6 +113,8 @@ const Settings = React.memo(function Settings() {
   const [isSavingCloud, setIsSavingCloud] = useState(false);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
   const [nukeProgress, setNukeProgress] = useState(0);
+  const [wipeConfirmText, setWipeConfirmText] = useState("");
+  const [wipeFeedback, setWipeFeedback] = useState<string | null>(null);
   const nukeTimerRef = useRef<NodeJS.Timeout | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -154,7 +157,7 @@ const Settings = React.memo(function Settings() {
 
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-      if (key) {
+      if (key && !isSensitiveStorageKey(key)) {
         const val = localStorage.getItem(key) || "";
         const bytes = (key.length + val.length) * 2; // UTF-16 approximate
         totalBytes += bytes;
@@ -231,8 +234,11 @@ const Settings = React.memo(function Settings() {
     }
   };
 
+  const isWipeConfirmed = wipeConfirmText.trim().toUpperCase() === "DELETE";
+
   const startNukeTimer = () => {
-    if (nukeTimerRef.current) return;
+    if (!isWipeConfirmed || nukeTimerRef.current) return;
+    setWipeFeedback(null);
     setNukeProgress(0);
     nukeTimerRef.current = setInterval(() => {
       setNukeProgress((prev) => {
@@ -241,7 +247,12 @@ const Settings = React.memo(function Settings() {
             clearInterval(nukeTimerRef.current);
             nukeTimerRef.current = null;
           }
-          resetApp();
+          resetApp().then((completed) => {
+            if (!completed) {
+              setNukeProgress(0);
+              setWipeFeedback("Re-authentication was cancelled. No cloud or local data was deleted.");
+            }
+          });
           return 100;
         }
         return prev + 0.5; // 20 seconds hold to wipe: 100ms interval * 200 ticks = 20000ms = 20s
@@ -1358,16 +1369,34 @@ const Settings = React.memo(function Settings() {
 
             {/* Danger Zone: Protected Wipe */}
             <div className="pt-3 border-t border-slate-100 dark:border-slate-900">
-              <div className="p-3 rounded-xl border border-rose-500/30 bg-rose-500/5 space-y-2">
+              <div className="p-3 rounded-xl border border-rose-500/30 bg-rose-500/5 space-y-2.5">
                 <div className="flex items-center gap-1.5 text-rose-600 dark:text-rose-400">
                   <Lock className="w-3.5 h-3.5" />
                   <span className="text-[11px] font-mono font-bold uppercase tracking-wider">
-                    Protected Data Wipe (Hold 20s)
+                    Protected Data Wipe (Type DELETE + Hold 20s)
                   </span>
                 </div>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-normal">
-                  To prevent accidental wipes, press and hold the button below for 20 seconds to delete all local records.
+                  Type <span className="font-mono font-bold text-rose-600 dark:text-rose-400">DELETE</span> below, then press and hold for 20 seconds to wipe all local{firebaseUser ? " and cloud (requires fresh Google re-authentication)" : ""} records.
                 </p>
+
+                <input
+                  type="text"
+                  value={wipeConfirmText}
+                  onChange={(e) => {
+                    setWipeConfirmText(e.target.value);
+                    setWipeFeedback(null);
+                  }}
+                  placeholder='Type "DELETE" to unlock'
+                  aria-label="Type DELETE to unlock data wipe"
+                  className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-rose-500/30 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-rose-500"
+                />
+
+                {wipeFeedback && (
+                  <p className="text-[10px] font-mono text-amber-600 dark:text-amber-400">
+                    {wipeFeedback}
+                  </p>
+                )}
 
                 <div className="relative overflow-hidden rounded-lg">
                   <div
@@ -1376,16 +1405,23 @@ const Settings = React.memo(function Settings() {
                   />
                   <button
                     type="button"
+                    disabled={!isWipeConfirmed}
                     onMouseDown={startNukeTimer}
                     onMouseUp={cancelNukeTimer}
                     onMouseLeave={cancelNukeTimer}
                     onTouchStart={startNukeTimer}
                     onTouchEnd={cancelNukeTimer}
-                    className="relative z-10 w-full py-2 text-center text-xs font-mono font-bold text-rose-600 dark:text-rose-400 hover:text-rose-500 active:text-white bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 rounded-lg transition-all select-none cursor-pointer"
+                    className={`relative z-10 w-full py-2 text-center text-xs font-mono font-bold border rounded-lg transition-all select-none ${
+                      isWipeConfirmed
+                        ? "text-rose-600 dark:text-rose-400 hover:text-rose-500 active:text-white bg-rose-500/10 hover:bg-rose-500/20 border-rose-500/30 cursor-pointer"
+                        : "text-slate-400 dark:text-slate-600 bg-slate-100 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800 cursor-not-allowed"
+                    }`}
                   >
-                    {nukeProgress > 0
-                      ? `HOLDING... ${Math.round(nukeProgress)}% (${Math.max(0, 20 - nukeProgress * 0.2).toFixed(1)}s)`
-                      : "CLICK & HOLD TO WIPE DATA (20s)"}
+                    {!isWipeConfirmed
+                      ? 'TYPE "DELETE" ABOVE TO UNLOCK'
+                      : nukeProgress > 0
+                        ? `HOLDING... ${Math.round(nukeProgress)}% (${Math.max(0, 20 - nukeProgress * 0.2).toFixed(1)}s)`
+                        : "CLICK & HOLD TO WIPE DATA (20s)"}
                   </button>
                 </div>
               </div>

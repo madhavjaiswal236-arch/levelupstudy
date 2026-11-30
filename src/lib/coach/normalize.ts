@@ -57,40 +57,45 @@ export function computeCoverage(
 }
 
 export function normalizeCoachInput(input: CoachInput): CoachInput {
+  const safeHoursToday = Number.isFinite(input.hoursToday) ? input.hoursToday : 0;
+  const safeTargetSleep = Number.isFinite(input.targetSleepHours) && (input.targetSleepHours as number) > 0
+    ? Math.min(14, Math.max(4, input.targetSleepHours as number))
+    : 6.0;
+
   const sanitizedHistory = input.dailyHistory.map((d) => ({
     date: d.date,
     dayType: d.dayType || inferDayTypeFromDate(d.date, input.scheduleProfile),
     hours:
-      d.hours !== null && !isNaN(d.hours)
+      d.hours !== null && Number.isFinite(d.hours)
         ? Math.min(24, Math.max(0, d.hours))
         : null,
     sleep:
-      d.sleep !== null && !isNaN(d.sleep)
+      d.sleep !== null && Number.isFinite(d.sleep)
         ? Math.min(24, Math.max(0, d.sleep))
         : null,
     screen:
-      d.screen !== null && !isNaN(d.screen)
+      d.screen !== null && Number.isFinite(d.screen)
         ? Math.min(24, Math.max(0, d.screen))
         : null,
-    xp: Math.max(0, d.xp || 0),
-    completedTasksCount: Math.max(0, d.completedTasksCount || 0),
-    plannedTasksCount: Math.max(0, d.plannedTasksCount || 0),
+    xp: Number.isFinite(d.xp) ? Math.max(0, d.xp) : 0,
+    completedTasksCount: Number.isFinite(d.completedTasksCount) ? Math.max(0, d.completedTasksCount) : 0,
+    plannedTasksCount: Number.isFinite(d.plannedTasksCount) ? Math.max(0, d.plannedTasksCount) : 0,
     questionsSolved: d.questionsSolved,
     correctQuestions: d.correctQuestions,
   }));
 
   return {
     ...input,
-    hoursToday: Math.min(24, Math.max(0, input.hoursToday || 0)),
+    hoursToday: Math.min(24, Math.max(0, safeHoursToday)),
     sleepLastNight:
-      input.sleepLastNight !== null && !isNaN(input.sleepLastNight)
+      input.sleepLastNight !== null && Number.isFinite(input.sleepLastNight)
         ? Math.min(24, Math.max(0, input.sleepLastNight))
         : null,
     screenToday:
-      input.screenToday !== null && !isNaN(input.screenToday)
+      input.screenToday !== null && Number.isFinite(input.screenToday)
         ? Math.min(24, Math.max(0, input.screenToday))
         : null,
-    targetSleepHours: input.targetSleepHours || 6.0,
+    targetSleepHours: safeTargetSleep,
     dailyHistory: sanitizedHistory,
   };
 }

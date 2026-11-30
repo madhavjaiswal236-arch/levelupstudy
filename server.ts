@@ -3,6 +3,18 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import { OAuth2Client } from 'google-auth-library';
+import {
+  REFRESH_COOKIE_NAME,
+  PERMISSIONS_POLICY_HEADER,
+  PRODUCTION_CSP_HEADER,
+  sealRefreshToken,
+  openRefreshToken,
+  parseCookies,
+  isSecureCookieContext,
+  buildRefreshCookieHeader,
+  buildClearRefreshCookieHeader,
+  buildOAuthCallbackHtml,
+} from './src/lib/server/authSecurity';
 
 // Embedded Google OAuth Router for resilient serverless & Node deployment
 export const googleAuthRouter = express.Router();
@@ -59,8 +71,8 @@ const registerOAuthJson = (rawJson: string): boolean => {
   }
 };
 
-// 1. Load from local gitignored client_secret*.json files if present (e.g., AI Studio dev)
-for (const dirPath of [path.resolve(process.cwd(), 'public/assets/aistudio'), process.cwd()]) {
+// 1. Load from local gitignored client_secret*.json files at project root only (never public/)
+for (const dirPath of [process.cwd()]) {
   try {
     if (fs.existsSync(dirPath)) {
       const files = fs.readdirSync(dirPath);
@@ -207,9 +219,23 @@ googleAuthRouter.get('/config', (req: express.Request, res: express.Response) =>
   });
 });
 
+function getCookieSecretMaterial(activeClient: OAuthClientRecord): string {
+  return (process.env.SESSION_SECRET || activeClient.clientSecret).trim();
+}
+
+function getIsSecureRequest(req: express.Request): boolean {
+  const proto =
+    (typeof req.headers['x-forwarded-proto'] === 'string' && req.headers['x-forwarded-proto']) ||
+    req.protocol;
+  const host =
+    (typeof req.headers['x-forwarded-host'] === 'string' && req.headers['x-forwarded-host']) ||
+    req.get('host');
+  return isSecureCookieContext(proto, host);
+}
+
 googleAuthRouter.post('/exchange', async (req: express.Request, res: express.Response) => {
   try {
-    const { code, redirect_uri, client_id } = req.body;
+    const { code, redirect_uri, client_id, code_verifier, client_platform } = req.body || {};
     if (!code || typeof code !== 'string') {
       return res.status(400).json({ error: 'Missing or invalid authorization code' });
     }
@@ -222,21 +248,38 @@ googleAuthRouter.post('/exchange', async (req: express.Request, res: express.Res
       });
     }
 
-    const redirectUri = redirect_uri || 'postmessage';
+    const redirectUri = typeof redirect_uri === 'string' && redirect_uri ? redirect_uri : 'postmessage';
     const oauth2Client = new OAuth2Client(activeClient.clientId, activeClient.clientSecret, redirectUri);
 
-    const { tokens } = await oauth2Client.getToken(code);
+    const tokenRequest: { code: string; redirect_uri: string; codeVerifier?: string } = {
+      code,
+      redirect_uri: redirectUri,
+    };
+    if (typeof code_verifier === 'string' && code_verifier.trim()) {
+      tokenRequest.codeVerifier = code_verifier.trim();
+    }
+
+    const { tokens } = await oauth2Client.getToken(tokenRequest);
+    const isNativeCapacitor = client_platform === 'capacitor';
+
+    // Seal refresh token into an AES-256-GCM encrypted HttpOnly cookie for web sessions (FORT-006)
+    if (tokens.refresh_token) {
+      const sealed = sealRefreshToken(tokens.refresh_token, getCookieSecretMaterial(activeClient));
+      res.setHeader('Set-Cookie', buildRefreshCookieHeader(sealed, getIsSecureRequest(req)));
+    }
 
     return res.json({
       access_token: tokens.access_token,
-      refresh_token: tokens.refresh_token,
+      // Never expose refresh_token to browser JavaScript on web (FORT-006)
+      ...(isNativeCapacitor && tokens.refresh_token ? { refresh_token: tokens.refresh_token } : {}),
+      has_refresh_cookie: Boolean(tokens.refresh_token),
       id_token: tokens.id_token || null,
       expires_in: tokens.expiry_date ? Math.max(60, Math.floor((tokens.expiry_date - Date.now()) / 1000)) : 3599,
       scope: tokens.scope,
       client_id: activeClient.clientId,
     });
   } catch (error: any) {
-    console.error('Google token exchange error:', error?.response?.data || error?.message || error);
+    console.error('Google token exchange error:', error?.response?.data?.error || error?.message || 'exchange_failed');
     return res.status(400).json({
       error: 'Failed to exchange authorization code with Google',
       details: error?.response?.data?.error_description || error?.message,
@@ -246,11 +289,7 @@ googleAuthRouter.post('/exchange', async (req: express.Request, res: express.Res
 
 googleAuthRouter.post('/refresh', async (req: express.Request, res: express.Response) => {
   try {
-    const { refresh_token, client_id } = req.body;
-    if (!refresh_token || typeof refresh_token !== 'string') {
-      return res.status(400).json({ error: 'Missing or invalid refresh_token' });
-    }
-
+    const { refresh_token: bodyRefreshToken, client_id } = req.body || {};
     const activeClient = getActiveOAuthClient(typeof client_id === 'string' ? client_id.trim() : undefined);
 
     if (!activeClient) {
@@ -259,8 +298,20 @@ googleAuthRouter.post('/refresh', async (req: express.Request, res: express.Resp
       });
     }
 
+    // Prefer HttpOnly encrypted cookie on web; allow body token only for native Capacitor fallback
+    const cookies = parseCookies(req.headers.cookie);
+    const cookieRefreshToken = cookies[REFRESH_COOKIE_NAME]
+      ? openRefreshToken(cookies[REFRESH_COOKIE_NAME], getCookieSecretMaterial(activeClient))
+      : null;
+    const effectiveRefreshToken =
+      cookieRefreshToken || (typeof bodyRefreshToken === 'string' && bodyRefreshToken.trim() ? bodyRefreshToken.trim() : '');
+
+    if (!effectiveRefreshToken) {
+      return res.status(401).json({ error: 'Missing or expired Google session cookie' });
+    }
+
     const oauth2Client = new OAuth2Client(activeClient.clientId, activeClient.clientSecret);
-    oauth2Client.setCredentials({ refresh_token });
+    oauth2Client.setCredentials({ refresh_token: effectiveRefreshToken });
 
     const tokenResponse = await oauth2Client.getAccessToken();
     const token = tokenResponse.token;
@@ -277,7 +328,11 @@ googleAuthRouter.post('/refresh', async (req: express.Request, res: express.Resp
       expires_in: expiresIn,
     });
   } catch (error: any) {
-    console.error('Google token refresh error:', error?.response?.data || error?.message || error);
+    const errCode = error?.response?.data?.error || '';
+    if (errCode === 'invalid_grant' || String(error?.message || '').includes('invalid_grant')) {
+      res.setHeader('Set-Cookie', buildClearRefreshCookieHeader(getIsSecureRequest(req)));
+    }
+    console.error('Google token refresh error:', errCode || error?.message || 'refresh_failed');
     return res.status(401).json({
       error: 'Failed to refresh token with Google',
       details: error?.response?.data?.error_description || error?.message,
@@ -285,54 +340,26 @@ googleAuthRouter.post('/refresh', async (req: express.Request, res: express.Resp
   }
 });
 
+googleAuthRouter.post('/logout', (req: express.Request, res: express.Response) => {
+  res.setHeader('Set-Cookie', buildClearRefreshCookieHeader(getIsSecureRequest(req)));
+  return res.json({ ok: true });
+});
+
 const googleAuthCallbackHandler = (req: express.Request, res: express.Response) => {
   const authCode = req.query.code ? String(req.query.code) : '';
   const authError = req.query.error ? String(req.query.error) : '';
+  const authState = req.query.state ? String(req.query.state) : '';
   const callbackPath = `${req.baseUrl || ''}${req.path || ''}`.replace(/\/+$/, '');
 
-  const html = `<!DOCTYPE html>
-<html>
-<head><title>Connecting Google Account...</title></head>
-<body style="font-family: system-ui, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; background: #09090b; color: #f4f4f5;">
-  <div style="text-align: center; max-width: 400px; padding: 20px;">
-    <h3 style="margin-bottom: 8px;">LevelUp Study</h3>
-    <p style="color: #a1a1aa; font-size: 14px;">${authError ? 'Authentication error: ' + authError : 'Authentication successful! Closing window...'}</p>
-  </div>
-  <script>
-    (function() {
-      var callbackRedirectUri = window.location.origin + ${JSON.stringify(callbackPath)};
-      var payload = {
-        type: 'GOOGLE_AUTH_CALLBACK',
-        code: ${JSON.stringify(authCode)},
-        error: ${JSON.stringify(authError)},
-        redirectUri: callbackRedirectUri
-      };
-      var sentToOpener = false;
-      if (window.opener && window.opener !== window) {
-        try {
-          window.opener.postMessage(payload, '*');
-          sentToOpener = true;
-        } catch(e) {}
-      }
-      try {
-        var bc = new BroadcastChannel('levelup_google_auth');
-        bc.postMessage(payload);
-        bc.close();
-      } catch(e) {}
-      if (sentToOpener) {
-        setTimeout(function() { window.close(); }, 200);
-      } else {
-        var qs = ${JSON.stringify(authError)}
-          ? 'google_auth_error=' + encodeURIComponent(${JSON.stringify(authError)})
-          : 'google_auth_code=' + encodeURIComponent(${JSON.stringify(authCode)});
-        window.location.href = '/?' + qs;
-      }
-    })();
-  </script>
-</body>
-</html>`;
+  const html = buildOAuthCallbackHtml({
+    authCode,
+    authError,
+    authState,
+    callbackPath,
+  });
 
-  res.setHeader('Content-Type', 'text/html');
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
   res.send(html);
 };
 
@@ -346,8 +373,16 @@ const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 // Middleware to parse requests
 app.use(express.json());
     
-// Add CORS
+// Security headers & CORS (FORT-006, FORT-029)
 app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', PERMISSIONS_POLICY_HEADER);
+  if (process.env.NODE_ENV === 'production') {
+    res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains; preload');
+    res.setHeader('Content-Security-Policy', PRODUCTION_CSP_HEADER);
+  }
+
   const origin = req.headers.origin;
   const configuredOrigins = process.env.ALLOWED_ORIGINS 
     ? process.env.ALLOWED_ORIGINS.split(',').map(s => s.trim()).filter(Boolean)
@@ -385,12 +420,24 @@ app.use((req, res, next) => {
   if (origin) {
     if (isAllowedOrigin(origin)) {
       res.header('Access-Control-Allow-Origin', origin);
+      res.header('Access-Control-Allow-Credentials', 'true');
+      res.header('Vary', 'Origin');
     } else {
       return res.status(403).json({ error: 'CORS policy: Origin forbidden' });
     }
+  } else if (req.method === 'POST' && req.path.startsWith('/api/auth/google/') && typeof req.headers.referer === 'string') {
+    try {
+      const refererOrigin = new URL(req.headers.referer).origin;
+      if (!isAllowedOrigin(refererOrigin)) {
+        return res.status(403).json({ error: 'CSRF policy: Referer origin forbidden' });
+      }
+    } catch {
+      return res.status(403).json({ error: 'CSRF policy: Invalid referer' });
+    }
   }
+
   res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
   if (req.method === 'OPTIONS') return res.sendStatus(200);
   next();
 });

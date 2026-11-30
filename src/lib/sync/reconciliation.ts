@@ -1,12 +1,38 @@
 import { Todo, PlayHistoryEntry, PracticeSession, SyllabusData, Habit, LifeMetric, MonthlyGoal } from "@/context/AppContext";
+import { stripSensitiveStorageKeys } from "./backupSchema";
+
+const finiteNum = (val: unknown, fallback = 0): number =>
+  typeof val === "number" && Number.isFinite(val) ? val : fallback;
+
+function canonicalizeForSyncDiff(state: any): string {
+  if (!state || typeof state !== "object") return JSON.stringify(state ?? null);
+  const normalize = (val: any): any => {
+    if (val === undefined) return undefined;
+    if (val === null || typeof val !== "object") return val;
+    if (Array.isArray(val)) return val.map(normalize);
+    const out: Record<string, any> = {};
+    for (const key of Object.keys(val).sort()) {
+      // Ignore volatile sync bookkeeping timestamps when deciding if cloud needs a write (FORT-002)
+      if (key === "lastSyncTimestamp" || key === "updatedAt" || key === "lastLocalMutationTime") {
+        continue;
+      }
+      const normalizedVal = normalize(val[key]);
+      if (normalizedVal !== undefined) {
+        out[key] = normalizedVal;
+      }
+    }
+    return out;
+  };
+  return JSON.stringify(normalize(state));
+}
 
 export function getTimestampMs(val: any): number {
-  if (typeof val === "number" && !isNaN(val)) return val;
+  if (typeof val === "number" && Number.isFinite(val)) return val;
   if (val && typeof val.toMillis === "function") return val.toMillis();
-  if (val && typeof val.seconds === "number") return val.seconds * 1000;
+  if (val && typeof val.seconds === "number" && Number.isFinite(val.seconds)) return val.seconds * 1000;
   if (typeof val === "string") {
     const parsed = new Date(val).getTime();
-    if (!isNaN(parsed)) return parsed;
+    if (Number.isFinite(parsed)) return parsed;
   }
   return 0;
 }
@@ -171,12 +197,19 @@ export function mergeTaskArrays(
       const cloudUpdated = (cloud as any).updatedAt || (cloud as any).completedAt || 0;
       const localIsNewer = localUpdated >= cloudUpdated;
 
+      const mergedUpdatedAt = Math.max(
+        finiteNum((local as any).updatedAt, 0),
+        finiteNum((cloud as any).updatedAt, 0),
+        finiteNum(localUpdated, 0),
+        finiteNum(cloudUpdated, 0)
+      );
+
       const baseTask = localIsNewer ? { ...cloud, ...local } : { ...local, ...cloud };
       mergedMap.set(id, sanitizeTodoTimestamps({
         ...baseTask,
         isDeleted: false,
         deletedAt: undefined,
-        updatedAt: Math.max((local as any).updatedAt || 0, (cloud as any).updatedAt || 0, localUpdated, cloudUpdated) || Date.now(),
+        ...(mergedUpdatedAt > 0 ? { updatedAt: mergedUpdatedAt } : {}),
         // Completion reversibility based on newest mutation timestamp
         completed: (localUpdated > 0 || cloudUpdated > 0)
           ? (localIsNewer ? Boolean(local.completed) : Boolean(cloud.completed))
@@ -440,13 +473,13 @@ export function mergeLifeMetrics(
           day: m.day || existing.day,
           date: (m as any).date || (existing as any).date,
           sleep:
-            typeof m.sleep === "number" && !isNaN(m.sleep) && m.sleep >= 0
+            typeof m.sleep === "number" && Number.isFinite(m.sleep) && m.sleep >= 0
               ? m.sleep
-              : existing.sleep || 0,
+              : finiteNum(existing.sleep, 0),
           screenTime:
-            typeof m.screenTime === "number" && !isNaN(m.screenTime) && m.screenTime >= 0
+            typeof m.screenTime === "number" && Number.isFinite(m.screenTime) && m.screenTime >= 0
               ? m.screenTime
-              : existing.screenTime || 0,
+              : finiteNum(existing.screenTime, 0),
         });
       } else {
         map.set(key, { ...m });
@@ -549,25 +582,25 @@ export function reconcileState(
   const monthlyGoals = mergeMonthlyGoals(localState.monthlyGoals, cloudState.monthlyGoals);
   const lifeMetrics = mergeLifeMetrics(localState.lifeMetrics, cloudState.lifeMetrics);
 
-  const xp = Math.max(localState.xp || 0, cloudState.xp || 0);
-  const level = Math.max(localState.level || 1, cloudState.level || 1);
+  const xp = Math.max(finiteNum(localState.xp, 0), finiteNum(cloudState.xp, 0));
+  const level = Math.max(finiteNum(localState.level, 1), finiteNum(cloudState.level, 1));
   const questionsSolved = localIsNewer
-    ? (localState.questionsSolved ?? cloudState.questionsSolved ?? 0)
-    : (cloudState.questionsSolved ?? localState.questionsSolved ?? 0);
+    ? finiteNum(localState.questionsSolved, finiteNum(cloudState.questionsSolved, 0))
+    : finiteNum(cloudState.questionsSolved, finiteNum(localState.questionsSolved, 0));
   // Streak integrity: use the streak from the state with the most recent study activity / timestamp
   const streakDays = localIsNewer
-    ? (localState.streakDays ?? cloudState.streakDays ?? 0)
-    : (cloudState.streakDays ?? localState.streakDays ?? 0);
+    ? finiteNum(localState.streakDays, finiteNum(cloudState.streakDays, 0))
+    : finiteNum(cloudState.streakDays, finiteNum(localState.streakDays, 0));
   const coins = localIsNewer
-    ? (localState.coins ?? cloudState.coins ?? 0)
-    : (cloudState.coins ?? localState.coins ?? 0);
+    ? finiteNum(localState.coins, finiteNum(cloudState.coins, 0))
+    : finiteNum(cloudState.coins, finiteNum(localState.coins, 0));
   const totalSpentXp = Math.max(
-    localState.totalSpentXp || 0,
-    cloudState.totalSpentXp || 0
+    finiteNum(localState.totalSpentXp, 0),
+    finiteNum(cloudState.totalSpentXp, 0)
   );
   const focusBadges = Math.max(
-    localState.focusBadges || 0,
-    cloudState.focusBadges || 0
+    finiteNum(localState.focusBadges, 0),
+    finiteNum(cloudState.focusBadges, 0)
   );
 
   const sameLogicalDay =
@@ -575,34 +608,35 @@ export function reconcileState(
     cloudState.lastStudyDate &&
     localState.lastStudyDate === cloudState.lastStudyDate;
 
-  let xpGainedToday = localState.xpGainedToday || 0;
-  let hoursStudiedToday = localState.hoursStudiedToday || 0;
-  let spentXpToday = localState.spentXpToday || 0;
+  let xpGainedToday = finiteNum(localState.xpGainedToday, 0);
+  let hoursStudiedToday = finiteNum(localState.hoursStudiedToday, 0);
+  let spentXpToday = finiteNum(localState.spentXpToday, 0);
 
   if (sameLogicalDay) {
     xpGainedToday = Math.max(
-      localState.xpGainedToday || 0,
-      cloudState.xpGainedToday || 0
+      finiteNum(localState.xpGainedToday, 0),
+      finiteNum(cloudState.xpGainedToday, 0)
     );
     hoursStudiedToday = Math.max(
-      localState.hoursStudiedToday || 0,
-      cloudState.hoursStudiedToday || 0
+      finiteNum(localState.hoursStudiedToday, 0),
+      finiteNum(cloudState.hoursStudiedToday, 0)
     );
     spentXpToday = Math.max(
-      localState.spentXpToday || 0,
-      cloudState.spentXpToday || 0
+      finiteNum(localState.spentXpToday, 0),
+      finiteNum(cloudState.spentXpToday, 0)
     );
   } else if (!localIsNewer && cloudState.lastStudyDate) {
-    xpGainedToday = cloudState.xpGainedToday || 0;
-    hoursStudiedToday = cloudState.hoursStudiedToday || 0;
-    spentXpToday = cloudState.spentXpToday || 0;
+    xpGainedToday = finiteNum(cloudState.xpGainedToday, 0);
+    hoursStudiedToday = finiteNum(cloudState.hoursStudiedToday, 0);
+    spentXpToday = finiteNum(cloudState.spentXpToday, 0);
   }
 
   const lastStudyDate = localIsNewer
     ? localState.lastStudyDate || cloudState.lastStudyDate
     : cloudState.lastStudyDate || localState.lastStudyDate;
 
-  const mergedTs = Math.max(localTs, cloudTs, Date.now());
+  // Preserve the true max timestamp without inflating to Date.now() on every read (FORT-002)
+  const mergedTs = Math.max(localTs, cloudTs);
 
   // Retain cloud strings/objects if local has empty defaults
   const playerName = (localState.playerName && localState.playerName !== "Player 1")
@@ -629,6 +663,12 @@ export function reconcileState(
     ...(cloudState.extendedSettings || cloudState.app_settings_extended || {}),
     ...(localState.extendedSettings || localState.app_settings_extended || {}),
   };
+
+  // Strip sensitive OAuth/auth keys from localStorageDump before persisting or syncing (FORT-006)
+  const sanitizedDump = stripSensitiveStorageKeys({
+    ...(cloudState.localStorageDump || {}),
+    ...(localState.localStorageDump || {}),
+  });
 
   const mergedState = {
     ...cloudState,
@@ -659,8 +699,8 @@ export function reconcileState(
     spentXpToday,
     lastStudyDate,
     playerName,
-    totalXpGoal: localState.totalXpGoal || cloudState.totalXpGoal || 800000,
-    dailyTarget: localState.dailyTarget || cloudState.dailyTarget || 100,
+    totalXpGoal: finiteNum(localState.totalXpGoal, finiteNum(cloudState.totalXpGoal, 800000)) || 800000,
+    dailyTarget: finiteNum(localState.dailyTarget, finiteNum(cloudState.dailyTarget, 100)) || 100,
     class11EndDate: localState.class11EndDate || cloudState.class11EndDate || null,
     isClass11SetupDone: Boolean(localState.isClass11SetupDone || cloudState.isClass11SetupDone),
     backlogPriorities: {
@@ -681,16 +721,14 @@ export function reconcileState(
     storeItems: localState.storeItems || cloudState.storeItems || null,
     arcadePurchasedKeys: localState.arcadePurchasedKeys || cloudState.arcadePurchasedKeys || null,
     arcadeIssuedCodes: localState.arcadeIssuedCodes || cloudState.arcadeIssuedCodes || null,
-    localStorageDump: {
-      ...(cloudState.localStorageDump || {}),
-      ...(localState.localStorageDump || {})
-    },
+    localStorageDump: sanitizedDump,
     lastSyncTimestamp: mergedTs,
   };
 
-  // Short-circuit expensive full-state JSON.stringify when localIsNewer is already true
-  const needsCloudUpload =
-    localIsNewer || JSON.stringify(mergedState) !== JSON.stringify(cloudState);
+  // Compare canonical state without volatile sync timestamps to eliminate infinite write loops (FORT-002)
+  const hasContentDifference =
+    canonicalizeForSyncDiff(mergedState) !== canonicalizeForSyncDiff(cloudState);
+  const needsCloudUpload = hasContentDifference;
 
   return {
     mergedState,

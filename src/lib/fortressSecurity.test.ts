@@ -1,0 +1,286 @@
+import { describe, it, expect, vi } from 'vitest';
+import { NotificationType } from '@capacitor/haptics';
+import {
+  escapeHtml,
+  safeJsonForScript,
+  sealRefreshToken,
+  openRefreshToken,
+  buildOAuthCallbackHtml,
+  buildRefreshCookieHeader,
+  buildClearRefreshCookieHeader,
+} from './server/authSecurity';
+import {
+  isSensitiveStorageKey,
+  stripSensitiveStorageKeys,
+  validateAndSanitizeBackupPayload,
+} from './sync/backupSchema';
+import { reconcileState } from './sync/reconciliation';
+import { syncScheduleWithRoadmap } from './backlog/syncRoadmap';
+import { calculateDateDiffDays, MAX_PLAN_HORIZON_DAYS } from './backlog/engine';
+import { sanitizePdfText } from './backlog/exportPdf';
+import { resolveNativeHapticAction } from './haptics';
+import { addCalendarDays } from './utils';
+import { runCoach } from './coach/engine';
+import { migrateMentorState } from './coach/persistence/migrate';
+import { validateSanityBounds } from './coach/persistence/schema';
+
+describe('Operation Fortress security & reliability regressions', () => {
+  it('FORT-002: reconcileState avoids redundant cloud uploads when only sync timestamps differ', () => {
+    const seedState = {
+      xp: 1200,
+      level: 4,
+      streakDays: 7,
+      questionsSolved: 150,
+      todos: [
+        {
+          id: 'todo_1',
+          text: 'Physics — Lecture 1',
+          completed: false,
+          xpReward: 180,
+          updatedAt: 1700000000000,
+        },
+      ],
+      history: [],
+      practiceSessions: [],
+      habits: [],
+      monthlyGoals: [],
+    };
+
+    // First pass produces a canonical normalized state (simulating initial upload)
+    const canonical = reconcileState(seedState, seedState).mergedState;
+
+    // Second pass with only different sync timestamps must NOT trigger a cloud write loop
+    const local = { ...canonical, lastSyncTimestamp: 1700000001000 };
+    const cloud = { ...canonical, lastSyncTimestamp: 1700000005000 };
+
+    const result = reconcileState(local, cloud);
+    expect(result.needsCloudUpload).toBe(false);
+    expect(result.mergedState.lastSyncTimestamp).toBe(1700000005000);
+  });
+
+  it('FORT-003: OAuth callback HTML escapes XSS payloads and locks postMessage to window.location.origin', () => {
+    expect(escapeHtml('<script>alert("xss")</script>')).toBe(
+      '&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'
+    );
+    expect(safeJsonForScript('</script><img src=x onerror=1>')).not.toContain('</script>');
+
+    const html = buildOAuthCallbackHtml({
+      authCode: 'code_123',
+      authError: '<script>alert(1)</script>',
+      authState: 'lu_oauth_nonce_xyz',
+      callbackPath: '/api/auth/google/callback',
+    });
+
+    expect(html).not.toContain('<script>alert(1)</script>');
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).toContain('window.opener.postMessage(payload, window.location.origin)');
+    expect(html).not.toContain("postMessage(payload, '*')");
+    expect(html).toContain('lu_oauth_nonce_xyz');
+  });
+
+  it('FORT-004 & FORT-005: syncScheduleWithRoadmap fails closed when Google Calendar fetch fails', async () => {
+    const batchDeleteSpy = vi.fn(async () => 0);
+    const createSpy = vi.fn(async () => ({
+      id: 'new_gcal_id',
+      startTime: '2026-12-01T09:00:00',
+      endTime: '2026-12-01T11:00:00',
+    }));
+
+    const existingTodos: any[] = [
+      {
+        id: 'task_existing',
+        text: 'Chemistry — Lecture 1',
+        completed: false,
+        xpReward: 180,
+        durationMinutes: 120,
+        dateScheduled: '2026-12-01',
+        calendarEventId: 'existing_gcal_ev_1',
+        source: 'backlog',
+      },
+    ];
+
+    const backlogPlan: any = {
+      id: 'plan_1',
+      settings: { startDate: '2026-12-01', targetEndDate: '2026-12-02', dailyStudyHours: 6 },
+      roadmap: [
+        {
+          dayNumber: 1,
+          date: '2026-12-01',
+          tasks: [
+            {
+              id: 'task_existing',
+              subject: 'Chemistry',
+              chapterName: 'Atomic Structure',
+              title: 'Chemistry — Lecture 1',
+              type: 'lecture',
+              durationMinutes: 120,
+              completed: false,
+            },
+          ],
+        },
+      ],
+    };
+
+    const result = await syncScheduleWithRoadmap({
+      backlogPlan,
+      todos: existingTodos,
+      hasGoogleAuth: true,
+      todayStr: '2026-12-01',
+      calendarOps: {
+        fetchEventsDetailed: async () => ({
+          events: [],
+          complete: false,
+          error: 'HTTP 400 Bad Request',
+        }),
+        batchDeleteEvents: batchDeleteSpy,
+        createEventDirect: createSpy,
+      },
+    });
+
+    expect(result.abortedDueToFetchError).toBe(true);
+    expect(batchDeleteSpy).not.toHaveBeenCalled();
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(result.finalTodos.find(t => t.calendarEventId === 'existing_gcal_ev_1')).toBeDefined();
+  });
+
+  it('FORT-006: AES-256-GCM cookie encryption round-trips, rejects tampering, and sensitive keys are stripped', () => {
+    const secret = 'test-server-secret-material-32bytes';
+    const token = '1//0g_test_google_refresh_token_secret';
+    const sealed = sealRefreshToken(token, secret);
+
+    expect(sealed.startsWith('v1.')).toBe(true);
+    expect(sealed).not.toContain(token);
+    expect(openRefreshToken(sealed, secret)).toBe(token);
+    expect(openRefreshToken(sealed, 'wrong-secret')).toBeNull();
+    expect(openRefreshToken(`${sealed.slice(0, -2)}AA`, secret)).toBeNull();
+
+    const setHeader = buildRefreshCookieHeader(sealed, true);
+    expect(setHeader).toContain('HttpOnly');
+    expect(setHeader).toContain('Secure');
+    expect(setHeader).toContain('SameSite=None');
+    expect(setHeader).toContain('Partitioned');
+
+    const clearHeader = buildClearRefreshCookieHeader(true);
+    expect(clearHeader).toContain('Max-Age=0');
+
+    expect(isSensitiveStorageKey('google_refresh_token')).toBe(true);
+    expect(isSensitiveStorageKey('google_access_token')).toBe(true);
+    expect(isSensitiveStorageKey('firebase:authUser:abc')).toBe(true);
+    expect(isSensitiveStorageKey('jee_tracker_state_uid1')).toBe(false);
+
+    const stripped = stripSensitiveStorageKeys({
+      google_refresh_token: 'secret',
+      google_access_token: 'secret2',
+      'firebase:authUser:123': '{}',
+      jee_tracker_theme: 'dark',
+    });
+    expect(Object.keys(stripped)).toEqual(['jee_tracker_theme']);
+  });
+
+  it('FORT-012: runCoach grows spaced-repetition halfLifeDays on successful retrieval after elapsed days', () => {
+    const report = runCoach(
+      {
+        today: '2026-11-20',
+        dayType: 'SCHOOL_DAY',
+        hoursToday: 5,
+        sleepLastNight: 7.5,
+        screenToday: 2,
+        targetSleepHours: 7,
+        dailyHistory: [
+          { date: '2026-11-18', hours: 5, sleep: 7.5, screen: 2, dayType: 'SCHOOL_DAY' },
+          { date: '2026-11-19', hours: 5.5, sleep: 7.5, screen: 2, dayType: 'SCHOOL_DAY' },
+        ],
+        practiceSessions: [
+          {
+            id: 'ps_1',
+            date: '2026-11-20',
+            subject: 'Physics',
+            chapter: 'Electrostatics',
+            attempted: 20,
+            correct: 18,
+            questionType: 'MCQ',
+            difficultyTier: 'MEDIUM',
+          },
+        ],
+        activeMasteries: {
+          'Physics:Electrostatics': {
+            key: 'Physics:Electrostatics',
+            pL: 0.65,
+            evidenceCount: 30,
+            distinctDays: 5,
+            halfLifeDays: 2.0,
+            lastRetrievalDate: '2026-11-17',
+            errorTotals: {
+              KNOWLEDGE_DEFICIT: 1,
+              PROCEDURAL_FLAW: 1,
+              ATTENTIONAL_SLIP: 0,
+              TRANSFER_FAILURE: 0,
+            },
+          },
+        },
+      } as any,
+      '2026-11-20'
+    );
+
+    const updated = (report as any).updatedMasteries?.['Physics:Electrostatics'];
+    expect(updated).toBeDefined();
+    expect(updated.halfLifeDays).toBeGreaterThan(2.0);
+    expect(updated.lastRetrievalDate).toBe('2026-11-20');
+  });
+
+  it('FORT-013 & FORT-014: backlog horizon is capped to 730 days and Infinity/NaN are guarded', () => {
+    expect(calculateDateDiffDays('2026-01-01', '2126-01-01')).toBe(MAX_PLAN_HORIZON_DAYS);
+
+    const migrated = migrateMentorState({
+      schemaVersion: 1,
+      chapterMasteries: {
+        'Physics:Optics': {
+          pL: Number.POSITIVE_INFINITY,
+          halfLifeDays: Number.NaN,
+          lastRetrievalDate: '2026-11-01',
+        },
+      },
+    });
+    expect(Number.isFinite(migrated.chapterMasteries['Physics:Optics'].pL)).toBe(true);
+    expect(Number.isFinite(migrated.chapterMasteries['Physics:Optics'].halfLifeDays)).toBe(true);
+
+    expect(validateSanityBounds({ hours: Number.POSITIVE_INFINITY }).valid).toBe(false);
+    expect(validateSanityBounds({ hours: 6, sleep: 7, screen: 2 }).valid).toBe(true);
+  });
+
+  it('FORT-021: backup schema validator rejects prototype pollution and clamps corrupt values', () => {
+    const polluted = JSON.parse('{"xp": 100, "__proto__": {"polluted": true}}');
+    expect(validateAndSanitizeBackupPayload(polluted).valid).toBe(false);
+
+    expect(validateAndSanitizeBackupPayload({ randomKey: 123 }).valid).toBe(false);
+
+    const ok = validateAndSanitizeBackupPayload({
+      xp: Number.POSITIVE_INFINITY,
+      level: 5,
+      playerName: 'Arjun',
+      google_refresh_token: 'should-be-stripped',
+      localStorageDump: {
+        google_refresh_token: 'secret',
+        theme: 'dark',
+      },
+    });
+    expect(ok.valid).toBe(true);
+    if (ok.valid) {
+      expect(ok.data.xp).toBe(0);
+      expect(ok.data.google_refresh_token).toBeUndefined();
+      expect(ok.data.localStorageDump).toEqual({ theme: 'dark' });
+    }
+  });
+
+  it('FORT-022 & FORT-023 & FORT-025: DST-safe calendar arithmetic, value-based haptics, and PDF text sanitization', () => {
+    expect(addCalendarDays('2026-03-07', 2)).toBe('2026-03-09');
+    expect(addCalendarDays('2026-10-31', 2)).toBe('2026-11-02');
+
+    const action = resolveNativeHapticAction([100, 100, 100, 100, 200]);
+    expect(action).toEqual({ kind: 'notification', type: NotificationType.Success });
+
+    expect(sanitizePdfText('Physics — Rotational Motion 🔥🎯 (Day 1)')).toBe(
+      'Physics - Rotational Motion (Day 1)'
+    );
+  });
+});

@@ -125,7 +125,7 @@ export async function initializeNotificationChannels() {
         name: 'Study Reminders & Tasks',
         description: 'Alerts for scheduled study blocks, tasks, streaks and boss events',
         importance: 5, // High importance (banner + sound)
-        visibility: 1,
+        visibility: 0, // VISIBILITY_PRIVATE: hides sensitive details on locked screens (FORT-028)
         vibration: true,
         lights: true,
         lightColor: '#22d3ee',
@@ -217,18 +217,20 @@ export async function sendNotification(title: string, options: NotificationOptio
         isGranted = req.display === 'granted';
       }
       if (isGranted) {
+        const safeTitle = String(title || 'LevelUp Study').replace(/[\r\n]+/g, ' ').slice(0, 80);
+        const safeBody = String(body || '').replace(/[\r\n]+/g, ' ').slice(0, 160);
         await LocalNotifications.schedule({
           notifications: [
             {
-              title,
-              body,
+              title: safeTitle,
+              body: safeBody,
               id: Math.floor(Math.random() * 1000000) + 1,
               schedule: { at: new Date(Date.now() + 500) },
               sound: sound ? 'res://platform_default' : undefined,
               channelId: 'study_reminders',
-              actionTypeId: 'OPEN_APP'
-            }
-          ]
+              actionTypeId: 'OPEN_APP',
+            },
+          ],
         });
       }
     } catch (e) {

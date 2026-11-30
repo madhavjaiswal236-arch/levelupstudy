@@ -1,0 +1,233 @@
+/**
+ * Runtime backup schema validation & sensitive storage key denylist (FORT-006, FORT-021).
+ * Prevents OAuth/auth credential leakage into cloud/backups and rejects malformed or
+ * prototype-polluting JSON payloads before they touch localStorage or React state.
+ */
+
+const EXACT_SENSITIVE_KEYS = new Set([
+  'google_refresh_token',
+  'google_access_token',
+  'google_token_expires_at',
+  'google_oauth_state',
+  'google_oauth_code_verifier',
+  'google_offline_redirect_uri',
+  'google_offline_client_id',
+  'auth_redirect_in_progress',
+  'refresh_token',
+  'access_token',
+  'id_token',
+  'client_secret',
+]);
+
+const SENSITIVE_KEY_PREFIXES = [
+  'firebase:authuser',
+  'firebase:host',
+  'firebase:previous_websocket_failure',
+  'firebase:redirectuser',
+  'google_oauth_',
+  'google_refresh',
+  'google_access',
+];
+
+const FORBIDDEN_PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function isSensitiveStorageKey(key: string): boolean {
+  if (!key || typeof key !== 'string') return true;
+  if (FORBIDDEN_PROTOTYPE_KEYS.has(key)) return true;
+  const lower = key.toLowerCase();
+  if (EXACT_SENSITIVE_KEYS.has(lower)) return true;
+  for (const prefix of SENSITIVE_KEY_PREFIXES) {
+    if (lower.startsWith(prefix)) return true;
+  }
+  if (lower.includes('refresh_token') || lower.includes('access_token') || lower.includes('client_secret')) {
+    return true;
+  }
+  return false;
+}
+
+export function stripSensitiveStorageKeys(
+  dump: Record<string, unknown> | null | undefined
+): Record<string, string> {
+  const clean: Record<string, string> = {};
+  if (!dump || typeof dump !== 'object' || Array.isArray(dump)) return clean;
+
+  let count = 0;
+  for (const [key, val] of Object.entries(dump)) {
+    if (count >= 200) break;
+    if (isSensitiveStorageKey(key)) continue;
+    if (typeof val === 'string' && val.length <= 512 * 1024) {
+      clean[key] = val;
+      count++;
+    }
+  }
+  return clean;
+}
+
+export function hasPrototypePollutionKey(value: unknown, depth = 0): boolean {
+  if (depth > 25 || value === null || typeof value !== 'object') return false;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      if (hasPrototypePollutionKey(value[i], depth + 1)) return true;
+    }
+    return false;
+  }
+  const obj = value as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (FORBIDDEN_PROTOTYPE_KEYS.has(key)) return true;
+    if (hasPrototypePollutionKey(obj[key], depth + 1)) return true;
+  }
+  return false;
+}
+
+function clampFiniteNumber(val: unknown, min: number, max: number, fallback: number): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+  return Math.max(min, Math.min(max, val));
+}
+
+function sanitizeTodoEntry(raw: unknown): Record<string, any> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const item = raw as Record<string, any>;
+  if (typeof item.id !== 'string' && typeof item.id !== 'number') return null;
+  if (typeof item.text !== 'string') return null;
+
+  const clean: Record<string, any> = {};
+  for (const [k, v] of Object.entries(item)) {
+    if (FORBIDDEN_PROTOTYPE_KEYS.has(k) || isSensitiveStorageKey(k)) continue;
+    clean[k] = v;
+  }
+  clean.text = item.text.slice(0, 500);
+  clean.completed = Boolean(item.completed);
+  clean.xpReward = clampFiniteNumber(item.xpReward, 0, 10000, 60);
+  if (item.durationMinutes !== undefined) {
+    clean.durationMinutes = Math.round(clampFiniteNumber(item.durationMinutes, 1, 1440, 60));
+  }
+  return clean;
+}
+
+export type BackupValidationResult =
+  | { valid: true; data: Record<string, any> }
+  | { valid: false; error: string };
+
+/**
+ * Strictly validates and sanitizes a JSON backup payload prior to restoring local state (FORT-021).
+ */
+export function validateAndSanitizeBackupPayload(raw: unknown): BackupValidationResult {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { valid: false, error: 'Backup file must contain a valid JSON object.' };
+  }
+
+  if (hasPrototypePollutionKey(raw)) {
+    return { valid: false, error: 'Backup rejected: unsafe object keys detected.' };
+  }
+
+  const input = raw as Record<string, any>;
+
+  const hasRecognizedField =
+    typeof input.xp === 'number' ||
+    typeof input.level === 'number' ||
+    Array.isArray(input.todos) ||
+    Array.isArray(input.history) ||
+    (input.syllabus && typeof input.syllabus === 'object') ||
+    (input.backlogPlan && typeof input.backlogPlan === 'object') ||
+    typeof input.playerName === 'string';
+
+  if (!hasRecognizedField) {
+    return {
+      valid: false,
+      error: 'Backup rejected: missing recognized LevelUp Study fields (xp, todos, history, syllabus, or backlogPlan).',
+    };
+  }
+
+  const sanitized: Record<string, any> = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (FORBIDDEN_PROTOTYPE_KEYS.has(key) || isSensitiveStorageKey(key)) continue;
+    sanitized[key] = value;
+  }
+
+  // Clamp and verify core numeric stats against NaN / Infinity / absurd overflow
+  if (sanitized.xp !== undefined) {
+    sanitized.xp = Math.round(clampFiniteNumber(sanitized.xp, 0, 100_000_000, 0));
+  }
+  if (sanitized.level !== undefined) {
+    sanitized.level = Math.round(clampFiniteNumber(sanitized.level, 1, 10_000, 1));
+  }
+  if (sanitized.streakDays !== undefined) {
+    sanitized.streakDays = Math.round(clampFiniteNumber(sanitized.streakDays, 0, 36_500, 0));
+  }
+  if (sanitized.questionsSolved !== undefined) {
+    sanitized.questionsSolved = Math.round(clampFiniteNumber(sanitized.questionsSolved, 0, 10_000_000, 0));
+  }
+  if (sanitized.coins !== undefined) {
+    sanitized.coins = Math.round(clampFiniteNumber(sanitized.coins, 0, 100_000_000, 0));
+  }
+  if (sanitized.totalXpGoal !== undefined) {
+    sanitized.totalXpGoal = Math.round(clampFiniteNumber(sanitized.totalXpGoal, 1000, 100_000_000, 800000));
+  }
+  if (sanitized.dailyTarget !== undefined) {
+    sanitized.dailyTarget = Math.round(clampFiniteNumber(sanitized.dailyTarget, 1, 5000, 100));
+  }
+  if (sanitized.xpGainedToday !== undefined) {
+    sanitized.xpGainedToday = Math.round(clampFiniteNumber(sanitized.xpGainedToday, 0, 1_000_000, 0));
+  }
+  if (sanitized.hoursStudiedToday !== undefined) {
+    sanitized.hoursStudiedToday = clampFiniteNumber(sanitized.hoursStudiedToday, 0, 24, 0);
+  }
+  if (sanitized.spentXpToday !== undefined) {
+    sanitized.spentXpToday = Math.round(clampFiniteNumber(sanitized.spentXpToday, 0, 1_000_000, 0));
+  }
+  if (sanitized.totalSpentXp !== undefined) {
+    sanitized.totalSpentXp = Math.round(clampFiniteNumber(sanitized.totalSpentXp, 0, 100_000_000, 0));
+  }
+  if (sanitized.focusBadges !== undefined) {
+    sanitized.focusBadges = Math.round(clampFiniteNumber(sanitized.focusBadges, 0, 1_000_000, 0));
+  }
+
+  if (sanitized.playerName !== undefined) {
+    sanitized.playerName =
+      typeof sanitized.playerName === 'string' && sanitized.playerName.trim()
+        ? sanitized.playerName.trim().slice(0, 120)
+        : 'Player 1';
+  }
+
+  if (sanitized.todos !== undefined) {
+    if (!Array.isArray(sanitized.todos)) {
+      return { valid: false, error: 'Backup rejected: todos field must be an array.' };
+    }
+    if (sanitized.todos.length > 5000) {
+      return { valid: false, error: 'Backup rejected: todos exceeds maximum allowed limit (5,000).' };
+    }
+    sanitized.todos = sanitized.todos
+      .map(sanitizeTodoEntry)
+      .filter((t: Record<string, any> | null): t is Record<string, any> => t !== null);
+  }
+
+  if (sanitized.history !== undefined) {
+    if (!Array.isArray(sanitized.history) || sanitized.history.length > 3650) {
+      return { valid: false, error: 'Backup rejected: invalid history array.' };
+    }
+  }
+
+  if (sanitized.practiceSessions !== undefined) {
+    if (!Array.isArray(sanitized.practiceSessions) || sanitized.practiceSessions.length > 10000) {
+      return { valid: false, error: 'Backup rejected: invalid practiceSessions array.' };
+    }
+  }
+
+  if (sanitized.habits !== undefined) {
+    if (!Array.isArray(sanitized.habits) || sanitized.habits.length > 200) {
+      return { valid: false, error: 'Backup rejected: invalid habits array.' };
+    }
+  }
+
+  if (sanitized.monthlyGoals !== undefined) {
+    if (!Array.isArray(sanitized.monthlyGoals) || sanitized.monthlyGoals.length > 200) {
+      return { valid: false, error: 'Backup rejected: invalid monthlyGoals array.' };
+    }
+  }
+
+  if (sanitized.localStorageDump !== undefined) {
+    sanitized.localStorageDump = stripSensitiveStorageKeys(sanitized.localStorageDump);
+  }
+
+  return { valid: true, data: sanitized };
+}

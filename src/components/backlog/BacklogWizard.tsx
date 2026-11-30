@@ -1248,7 +1248,16 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
                   type="date"
                   value={deadlineDate}
                   min={todayStr}
-                  onChange={e => setDeadlineDate(e.target.value)}
+                  max={addDaysToDate(todayStr, 730)}
+                  onChange={e => {
+                    const maxDate = addDaysToDate(todayStr, 730);
+                    const val = e.target.value;
+                    if (val && val > maxDate) {
+                      setDeadlineDate(maxDate);
+                    } else {
+                      setDeadlineDate(val);
+                    }
+                  }}
                   className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white font-mono focus:border-amber-400 outline-none"
                 />
               </div>

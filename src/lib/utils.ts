@@ -115,56 +115,77 @@ export const setCachedRolloverTime = (time: string | null) => {
   isRolloverCacheInitialized = true;
 };
 
-export function getLogicalDate(customRolloverTime?: string | number): Date {
-  const d = new Date();
+export function getRolloverOffsetHours(customRolloverTime?: string | number): number {
   let offset = 3;
 
-  if (typeof customRolloverTime === "number") {
-    offset = customRolloverTime;
-  } else {
-    let timeStr = customRolloverTime;
-    if (!timeStr) {
-      if (isRolloverCacheInitialized) {
-        timeStr = cachedRolloverTime || undefined;
-      } else {
-        try {
-          if (typeof window !== "undefined" && window.localStorage) {
-            const saved = localStorage.getItem("app_settings_extended");
-            if (saved) {
-              const parsed = JSON.parse(saved);
-              if (parsed && typeof parsed.rolloverTime === "string") {
-                timeStr = parsed.rolloverTime;
-                cachedRolloverTime = timeStr;
-              }
+  if (typeof customRolloverTime === "number" && Number.isFinite(customRolloverTime)) {
+    return Math.min(12, Math.max(0, Math.floor(customRolloverTime)));
+  }
+
+  let timeStr = typeof customRolloverTime === "string" ? customRolloverTime : undefined;
+  if (!timeStr) {
+    if (isRolloverCacheInitialized) {
+      timeStr = cachedRolloverTime || undefined;
+    } else {
+      try {
+        if (typeof window !== "undefined" && window.localStorage) {
+          const saved = localStorage.getItem("app_settings_extended");
+          if (saved) {
+            const parsed = JSON.parse(saved);
+            if (parsed && typeof parsed.rolloverTime === "string") {
+              timeStr = parsed.rolloverTime;
+              cachedRolloverTime = timeStr;
             }
           }
-        } catch {
-          // ignore storage read issues
-        } finally {
-          isRolloverCacheInitialized = true;
         }
-      }
-    }
-
-    if (timeStr) {
-      const [hours] = timeStr.split(":");
-      if (hours !== undefined) {
-        const parsedHours = parseInt(hours, 10);
-        if (!isNaN(parsedHours)) {
-          offset = parsedHours;
-        }
+      } catch {
+        // ignore storage read issues
+      } finally {
+        isRolloverCacheInitialized = true;
       }
     }
   }
 
-  d.setHours(d.getHours() - offset);
-  return d;
+  if (timeStr) {
+    const [hours] = timeStr.split(":");
+    if (hours !== undefined) {
+      const parsedHours = parseInt(hours, 10);
+      if (Number.isFinite(parsedHours)) {
+        offset = Math.min(12, Math.max(0, parsedHours));
+      }
+    }
+  }
+
+  return offset;
+}
+
+/**
+ * DST-safe calendar day addition on YYYY-MM-DD strings (FORT-022).
+ */
+export function addCalendarDays(dateStr: string, days: number): string {
+  const match = String(dateStr || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match || !Number.isFinite(days)) return dateStr;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  const utcNoon = new Date(Date.UTC(y, m - 1, d + Math.trunc(days), 12, 0, 0));
+  const yy = utcNoon.getUTCFullYear();
+  const mm = String(utcNoon.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(utcNoon.getUTCDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function getLogicalDate(customRolloverTime?: string | number): Date {
+  const offset = getRolloverOffsetHours(customRolloverTime);
+  // Shift milliseconds directly so DST spring-forward/fall-back hours do not drift logical date boundaries
+  return new Date(Date.now() - offset * 60 * 60 * 1000);
 }
 
 export function getLogicalYesterdayDate(customRolloverTime?: string | number): Date {
-  const d = getLogicalDate(customRolloverTime);
-  d.setDate(d.getDate() - 1);
-  return d;
+  const todayStr = getLocalDateString(getLogicalDate(customRolloverTime));
+  const yStr = addCalendarDays(todayStr, -1);
+  const [y, m, d] = yStr.split("-").map(Number);
+  return new Date(y, m - 1, d, 12, 0, 0);
 }
 
 export function getLocalDateString(d?: Date): string {
@@ -192,10 +213,10 @@ export function getTaskScheduledDate(task: {
     if (match) return `${match[1]}-${match[2]}-${match[3]}`;
     return trimmed.slice(0, 10);
   }
-  if (typeof task.id === "number") {
-    const d = new Date(task.id);
+  const offsetMs = getRolloverOffsetHours() * 60 * 60 * 1000;
+  if (typeof task.id === "number" && Number.isFinite(task.id)) {
+    const d = new Date(task.id - offsetMs);
     if (!isNaN(d.getTime())) {
-      d.setHours(d.getHours() - 3);
       return getLocalDateString(d);
     }
   }
@@ -203,9 +224,8 @@ export function getTaskScheduledDate(task: {
     const match = task.id.match(/_(\d{10,13})(?:_|$)/);
     if (match) {
       const ts = Number(match[1]);
-      const d = new Date(ts);
+      const d = new Date(ts - offsetMs);
       if (!isNaN(d.getTime())) {
-        d.setHours(d.getHours() - 3);
         return getLocalDateString(d);
       }
     }

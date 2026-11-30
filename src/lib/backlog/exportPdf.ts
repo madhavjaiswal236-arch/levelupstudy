@@ -1,12 +1,32 @@
 import jsPDF from "jspdf";
-import { BacklogPlan, RoadmapTask } from "@/lib/backlog/types";
+import { BacklogPlan } from "@/lib/backlog/types";
 import { Todo } from "@/context/AppContext";
+import { getLocalDateString } from "@/lib/utils";
+
+/**
+ * Normalizes typography and strips unsupported non-Latin1/emoji glyphs that
+ * corrupt jsPDF's built-in Helvetica WinAnsi font tables (FORT-025).
+ */
+export function sanitizePdfText(input: string): string {
+  return String(input || "")
+    .replace(/[\u2014\u2013]/g, "-")
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\u2026/g, "...")
+    .replace(/\u2022/g, "*")
+    .replace(/[^\x20-\x7E\xA0-\xFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 export function exportRoadmapToPdf(
   plan: BacklogPlan,
   playerName: string = "Student",
   todos: Todo[] = []
 ) {
+  const safePlayerName = sanitizePdfText(playerName) || "Student";
+  const todayLocalStr = getLocalDateString();
+
   const doc = new jsPDF({
     orientation: "portrait",
     unit: "mm",
@@ -18,16 +38,9 @@ export function exportRoadmapToPdf(
   const marginLeft = 12;
   const marginRight = 12;
   const contentWidth = pageWidth - marginLeft - marginRight;
+  const bottomMarginLimit = pageHeight - 15;
 
   let y = 14;
-
-  const checkPageBreak = (neededHeight: number) => {
-    if (y + neededHeight > pageHeight - 15) {
-      doc.addPage();
-      y = 15;
-      renderMiniPageHeader();
-    }
-  };
 
   const renderMiniPageHeader = () => {
     doc.setFillColor(15, 23, 42); // slate-900
@@ -36,14 +49,23 @@ export function exportRoadmapToPdf(
     doc.setFont("helvetica", "bold");
     doc.setFontSize(8);
     doc.setTextColor(255, 255, 255);
-    doc.text("TRACKER 360 — DAY-BY-DAY ROADMAP CHECKLIST", marginLeft, 5.5);
+    doc.text("TRACKER 360 - DAY-BY-DAY ROADMAP CHECKLIST", marginLeft, 5.5);
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(7);
     doc.setTextColor(148, 163, 184);
-    doc.text(`Student: ${playerName}`, pageWidth - marginRight, 5.5, { align: "right" });
+    doc.text(`Student: ${safePlayerName}`, pageWidth - marginRight, 5.5, { align: "right" });
 
     y = 14;
+  };
+
+  const checkPageBreak = (neededHeight: number) => {
+    if (y + neededHeight > bottomMarginLimit) {
+      doc.addPage();
+      renderMiniPageHeader();
+      return true;
+    }
+    return false;
   };
 
   // --- HEADER BANNER ---
@@ -67,10 +89,10 @@ export function exportRoadmapToPdf(
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
   doc.setTextColor(203, 213, 225);
-  doc.text(`Student Name: ${playerName}   |   Generated: ${new Date().toLocaleDateString()}`, marginLeft, 25);
+  doc.text(`Student Name: ${safePlayerName}   |   Generated: ${todayLocalStr}`, marginLeft, 25);
 
   doc.text(
-    `Target Exam Date: ${plan.settings.deadlineDate || "N/A"}`,
+    `Target Exam Date: ${sanitizePdfText(plan.settings.deadlineDate || "N/A")}`,
     pageWidth - marginRight,
     13,
     { align: "right" }
@@ -82,7 +104,7 @@ export function exportRoadmapToPdf(
     { align: "right" }
   );
   doc.text(
-    `Daily Pace: ~${+(plan.settings.targetDailyMinutes / 60).toFixed(1)}h / day   |   Health: ${plan.metrics.feasibilityStatus}`,
+    `Daily Pace: ~${+(plan.settings.targetDailyMinutes / 60).toFixed(1)}h / day   |   Health: ${sanitizePdfText(plan.metrics.feasibilityStatus)}`,
     pageWidth - marginRight,
     25,
     { align: "right" }
@@ -101,7 +123,7 @@ export function exportRoadmapToPdf(
   doc.text("ENROLLED CURRICULUM OVERVIEW", marginLeft + 4, y + 6);
 
   let subX = marginLeft + 4;
-  let subY = y + 13;
+  const subY = y + 13;
 
   plan.subjects.forEach((sub) => {
     const totalLecs = sub.chapters.reduce(
@@ -119,11 +141,11 @@ export function exportRoadmapToPdf(
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(8);
-    if (sub.name === "Physics") doc.setTextColor(6, 182, 212); // cyan
-    else if (sub.name === "Chemistry") doc.setTextColor(168, 85, 247); // purple
-    else doc.setTextColor(245, 158, 11); // amber
+    if (sub.name === "Physics") doc.setTextColor(6, 182, 212);
+    else if (sub.name === "Chemistry") doc.setTextColor(168, 85, 247);
+    else doc.setTextColor(245, 158, 11);
 
-    doc.text(`${sub.name.toUpperCase()}:`, subX, subY);
+    doc.text(`${sanitizePdfText(sub.name).toUpperCase()}:`, subX, subY);
 
     doc.setFont("helvetica", "normal");
     doc.setTextColor(51, 65, 85);
@@ -151,7 +173,6 @@ export function exportRoadmapToPdf(
 
   y += 4;
 
-  // Horizontal Divider Line
   doc.setDrawColor(203, 213, 225);
   doc.setLineWidth(0.4);
   doc.line(marginLeft, y, pageWidth - marginRight, y);
@@ -168,50 +189,38 @@ export function exportRoadmapToPdf(
     y += 10;
   }
 
-  // --- ITERATE THROUGH EVERY SINGLE DAY ---
-  roadmapDays.forEach((day) => {
-    const taskCount = day.tasks.length;
-    // Estimate needed box height for this day
-    const headerHeight = 7;
-    const taskRowHeight = 6.5;
-    const padding = 4;
-    const totalDayBoxHeight = headerHeight + taskCount * taskRowHeight + padding;
-
-    checkPageBreak(totalDayBoxHeight);
-
-    const isToday = day.date === new Date().toISOString().split("T")[0];
-
-    // Day Container Box Background
-    doc.setFillColor(isToday ? 254 : 255, isToday ? 243 : 255, isToday ? 199 : 255); // amber tint for today
-    doc.setDrawColor(isToday ? 245 : 226, isToday ? 158 : 232, isToday ? 11 : 240);
-    doc.setLineWidth(isToday ? 0.4 : 0.2);
-    doc.roundedRect(marginLeft, y, contentWidth, totalDayBoxHeight, 2, 2, "FD");
-
-    // Day Header Bar
+  const renderDayHeaderBar = (
+    dayIndex: number,
+    date: string,
+    dayType: string,
+    totalMinutes: number,
+    isToday: boolean,
+    continued: boolean
+  ) => {
     doc.setFillColor(isToday ? 245 : 241, isToday ? 158 : 245, isToday ? 11 : 249);
-    doc.rect(marginLeft, y, contentWidth, 7, "F");
+    doc.setDrawColor(isToday ? 245 : 226, isToday ? 158 : 232, isToday ? 11 : 240);
+    doc.setLineWidth(isToday ? 0.35 : 0.2);
+    doc.rect(marginLeft, y, contentWidth, 7, "FD");
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(9);
     doc.setTextColor(15, 23, 42);
-    doc.text(`DAY ${day.dayIndex}`, marginLeft + 3, y + 5);
+    doc.text(continued ? `DAY ${dayIndex} (cont.)` : `DAY ${dayIndex}`, marginLeft + 3, y + 5);
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(8.5);
     doc.setTextColor(71, 85, 105);
-    doc.text(`Date: ${day.date}`, marginLeft + 24, y + 5);
+    doc.text(`Date: ${sanitizePdfText(date)}`, marginLeft + 30, y + 5);
 
-    // Day Type Badge
     doc.setFont("helvetica", "bold");
     doc.setFontSize(7.5);
-    if (day.dayType === "TEST") doc.setTextColor(225, 29, 72);
-    else if (day.dayType === "REVISION") doc.setTextColor(147, 51, 234);
+    if (dayType === "TEST") doc.setTextColor(225, 29, 72);
+    else if (dayType === "REVISION") doc.setTextColor(147, 51, 234);
     else doc.setTextColor(13, 148, 136);
 
-    doc.text(`[${day.dayType}]`, marginLeft + 58, y + 5);
+    doc.text(`[${sanitizePdfText(dayType)}]`, marginLeft + 65, y + 5);
 
-    // Day Estimated Hours
-    const estHoursStr = `${Math.floor(day.totalMinutes / 60)}h ${day.totalMinutes % 60}m`;
+    const estHoursStr = `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`;
     doc.setFont("helvetica", "bold");
     doc.setFontSize(8);
     doc.setTextColor(15, 23, 42);
@@ -219,88 +228,111 @@ export function exportRoadmapToPdf(
       align: "right",
     });
 
-    let taskY = y + 10;
+    y += 7;
+  };
+
+  // --- ITERATE THROUGH EVERY SINGLE DAY WITH INTRA-DAY PAGINATION (FORT-025) ---
+  roadmapDays.forEach((day) => {
+    const taskRowHeight = 6.5;
+    const minDayStartHeight = 7 + taskRowHeight + 4;
+    checkPageBreak(minDayStartHeight);
+
+    const isToday = day.date === todayLocalStr;
+    renderDayHeaderBar(day.dayIndex, day.date, day.dayType, day.totalMinutes, isToday, false);
 
     if (day.tasks.length === 0) {
+      doc.setFillColor(isToday ? 254 : 255, isToday ? 243 : 255, isToday ? 199 : 255);
+      doc.setDrawColor(isToday ? 245 : 226, isToday ? 158 : 232, isToday ? 11 : 240);
+      doc.rect(marginLeft, y, contentWidth, taskRowHeight + 2, "FD");
+
       doc.setFont("helvetica", "italic");
       doc.setFontSize(8);
       doc.setTextColor(148, 163, 184);
-      doc.text("Buffer / Rest Day — No scheduled lectures", marginLeft + 6, taskY + 2);
-    } else {
-      // --- ITERATE THROUGH ALL TASKS OF THE DAY ---
-      day.tasks.forEach((t) => {
-        // Find matching todo state
-        const matchingTodo = todos.find(
-          (todo) =>
-            todo.isBacklogTask &&
-            (todo.id === t.id ||
-              (todo.backlogChapterId === t.chapterId &&
-                todo.backlogTaskType === t.type &&
-                (t.lectureNumber ? todo.lectureNumber === t.lectureNumber : true)))
-        );
-        const isCompleted = Boolean(matchingTodo?.completed);
-
-        // Printable Checkbox Box
-        const cbX = marginLeft + 3;
-        const cbY = taskY - 1;
-        const cbSize = 3.5;
-
-        doc.setDrawColor(isCompleted ? 16 : 100, isCompleted ? 185 : 116, isCompleted ? 129 : 139);
-        doc.setLineWidth(0.3);
-        doc.rect(cbX, cbY, cbSize, cbSize);
-
-        if (isCompleted) {
-          doc.setFillColor(16, 185, 129); // emerald
-          doc.rect(cbX + 0.5, cbY + 0.5, cbSize - 1, cbSize - 1, "F");
-          doc.setFont("helvetica", "bold");
-          doc.setFontSize(6);
-          doc.setTextColor(255, 255, 255);
-          doc.text("v", cbX + 1, cbY + 2.7);
-        }
-
-        // Subject Badge
-        doc.setFont("helvetica", "bold");
-        doc.setFontSize(7.5);
-        if (t.subject === "Physics") doc.setTextColor(6, 182, 212);
-        else if (t.subject === "Chemistry") doc.setTextColor(168, 85, 247);
-        else doc.setTextColor(217, 119, 6);
-
-        doc.text(t.subject.toUpperCase(), cbX + 6, taskY + 2);
-
-        // Task Title & Duration
-        doc.setFont("helvetica", isCompleted ? "normal" : "bold");
-        doc.setFontSize(8);
-        doc.setTextColor(isCompleted ? 148 : 30, isCompleted ? 163 : 41, isCompleted ? 184 : 59);
-
-        const cleanTitle = t.title.length > 65 ? t.title.substring(0, 62) + "..." : t.title;
-        doc.text(cleanTitle, cbX + 28, taskY + 2);
-
-        // Task Type & Duration
-        doc.setFont("helvetica", "normal");
-        doc.setFontSize(7.5);
-        doc.setTextColor(100, 116, 139);
-        doc.text(`(${t.durationMinutes} min)`, pageWidth - marginRight - 16, taskY + 2, {
-          align: "right",
-        });
-
-        // Status Tag
-        if (isCompleted) {
-          doc.setFont("helvetica", "bold");
-          doc.setFontSize(7);
-          doc.setTextColor(16, 185, 129);
-          doc.text("DONE", pageWidth - marginRight - 3, taskY + 2, { align: "right" });
-        } else {
-          doc.setFont("helvetica", "normal");
-          doc.setFontSize(7);
-          doc.setTextColor(148, 163, 184);
-          doc.text("[  ]", pageWidth - marginRight - 3, taskY + 2, { align: "right" });
-        }
-
-        taskY += taskRowHeight;
-      });
+      doc.text("Buffer / Rest Day - No scheduled lectures", marginLeft + 6, y + 5);
+      y += taskRowHeight + 5.5;
+      return;
     }
 
-    y += totalDayBoxHeight + 3.5;
+    day.tasks.forEach((t) => {
+      // Paginate cleanly inside long days so rows never clip off the bottom of the page
+      if (y + taskRowHeight + 2 > bottomMarginLimit) {
+        doc.addPage();
+        renderMiniPageHeader();
+        renderDayHeaderBar(day.dayIndex, day.date, day.dayType, day.totalMinutes, isToday, true);
+      }
+
+      // Row container strip
+      doc.setFillColor(isToday ? 254 : 255, isToday ? 243 : 255, isToday ? 199 : 255);
+      doc.setDrawColor(isToday ? 245 : 226, isToday ? 158 : 232, isToday ? 11 : 240);
+      doc.setLineWidth(0.15);
+      doc.rect(marginLeft, y, contentWidth, taskRowHeight, "FD");
+
+      const matchingTodo = todos.find(
+        (todo) =>
+          todo.isBacklogTask &&
+          (todo.id === t.id ||
+            (todo.backlogChapterId === t.chapterId &&
+              todo.backlogTaskType === t.type &&
+              (t.lectureNumber ? todo.lectureNumber === t.lectureNumber : true)))
+      );
+      const isCompleted = Boolean(matchingTodo?.completed);
+
+      const cbX = marginLeft + 3;
+      const cbY = y + 1.5;
+      const cbSize = 3.5;
+
+      doc.setDrawColor(isCompleted ? 16 : 100, isCompleted ? 185 : 116, isCompleted ? 129 : 139);
+      doc.setLineWidth(0.3);
+      doc.rect(cbX, cbY, cbSize, cbSize);
+
+      if (isCompleted) {
+        doc.setFillColor(16, 185, 129);
+        doc.rect(cbX + 0.5, cbY + 0.5, cbSize - 1, cbSize - 1, "F");
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(6);
+        doc.setTextColor(255, 255, 255);
+        doc.text("v", cbX + 1, cbY + 2.7);
+      }
+
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7.5);
+      if (t.subject === "Physics") doc.setTextColor(6, 182, 212);
+      else if (t.subject === "Chemistry") doc.setTextColor(168, 85, 247);
+      else doc.setTextColor(217, 119, 6);
+
+      doc.text(sanitizePdfText(t.subject).toUpperCase(), cbX + 6, y + 4.4);
+
+      doc.setFont("helvetica", isCompleted ? "normal" : "bold");
+      doc.setFontSize(8);
+      doc.setTextColor(isCompleted ? 148 : 30, isCompleted ? 163 : 41, isCompleted ? 184 : 59);
+
+      const sanitizedTitle = sanitizePdfText(t.title);
+      const cleanTitle = sanitizedTitle.length > 65 ? sanitizedTitle.substring(0, 62) + "..." : sanitizedTitle;
+      doc.text(cleanTitle, cbX + 28, y + 4.4);
+
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text(`(${t.durationMinutes} min)`, pageWidth - marginRight - 16, y + 4.4, {
+        align: "right",
+      });
+
+      if (isCompleted) {
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(7);
+        doc.setTextColor(16, 185, 129);
+        doc.text("DONE", pageWidth - marginRight - 3, y + 4.4, { align: "right" });
+      } else {
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(7);
+        doc.setTextColor(148, 163, 184);
+        doc.text("[  ]", pageWidth - marginRight - 3, y + 4.4, { align: "right" });
+      }
+
+      y += taskRowHeight;
+    });
+
+    y += 3.5;
   });
 
   // --- FOOTER FOR ALL PAGES ---
@@ -314,7 +346,7 @@ export function exportRoadmapToPdf(
     doc.line(marginLeft, pageHeight - 9, pageWidth - marginRight, pageHeight - 9);
 
     doc.text(
-      "Tracker 360 Academic Study Roadmap — Interleaved Subject Rotation Plan",
+      "Tracker 360 Academic Study Roadmap - Interleaved Subject Rotation Plan",
       marginLeft,
       pageHeight - 5
     );
@@ -323,7 +355,8 @@ export function exportRoadmapToPdf(
     });
   }
 
-  // Trigger Download
-  const filename = `Tracker360_Roadmap_${playerName.replace(/\s+/g, "_")}_${new Date().toISOString().split("T")[0]}.pdf`;
+  const safeFileSlug = safePlayerName.replace(/[^a-zA-Z0-9_-]+/g, "_") || "Student";
+  const filename = `Tracker360_Roadmap_${safeFileSlug}_${todayLocalStr}.pdf`;
   doc.save(filename);
 }
+

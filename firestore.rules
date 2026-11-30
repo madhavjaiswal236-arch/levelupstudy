@@ -2,40 +2,76 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    // Collection: users
+    // Document ID: {userId} (must match request.auth.uid)
+    // Fields:
+    //   - xp: number [0..10000000] (optional on partial merge, never null; max +2500 delta per update)
+    //   - level: number [1..200] (never null)
+    //   - streakDays: number [0..5000] (never null)
+    //   - questionsSolved: number [0..500000] (never null)
+    //   - playerName: string (<= 80 chars)
+    //   - todos / pendingTasks / history: list (<= 2500 items)
+    //   - updatedAt: timestamp (must equal request.time)
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    function hasValidBoundedFields(data, userId) {
+      return data.keys().size() <= 150
+        && data.updatedAt == request.time
+        && (!('uid' in data) || data.uid == userId)
+        && (!('xp' in data) || (data.xp is number && data.xp >= 0 && data.xp <= 10000000))
+        && (!('level' in data) || (data.level is number && data.level >= 1 && data.level <= 200))
+        && (!('streakDays' in data) || (data.streakDays is number && data.streakDays >= 0 && data.streakDays <= 5000))
+        && (!('questionsSolved' in data) || (data.questionsSolved is number && data.questionsSolved >= 0 && data.questionsSolved <= 500000))
+        && (!('playerName' in data) || (data.playerName is string && data.playerName.size() <= 80))
+        && (!('todos' in data) || (data.todos is list && data.todos.size() <= 2500))
+        && (!('pendingTasks' in data) || (data.pendingTasks is list && data.pendingTasks.size() <= 2500))
+        && (!('history' in data) || (data.history is list && data.history.size() <= 2500));
+    }
+
+    function hasValidXpDelta() {
+      return !('xp' in request.resource.data)
+        || !('xp' in resource.data)
+        || !(resource.data.xp is number)
+        || (request.resource.data.xp - resource.data.xp <= 2500);
+    }
+
     match /users/{userId} {
-      allow read, delete: if request.auth != null && request.auth.uid == userId;
-      
-      allow create: if request.auth != null && request.auth.uid == userId
-        && request.resource.data.keys().size() <= 150
-        && (!('uid' in request.resource.data) || request.resource.data.uid == userId)
-        && (!('xp' in request.resource.data) || request.resource.data.xp == null || (request.resource.data.xp is number && request.resource.data.xp >= 0 && request.resource.data.xp <= 10000000))
-        && (!('level' in request.resource.data) || request.resource.data.level == null || (request.resource.data.level is number && request.resource.data.level >= 0 && request.resource.data.level <= 200))
-        && (!('streakDays' in request.resource.data) || request.resource.data.streakDays == null || (request.resource.data.streakDays is number && request.resource.data.streakDays >= 0 && request.resource.data.streakDays <= 5000))
-        && (!('questionsSolved' in request.resource.data) || request.resource.data.questionsSolved == null || (request.resource.data.questionsSolved is number && request.resource.data.questionsSolved >= 0 && request.resource.data.questionsSolved <= 500000));
+      allow get, delete: if isOwner(userId);
+      allow list: if false;
 
-      allow update: if request.auth != null && request.auth.uid == userId
-        && request.resource.data.keys().size() <= 150
-        && (!('uid' in request.resource.data) || request.resource.data.uid == userId)
-        && (!('xp' in request.resource.data) || request.resource.data.xp == null || (request.resource.data.xp is number && request.resource.data.xp >= 0 && request.resource.data.xp <= 10000000 && (!('xp' in resource.data) || resource.data.xp == null || request.resource.data.xp - resource.data.xp <= 50000)))
-        && (!('level' in request.resource.data) || request.resource.data.level == null || (request.resource.data.level is number && request.resource.data.level >= 0 && request.resource.data.level <= 200))
-        && (!('streakDays' in request.resource.data) || request.resource.data.streakDays == null || (request.resource.data.streakDays is number && request.resource.data.streakDays >= 0 && request.resource.data.streakDays <= 5000))
-        && (!('questionsSolved' in request.resource.data) || request.resource.data.questionsSolved == null || (request.resource.data.questionsSolved is number && request.resource.data.questionsSolved >= 0 && request.resource.data.questionsSolved <= 500000));
+      allow create: if isOwner(userId)
+        && hasValidBoundedFields(request.resource.data, userId);
 
-      // Subcollections (sessions, tasks, metrics)
-      match /{allSubcollections=**} {
-        allow read, delete: if request.auth != null && request.auth.uid == userId;
-        allow create, update: if request.auth != null && request.auth.uid == userId
+      allow update: if isOwner(userId)
+        && hasValidBoundedFields(request.resource.data, userId)
+        && hasValidXpDelta();
+
+      // Owner-isolated subcollections (sessions, tasks, metrics)
+      match /{subcollection}/{docId} {
+        allow read, delete: if isOwner(userId) && isValidId(subcollection) && isValidId(docId);
+        allow create, update: if isOwner(userId)
+          && isValidId(subcollection)
+          && isValidId(docId)
           && request.resource.data.keys().size() <= 150;
       }
     }
 
-    // Health check endpoint (Read-only, zero user data)
-    match /test/{testId} {
-      allow read: if true;
-      allow write: if false;
-    }
-
-    // Default deny for all other paths
+    // Default deny for all other paths (world-readable /test/{testId} removed per FORT-010)
     match /{document=**} {
       allow read, write: if false;
     }

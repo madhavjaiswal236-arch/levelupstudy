@@ -1,6 +1,18 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  REFRESH_COOKIE_NAME,
+  PERMISSIONS_POLICY_HEADER,
+  PRODUCTION_CSP_HEADER,
+  sealRefreshToken,
+  openRefreshToken,
+  parseCookies,
+  isSecureCookieContext,
+  buildRefreshCookieHeader,
+  buildClearRefreshCookieHeader,
+  buildOAuthCallbackHtml,
+} from '../src/lib/server/authSecurity';
 
 interface OAuthClientRecord {
   clientId: string;
@@ -57,7 +69,7 @@ function loadOAuthClients(): { targetClientId: string; clients: Map<string, OAut
     }
   };
 
-  for (const dirPath of [path.resolve(process.cwd(), 'public/assets/aistudio'), process.cwd()]) {
+  for (const dirPath of [process.cwd()]) {
     try {
       if (fs.existsSync(dirPath)) {
         const files = fs.readdirSync(dirPath);
@@ -260,48 +272,8 @@ async function readJsonBody(req: IncomingMessage & { body?: any }): Promise<Reco
   }
 }
 
-function buildCallbackHtml(authCode: string, authError: string, callbackPath: string): string {
-  return `<!DOCTYPE html>
-<html>
-<head><title>Connecting Google Account...</title></head>
-<body style="font-family: system-ui, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; background: #09090b; color: #f4f4f5;">
-  <div style="text-align: center; max-width: 400px; padding: 20px;">
-    <h3 style="margin-bottom: 8px;">LevelUp Study</h3>
-    <p style="color: #a1a1aa; font-size: 14px;">${authError ? 'Authentication error: ' + authError : 'Authentication successful! Closing window...'}</p>
-  </div>
-  <script>
-    (function() {
-      var callbackRedirectUri = window.location.origin + ${JSON.stringify(callbackPath)};
-      var payload = {
-        type: 'GOOGLE_AUTH_CALLBACK',
-        code: ${JSON.stringify(authCode)},
-        error: ${JSON.stringify(authError)},
-        redirectUri: callbackRedirectUri
-      };
-      var sentToOpener = false;
-      if (window.opener && window.opener !== window) {
-        try {
-          window.opener.postMessage(payload, '*');
-          sentToOpener = true;
-        } catch(e) {}
-      }
-      try {
-        var bc = new BroadcastChannel('levelup_google_auth');
-        bc.postMessage(payload);
-        bc.close();
-      } catch(e) {}
-      if (sentToOpener) {
-        setTimeout(function() { window.close(); }, 200);
-      } else {
-        var qs = ${JSON.stringify(authError)}
-          ? 'google_auth_error=' + encodeURIComponent(${JSON.stringify(authError)})
-          : 'google_auth_code=' + encodeURIComponent(${JSON.stringify(authCode)});
-        window.location.href = '/?' + qs;
-      }
-    })();
-  </script>
-</body>
-</html>`;
+function getCookieSecretMaterial(activeClient: OAuthClientRecord): string {
+  return (process.env.SESSION_SECRET || activeClient.clientSecret).trim();
 }
 
 export default async function handler(
@@ -309,16 +281,23 @@ export default async function handler(
   res: ServerResponse
 ) {
   try {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', PERMISSIONS_POLICY_HEADER);
+    res.setHeader('Content-Security-Policy', PRODUCTION_CSP_HEADER);
+
     const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
     if (originHeader) {
       if (isAllowedOrigin(originHeader)) {
         res.setHeader('Access-Control-Allow-Origin', originHeader);
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader('Vary', 'Origin');
       } else {
         return sendJson(res, 403, { error: 'CORS policy: Origin forbidden' });
       }
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
 
     if (req.method === 'OPTIONS') {
       res.statusCode = 200;
@@ -333,8 +312,20 @@ export default async function handler(
     const proto =
       (typeof req.headers['x-forwarded-proto'] === 'string' && req.headers['x-forwarded-proto']) ||
       'https';
+    const isSecure = isSecureCookieContext(proto, host);
     const parsedUrl = new URL(req.url || '/', `${proto}://${host}`);
     const pathname = parsedUrl.pathname.replace(/\/+$/, '') || '/';
+
+    if (!originHeader && req.method === 'POST' && pathname.startsWith('/api/auth/google/') && typeof req.headers.referer === 'string') {
+      try {
+        const refererOrigin = new URL(req.headers.referer).origin;
+        if (!isAllowedOrigin(refererOrigin)) {
+          return sendJson(res, 403, { error: 'CSRF policy: Referer origin forbidden' });
+        }
+      } catch {
+        return sendJson(res, 403, { error: 'CSRF policy: Invalid referer' });
+      }
+    }
 
     if (req.method === 'GET' && pathname === '/api/health') {
       return sendJson(res, 200, { status: 'ok', mode: 'offline-coach' });
@@ -368,9 +359,11 @@ export default async function handler(
     ) {
       const authCode = parsedUrl.searchParams.get('code') || '';
       const authError = parsedUrl.searchParams.get('error') || '';
+      const authState = parsedUrl.searchParams.get('state') || '';
       res.statusCode = 200;
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.end(buildCallbackHtml(authCode, authError, pathname));
+      res.setHeader('Cache-Control', 'no-store');
+      res.end(buildOAuthCallbackHtml({ authCode, authError, authState, callbackPath: pathname }));
       return;
     }
 
@@ -379,6 +372,8 @@ export default async function handler(
       const code = typeof body.code === 'string' ? body.code : '';
       const redirectUri = typeof body.redirect_uri === 'string' && body.redirect_uri ? body.redirect_uri : 'postmessage';
       const clientId = typeof body.client_id === 'string' ? body.client_id.trim() : undefined;
+      const codeVerifier = typeof body.code_verifier === 'string' ? body.code_verifier.trim() : '';
+      const isNativeCapacitor = body.client_platform === 'capacitor';
 
       if (!code) {
         return sendJson(res, 400, { error: 'Missing or invalid authorization code' });
@@ -391,16 +386,21 @@ export default async function handler(
         });
       }
 
+      const params = new URLSearchParams({
+        code,
+        client_id: activeClient.clientId,
+        client_secret: activeClient.clientSecret,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+      });
+      if (codeVerifier) {
+        params.set('code_verifier', codeVerifier);
+      }
+
       const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          code,
-          client_id: activeClient.clientId,
-          client_secret: activeClient.clientSecret,
-          redirect_uri: redirectUri,
-          grant_type: 'authorization_code',
-        }).toString(),
+        body: params.toString(),
       });
 
       const tokenData: any = await tokenRes.json().catch(() => ({}));
@@ -411,9 +411,15 @@ export default async function handler(
         });
       }
 
+      if (tokenData.refresh_token) {
+        const sealed = sealRefreshToken(tokenData.refresh_token, getCookieSecretMaterial(activeClient));
+        res.setHeader('Set-Cookie', buildRefreshCookieHeader(sealed, isSecure));
+      }
+
       return sendJson(res, 200, {
         access_token: tokenData.access_token,
-        refresh_token: tokenData.refresh_token,
+        ...(isNativeCapacitor && tokenData.refresh_token ? { refresh_token: tokenData.refresh_token } : {}),
+        has_refresh_cookie: Boolean(tokenData.refresh_token),
         id_token: tokenData.id_token || null,
         expires_in: typeof tokenData.expires_in === 'number' ? tokenData.expires_in : 3599,
         scope: tokenData.scope,
@@ -423,12 +429,8 @@ export default async function handler(
 
     if (req.method === 'POST' && pathname === '/api/auth/google/refresh') {
       const body = await readJsonBody(req);
-      const refreshToken = typeof body.refresh_token === 'string' ? body.refresh_token : '';
+      const bodyRefreshToken = typeof body.refresh_token === 'string' ? body.refresh_token.trim() : '';
       const clientId = typeof body.client_id === 'string' ? body.client_id.trim() : undefined;
-
-      if (!refreshToken) {
-        return sendJson(res, 400, { error: 'Missing or invalid refresh_token' });
-      }
 
       const activeClient = getActiveOAuthClient(oauthState, clientId);
       if (!activeClient) {
@@ -437,11 +439,21 @@ export default async function handler(
         });
       }
 
+      const cookies = parseCookies(req.headers.cookie);
+      const cookieRefreshToken = cookies[REFRESH_COOKIE_NAME]
+        ? openRefreshToken(cookies[REFRESH_COOKIE_NAME], getCookieSecretMaterial(activeClient))
+        : null;
+      const effectiveRefreshToken = cookieRefreshToken || bodyRefreshToken;
+
+      if (!effectiveRefreshToken) {
+        return sendJson(res, 401, { error: 'Missing or expired Google session cookie' });
+      }
+
       const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
-          refresh_token: refreshToken,
+          refresh_token: effectiveRefreshToken,
           client_id: activeClient.clientId,
           client_secret: activeClient.clientSecret,
           grant_type: 'refresh_token',
@@ -450,6 +462,9 @@ export default async function handler(
 
       const tokenData: any = await tokenRes.json().catch(() => ({}));
       if (!tokenRes.ok || !tokenData.access_token) {
+        if (tokenData.error === 'invalid_grant') {
+          res.setHeader('Set-Cookie', buildClearRefreshCookieHeader(isSecure));
+        }
         return sendJson(res, 401, {
           error: 'Failed to refresh token with Google',
           details: tokenData.error_description || tokenData.error || `Google token endpoint HTTP ${tokenRes.status}`,
@@ -462,9 +477,14 @@ export default async function handler(
       });
     }
 
+    if (req.method === 'POST' && pathname === '/api/auth/google/logout') {
+      res.setHeader('Set-Cookie', buildClearRefreshCookieHeader(isSecure));
+      return sendJson(res, 200, { ok: true });
+    }
+
     return sendJson(res, 404, { error: 'API route not found' });
   } catch (error: any) {
-    console.error('Vercel API handler error:', error);
+    console.error('Vercel API handler error:', error?.message || 'internal_error');
     return sendJson(res, 500, {
       error: 'Internal server error',
       details: error?.message || String(error),

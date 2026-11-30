@@ -94,8 +94,11 @@ export function runCoach(
   const activeMasteries = { ...(normalized.activeMasteries || {}) };
   for (const session of normalized.practiceSessions) {
     const key = `${session.subject}:${session.chapter}`;
+    // Preserve previous retrieval date BEFORE updateChapter overwrites it (FORT-012)
+    const prevLastRetrievalDate = activeMasteries[key]?.lastRetrievalDate ?? null;
+
     // 1. Update BKT mastery
-    activeMasteries[key] = updateChapter(activeMasteries[key] || null, key, {
+    const bktUpdated = updateChapter(activeMasteries[key] || null, key, {
       date: session.date,
       attempted: session.attempted,
       correct: session.correct,
@@ -104,7 +107,7 @@ export function runCoach(
       errorCounts: session.errorCounts,
     });
 
-    // 2. Update half-life memory stability
+    // 2. Update half-life memory stability using true elapsed time since prior retrieval
     const slipTagged = session.errorCounts?.ATTENTIONAL_SLIP || 0;
     const effectiveAccuracy =
       session.attempted > 0
@@ -112,7 +115,7 @@ export function runCoach(
         : 0;
 
     activeMasteries[key] = onRetrieval(
-      activeMasteries[key],
+      { ...bktUpdated, lastRetrievalDate: prevLastRetrievalDate },
       session.date,
       effectiveAccuracy,
       session.attempted,
