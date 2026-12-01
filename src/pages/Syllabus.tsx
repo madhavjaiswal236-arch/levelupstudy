@@ -17,7 +17,7 @@ import {
   ChevronUp,
 } from "lucide-react";
 import { useAppContext } from "@/context/AppContext";
-import { getLocalDateString, getTaskScheduledDate } from "@/lib/utils";
+import { getLocalDateString, getRolloverOffsetHours, getTaskScheduledDate } from "@/lib/utils";
 import { TourStep, useTour } from "@/components/TourGuide";
 import {
   LineChart,
@@ -99,59 +99,64 @@ const Syllabus = React.memo(function Syllabus() {
   );
 
   const getLectureStats = (chapter: any) => {
-    if (chapter.lectures === 100) {
+    const rawLecs = Number.isFinite(chapter.lectures) ? chapter.lectures : 0;
+    if (rawLecs === 100) {
       return { display: "100%", percentage: 100 };
     }
+    const lastLec = Number.isFinite(chapter.lastLectureNumber) ? Math.max(0, chapter.lastLectureNumber) : 0;
     const maxLec = Math.max(
-      chapter.lastLectureNumber || 0,
+      lastLec,
       ...pendingTasks
         .filter(
-          (t) => t.chapter === chapter.name && t.subject === chapter.subject,
+          (t) => !t.isDeleted && t.chapter === chapter.name && t.subject === chapter.subject,
         )
-        .map((t) => t.lectureNumber || 0),
+        .map((t) => (Number.isFinite(t.lectureNumber) ? Math.max(0, t.lectureNumber!) : 0)),
       ...todos
         .filter(
-          (t) => t.chapter === chapter.name && t.subject === chapter.subject,
+          (t) => !t.isDeleted && t.chapter === chapter.name && t.subject === chapter.subject,
         )
-        .map((t) => t.lectureNumber || 0),
+        .map((t) => (Number.isFinite(t.lectureNumber) ? Math.max(0, t.lectureNumber!) : 0)),
     );
 
     if (maxLec > 0) {
       return {
-        display: `${chapter.lastLectureNumber || 0}/${maxLec}`,
-        percentage: ((chapter.lastLectureNumber || 0) / maxLec) * 100,
+        display: `${lastLec}/${maxLec}`,
+        percentage: Math.min(100, Math.max(0, (lastLec / maxLec) * 100)),
       };
     }
+    const clampedPct = Math.min(100, Math.max(0, rawLecs));
     return {
-      display: `${chapter.lectures}%`,
-      percentage: chapter.lectures,
+      display: `${clampedPct}%`,
+      percentage: clampedPct,
     };
   };
 
-  const allBacklogs = useMemo(
-    () =>
-      [
-        ...pendingTasks,
-        ...todos.filter((t) => {
-          if (t.completed || t.isDeleted) return false;
-          if (t.isBacklogTask) return true;
-          const todayStr = getLocalDateString();
-          const scheduled = getTaskScheduledDate(t);
-          if (scheduled) {
-            return scheduled < todayStr;
+  const allBacklogs = useMemo(() => {
+    const todayStr = getLocalDateString();
+    const rolloverOffsetMs = getRolloverOffsetHours() * 60 * 60 * 1000;
+    return [
+      ...pendingTasks.filter((t) => !t.isDeleted),
+      ...todos.filter((t) => {
+        if (t.completed || t.isDeleted) return false;
+        if (t.isBacklogTask) return true;
+        const scheduled = getTaskScheduledDate(t);
+        if (scheduled) {
+          return scheduled < todayStr;
+        }
+        if (typeof t.id === "number" && Number.isFinite(t.id)) {
+          const d = new Date(t.id - rolloverOffsetMs);
+          if (!isNaN(d.getTime())) {
+            return getLocalDateString(d) < todayStr;
           }
-          if (typeof t.id === "number") {
-            return t.id < new Date().setHours(0, 0, 0, 0);
-          }
-          return false;
-        }),
-      ].sort((a, b) => {
-        const aPriority = backlogPriorities[a.id] === "Must-Do" ? 1 : 0;
-        const bPriority = backlogPriorities[b.id] === "Must-Do" ? 1 : 0;
-        return bPriority - aPriority;
+        }
+        return false;
       }),
-    [pendingTasks, todos, backlogPriorities],
-  );
+    ].sort((a, b) => {
+      const aPriority = backlogPriorities[a.id] === "Must-Do" ? 1 : 0;
+      const bPriority = backlogPriorities[b.id] === "Must-Do" ? 1 : 0;
+      return bPriority - aPriority;
+    });
+  }, [pendingTasks, todos, backlogPriorities]);
 
   const totalBacklogTasks = allBacklogs.length;
 

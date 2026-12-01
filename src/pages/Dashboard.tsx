@@ -945,16 +945,20 @@ const Dashboard = React.memo(function Dashboard() {
   };
 
   const handleConfirmLogSession = () => {
+    const safeHours = Number.isFinite(logSessionHours) ? Math.max(0, Math.floor(logSessionHours)) : 0;
+    const safeMins = Number.isFinite(logSessionMins) ? Math.max(0, Math.floor(logSessionMins)) : 0;
     // We use maxSessionDuration if they didn't adjust it down, to keep the exact seconds precision.
-    let finalMins = logSessionHours * 60 + logSessionMins;
+    let finalMins = safeHours * 60 + safeMins;
 
     // If the manual input exactly matches the floor of the recorded time, use the float to keep precision
     if (maxSessionDuration > 0 && finalMins === Math.floor(maxSessionDuration)) {
       finalMins = maxSessionDuration;
     } else if (maxSessionDuration > 0 && finalMins > maxSessionDuration) {
-      // Don't allow logging more than actual time when bounded by a recorded timer
-      return;
+      // Clamp cleanly to recorded duration so timer sessions can never be over-logged
+      finalMins = maxSessionDuration;
     }
+
+    finalMins = Math.min(720, Math.max(0, finalMins));
 
     if (finalMins > 0) {
       hapticSuccess();
@@ -966,9 +970,10 @@ const Dashboard = React.memo(function Dashboard() {
   };
 
   const formatTime = (seconds: number) => {
-    const h = Math.floor(seconds / 3600);
-    const m = Math.floor((seconds % 3600) / 60);
-    const s = seconds % 60;
+    const safeSeconds = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+    const h = Math.floor(safeSeconds / 3600);
+    const m = Math.floor((safeSeconds % 3600) / 60);
+    const s = safeSeconds % 60;
     return `${h.toString().padStart(2, "0")}:${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
   };
 
@@ -1003,9 +1008,10 @@ const Dashboard = React.memo(function Dashboard() {
     }
     const taskId = Date.now();
 
-    // Set duration (override default if custom duration is provided)
-    let durationMinutes = durationInput || 105;
-    if (!durationInput) {
+    // Set duration (override default if valid custom duration is provided)
+    const hasCustomDuration = Number.isFinite(durationInput) && (durationInput as number) > 0;
+    let durationMinutes = hasCustomDuration ? (durationInput as number) : 105;
+    if (!hasCustomDuration) {
       if (
         type === "Practice" ||
         type === "Custom" ||
@@ -1018,10 +1024,10 @@ const Dashboard = React.memo(function Dashboard() {
       }
     }
 
-    durationMinutes = Math.max(15, Math.round(durationMinutes));
+    durationMinutes = Math.min(480, Math.max(15, Math.round(durationMinutes)));
 
     // Calculate XP dynamically on an hourly basis
-    let calculatedXp = xpReward;
+    let calculatedXp = Number.isFinite(xpReward) && xpReward > 0 ? xpReward : 50;
     const currentSub = selectedSubject || undefined;
     if (currentSub) {
       let baseXpPerHour = 120; // 120 XP per hour by default
@@ -1059,6 +1065,12 @@ const Dashboard = React.memo(function Dashboard() {
       activeBlock.end
     );
 
+    const parsedLecNum = type === "Lecture" && lecNum ? parseInt(lecNum, 10) : NaN;
+    const safeLectureNumber =
+      Number.isFinite(parsedLecNum) && parsedLecNum > 0
+        ? Math.min(500, parsedLecNum)
+        : undefined;
+
     const newTask = {
       id: taskId,
       text,
@@ -1068,14 +1080,14 @@ const Dashboard = React.memo(function Dashboard() {
       priority: taskPriority,
       subject: selectedSubject || undefined,
       chapter: selectedChapter || undefined,
-      lectureNumber:
-        type === "Lecture" && lecNum ? parseInt(lecNum) : undefined,
+      lectureNumber: safeLectureNumber,
       durationMinutes: durationMinutes,
       dateScheduled: studySlot.dateScheduled,
       startTime: studySlot.startTime,
       endTime: studySlot.endTime,
       calendarSynced: false,
       calendarEventId: `local-${taskId}`,
+      updatedAt: Date.now(),
     };
 
     let duplicateBlocked = false;

@@ -62,9 +62,13 @@ export function buildSequence(
   attempted: number,
   correct: number,
 ): boolean[] {
-  const m = Math.min(attempted, MAX_OBS);
+  const safeAttempted = Number.isFinite(attempted) ? Math.max(0, Math.floor(attempted)) : 0;
+  const safeCorrect = Number.isFinite(correct)
+    ? clamp(Math.floor(correct), 0, safeAttempted)
+    : 0;
+  const m = Math.min(safeAttempted, MAX_OBS);
   if (m <= 0) return [];
-  const wrong = m - Math.round((m * correct) / attempted);
+  const wrong = clamp(m - Math.round((m * safeCorrect) / safeAttempted), 0, m);
   const seq: boolean[] = [];
 
   for (let i = 0; i < m; i++) {
@@ -79,17 +83,20 @@ function wrongWeight(
   tags: Partial<ErrorCounts> | undefined,
   wrongTotal: number,
 ): number {
-  if (!tags || wrongTotal <= 0) return 1.0;
+  const safeWrongTotal = Number.isFinite(wrongTotal) ? Math.max(0, Math.floor(wrongTotal)) : 0;
+  if (!tags || safeWrongTotal <= 0) return 1.0;
   let tagged = 0;
   let sum = 0;
 
   (Object.keys(TAG_W) as (keyof typeof TAG_W)[]).forEach((k) => {
-    const n = Math.min(tags[k] ?? 0, wrongTotal - tagged);
+    const rawCount = tags[k];
+    const safeCount = Number.isFinite(rawCount) ? Math.max(0, Math.floor(rawCount as number)) : 0;
+    const n = Math.min(safeCount, safeWrongTotal - tagged);
     tagged += n;
     sum += n * TAG_W[k];
   });
 
-  return (sum + (wrongTotal - tagged) * 1.0) / wrongTotal; // untagged counts as full deficit
+  return (sum + (safeWrongTotal - tagged) * 1.0) / safeWrongTotal; // untagged counts as full deficit
 }
 
 export function updateChapter(
@@ -125,14 +132,18 @@ export function updateChapter(
     },
   };
 
-  if (s.attempted <= 0) return base;
+  const safeAttempted = Number.isFinite(s.attempted) ? Math.max(0, Math.floor(s.attempted)) : 0;
+  if (safeAttempted <= 0) return base;
+  const safeCorrect = Number.isFinite(s.correct)
+    ? clamp(Math.floor(s.correct), 0, safeAttempted)
+    : 0;
 
   const pG = params.guess[s.questionType ?? "UNKNOWN"] ?? 0.15;
   const tierW = TIER_W[s.tier ?? 2] ?? 1.0;
-  const wW = wrongWeight(s.errorCounts, s.attempted - s.correct);
+  const wW = wrongWeight(s.errorCounts, safeAttempted - safeCorrect);
 
-  let p = base.pL;
-  for (const ok of buildSequence(s.attempted, s.correct)) {
+  let p = Number.isFinite(base.pL) ? clamp(base.pL, 0.01, 0.99) : P_L0;
+  for (const ok of buildSequence(safeAttempted, safeCorrect)) {
     const post = posterior(p, ok, params.pS, pG);
     const w = Math.min(1.1, tierW * (ok ? 1 : wW));
     const blended = p + w * (post - p);
@@ -141,15 +152,17 @@ export function updateChapter(
 
   const totals = { ...base.errorTotals };
   (Object.keys(totals) as (keyof ErrorCounts)[]).forEach((k) => {
-    totals[k] += s.errorCounts?.[k] ?? 0;
+    const rawAdd = s.errorCounts?.[k];
+    const safeAdd = Number.isFinite(rawAdd) ? Math.max(0, Math.floor(rawAdd as number)) : 0;
+    totals[k] = (Number.isFinite(totals[k]) ? totals[k] : 0) + safeAdd;
   });
 
   return {
     ...base,
     pL: Math.round(p * 1000) / 1000,
-    evidenceCount: base.evidenceCount + Math.min(s.attempted, MAX_OBS),
+    evidenceCount: (Number.isFinite(base.evidenceCount) ? base.evidenceCount : 0) + Math.min(safeAttempted, MAX_OBS),
     distinctDays:
-      base.distinctDays + (base.lastRetrievalDate === s.date ? 0 : 1),
+      (Number.isFinite(base.distinctDays) ? base.distinctDays : 0) + (base.lastRetrievalDate === s.date ? 0 : 1),
     lastRetrievalDate: s.date,
     errorTotals: totals,
   };

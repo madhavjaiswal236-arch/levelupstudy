@@ -115,10 +115,15 @@ const Store = React.memo(function Store() {
  }
  }, [isLoaded, hasCompleted, activeStep, setActiveStep]);
 
+ const hasActiveCooldown = items.some(
+   (item) => item.cooldownUntil !== null && item.cooldownUntil > currentTime,
+ );
+
  useEffect(() => {
- const timer = setInterval(() => setCurrentTime(Date.now()), 60000);
- return () => clearInterval(timer);
- }, []);
+   if (!hasActiveCooldown) return;
+   const timer = setInterval(() => setCurrentTime(Date.now()), 1000);
+   return () => clearInterval(timer);
+ }, [hasActiveCooldown]);
 
  const [arcadeKeys, setArcadeKeys] = useState<ArcadeKey[]>(() => {
     try {
@@ -245,26 +250,30 @@ const Store = React.memo(function Store() {
   };
 
  const handlePurchase = (id: number) => {
-    vibrate(HAPTIC_PATTERNS.DOUBLE_TAP);
- setItems(prevItems => prevItems.map(item => {
- if (item.id === id) {
- const currentCost = Math.floor(item.baseCost * Math.pow(1.5, item.uses));
- if (spendableXP >= currentCost && (!item.cooldownUntil || currentTime > item.cooldownUntil)) {
- setSpentXpToday(prev => prev + currentCost);
- const newUses = item.uses + 1;
- let newCooldown = null;
- 
- if (item.type === 'high-stimulation' && newUses >= 3) {
- newCooldown = Date.now() + 4 * 60 * 60 * 1000;
- } else if (item.type === 'high-stimulation') {
- newCooldown = Date.now() + 1 * 60 * 60 * 1000;
- }
+   const now = Date.now();
+   const targetItem = items.find((item) => item.id === id);
+   if (!targetItem) return;
 
- return { ...item, uses: newUses, cooldownUntil: newCooldown };
- }
- }
- return item;
- }));
+   const currentCost = Math.floor(targetItem.baseCost * Math.pow(1.5, Math.min(20, Math.max(0, targetItem.uses))));
+   if (spendableXP < currentCost) return;
+   if (targetItem.cooldownUntil && now < targetItem.cooldownUntil) return;
+
+   vibrate(HAPTIC_PATTERNS.DOUBLE_TAP);
+   const newUses = targetItem.uses + 1;
+   let newCooldown: number | null = null;
+   if (targetItem.type === 'high-stimulation' && newUses >= 3) {
+     newCooldown = now + 4 * 60 * 60 * 1000;
+   } else if (targetItem.type === 'high-stimulation') {
+     newCooldown = now + 1 * 60 * 60 * 1000;
+   }
+
+   setCurrentTime(now);
+   setSpentXpToday((prev) => (Number.isFinite(prev) ? prev : 0) + currentCost);
+   setItems((prevItems) =>
+     prevItems.map((item) =>
+       item.id === id ? { ...item, uses: newUses, cooldownUntil: newCooldown } : item,
+     ),
+   );
  };
 
  const handleEpicPurchase = (item: any) => {

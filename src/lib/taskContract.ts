@@ -40,25 +40,35 @@ export function processCanonicalTaskToggle(
   let linkedSubject: string | undefined;
   let linkedChapter: string | undefined;
   let linkedLectureNum: number | undefined;
+  let resolvedNextCompleted: boolean | undefined;
+
+  const safeDefaultXp = Number.isFinite(xpAwardedDefault) && xpAwardedDefault > 0 ? xpAwardedDefault : 50;
 
   const updatedTodos: Todo[] = todos.map((todo) => {
     if (String(todo.id) !== String(toggledId)) return todo;
 
     const nextCompleted = targetCompleted !== undefined ? targetCompleted : !todo.completed;
     const wasAlreadyCompleted = Boolean(todo.completed);
+    resolvedNextCompleted = nextCompleted;
 
     linkedSubject = todo.subject;
     linkedChapter = todo.chapter;
-    if (todo.lectureNumber) {
-      linkedLectureNum = typeof todo.lectureNumber === "number" ? todo.lectureNumber : parseInt(String(todo.lectureNumber), 10);
+    if (todo.lectureNumber !== undefined && todo.lectureNumber !== null) {
+      const parsedLec =
+        typeof todo.lectureNumber === "number"
+          ? todo.lectureNumber
+          : parseInt(String(todo.lectureNumber), 10);
+      if (Number.isFinite(parsedLec) && parsedLec > 0) {
+        linkedLectureNum = Math.floor(parsedLec);
+      }
     }
 
-    // XP Idempotency Check: only award XP if never previously completed
-    if (nextCompleted && !wasAlreadyCompleted) {
-      if (!todo.completedAt) {
-        xpToGrant = todo.xpReward || xpAwardedDefault;
-        isFirstCompletion = true;
-      }
+    // Strict XP Idempotency: only award XP once per task lifetime (xpAwarded persists even if unchecked)
+    const alreadyAwarded = Boolean(todo.xpAwarded || todo.completedAt);
+    if (nextCompleted && !wasAlreadyCompleted && !alreadyAwarded) {
+      const reward = Number.isFinite(todo.xpReward) && todo.xpReward > 0 ? todo.xpReward : safeDefaultXp;
+      xpToGrant = Math.round(reward);
+      isFirstCompletion = true;
     }
 
     return {
@@ -66,40 +76,49 @@ export function processCanonicalTaskToggle(
       completed: nextCompleted,
       completedAt: nextCompleted ? (todo.completedAt || now) : undefined,
       completedDate: nextCompleted ? (todo.completedDate || todayDate) : undefined,
+      xpAwarded: alreadyAwarded || nextCompleted ? true : undefined,
       updatedAt: now,
     };
   });
 
   // Propagate to syllabus if task matches a subject and chapter
   const updatedSyllabus: SyllabusData = { ...syllabus };
-  if (linkedSubject && linkedChapter && updatedSyllabus[linkedSubject as keyof SyllabusData]) {
+  if (
+    resolvedNextCompleted !== undefined &&
+    linkedSubject &&
+    linkedChapter &&
+    updatedSyllabus[linkedSubject as keyof SyllabusData]
+  ) {
     const subjectList = [...updatedSyllabus[linkedSubject as keyof SyllabusData]];
     const chapIndex = subjectList.findIndex((c) => c.name.toLowerCase() === linkedChapter!.toLowerCase());
 
     if (chapIndex >= 0) {
       const chap = { ...subjectList[chapIndex] };
-      const totalLectures = chap.lectures || 8;
-      
+      const totalLectures =
+        Number.isFinite(chap.lectures) && chap.lectures > 0 ? Math.floor(chap.lectures) : 8;
+
       if (linkedLectureNum && linkedLectureNum > 0) {
-        const currentLast = chap.lastLectureNumber || 0;
-        const targetCompletedState = targetCompleted !== undefined ? targetCompleted : true;
-        
+        const currentLast =
+          Number.isFinite(chap.lastLectureNumber) && (chap.lastLectureNumber as number) > 0
+            ? Math.floor(chap.lastLectureNumber as number)
+            : 0;
+
         let newLast = currentLast;
-        if (targetCompletedState && linkedLectureNum > currentLast) {
+        if (resolvedNextCompleted && linkedLectureNum > currentLast) {
           newLast = linkedLectureNum;
-        } else if (!targetCompletedState && linkedLectureNum === currentLast) {
+        } else if (!resolvedNextCompleted && linkedLectureNum === currentLast) {
           newLast = Math.max(0, currentLast - 1);
         }
 
-        const mastery = Math.min(100, Math.round((newLast / totalLectures) * 100));
+        const mastery = Math.min(100, Math.max(0, Math.round((newLast / totalLectures) * 100)));
         chap.lastLectureNumber = newLast;
         chap.mastery = mastery;
         if (mastery >= 100) {
           chap.status = "green";
-        } else if (mastery >= 40) {
-          chap.status = "yellow";
         } else if (newLast > 0) {
           chap.status = "yellow";
+        } else {
+          chap.status = "gray";
         }
       }
 
@@ -142,18 +161,23 @@ export function processSyllabusLectureToggle(
   }
 
   const chap = { ...subjectChapters[chapIndex] };
-  const totalLecs = chap.lectures || 8;
-  const currentLast = chap.lastLectureNumber || 0;
+  const totalLecs =
+    Number.isFinite(chap.lectures) && chap.lectures > 0 ? Math.floor(chap.lectures) : 8;
+  const currentLast =
+    Number.isFinite(chap.lastLectureNumber) && (chap.lastLectureNumber as number) > 0
+      ? Math.floor(chap.lastLectureNumber as number)
+      : 0;
+  const safeLecNum = Math.max(1, Math.floor(Number.isFinite(lectureNumber) ? lectureNumber : 1));
+  const safeXpPerLec = Number.isFinite(xpAwardAmount) && xpAwardAmount > 0 ? xpAwardAmount : 50;
 
-  const newLast = currentLast === lectureNumber ? lectureNumber - 1 : lectureNumber;
+  const newLast = Math.max(0, currentLast === safeLecNum ? safeLecNum - 1 : safeLecNum);
   const isAdvancing = newLast > currentLast;
-  const xpToGrant = isAdvancing ? (newLast - currentLast) * xpAwardAmount : 0;
-  const mastery = Math.min(100, Math.round((newLast / totalLecs) * 100));
+  const xpToGrant = isAdvancing ? (newLast - currentLast) * safeXpPerLec : 0;
+  const mastery = Math.min(100, Math.max(0, Math.round((newLast / totalLecs) * 100)));
 
   chap.lastLectureNumber = newLast;
   chap.mastery = mastery;
   if (mastery >= 100) chap.status = "green";
-  else if (mastery >= 40) chap.status = "yellow";
   else if (newLast > 0) chap.status = "yellow";
   else chap.status = "red";
 
@@ -169,16 +193,18 @@ export function processSyllabusLectureToggle(
       todo.subject === subject &&
       todo.chapter === chapterName &&
       (todo.lectureNumber !== undefined
-        ? Number(todo.lectureNumber) <= newLast
-        : todo.text.includes(`Lecture ${lectureNumber}`) || todo.text.includes(`Lec ${lectureNumber}`));
+        ? Number(todo.lectureNumber) <= Math.max(newLast, currentLast)
+        : todo.text.includes(`Lecture ${safeLecNum}`) || todo.text.includes(`Lec ${safeLecNum}`));
 
     if (isMatchingTodo) {
-      const markCompleted = todo.lectureNumber !== undefined ? Number(todo.lectureNumber) <= newLast : isAdvancing;
+      const markCompleted =
+        todo.lectureNumber !== undefined ? Number(todo.lectureNumber) <= newLast : isAdvancing;
       return {
         ...todo,
         completed: markCompleted,
         completedAt: markCompleted ? (todo.completedAt || now) : undefined,
         completedDate: markCompleted ? (todo.completedDate || todayDate) : undefined,
+        xpAwarded: todo.xpAwarded || markCompleted ? true : undefined,
         updatedAt: now,
       };
     }

@@ -14,6 +14,7 @@ const Protocols = React.memo(function Protocols() {
  lifeMetrics, setLifeMetrics,
  setHistory,
  class11EndDate,
+ backlogPlan,
  totalXpGoal,
  xp,
  xpGainedToday,
@@ -31,72 +32,6 @@ const Protocols = React.memo(function Protocols() {
  const [newGoalText, setNewGoalText] = useState('');
  const [newHabitName, setNewHabitName] = useState('');
 
- // Dynamic calculation for target study hours based on remaining days and syllabus/XP
- const daysLeft = useMemo(() => {
-   if (class11EndDate) {
-     const diff = Math.ceil((new Date(class11EndDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
-     return Math.max(1, diff);
-   }
-   const defaultTarget = new Date('2026-05-01').getTime();
-   const diff = Math.ceil((defaultTarget - Date.now()) / (1000 * 60 * 60 * 24));
-   return Math.max(1, diff);
- }, [class11EndDate]);
-
- // Target daily hours calibrated to automatically suggest/enforce at least 8 hours
- const autoTargetDailyHours = useMemo(() => {
-   const remainingXp = Math.max(0, (totalXpGoal || 800000) - (xp - xpGainedToday));
-   const calculatedHours = (remainingXp / daysLeft) / 300;
-   return Math.max(8, Math.round(calculatedHours));
- }, [totalXpGoal, xp, xpGainedToday, daysLeft]);
-
- const handleApplyAutoGoal = () => {
-   const autoGoalText = `Complete ${autoTargetDailyHours} Hours of Focused JEE Study Daily (${daysLeft} Days Remaining)`;
-   if (!monthlyGoals.some(g => g.text.includes(`${autoTargetDailyHours} Hours`))) {
-     const newGoal: MonthlyGoal = {
-       id: Date.now().toString(),
-       text: autoGoalText,
-       completed: false
-     };
-     setMonthlyGoals([newGoal, ...monthlyGoals]);
-   }
- };
-
- // --- Monthly Goals Handlers ---
- const handleAddGoal = (e: React.FormEvent) => {
- e.preventDefault();
- if (!(newGoalText || "").trim()) return;
- const newGoal: MonthlyGoal = {
- id: Date.now().toString(),
- text: (newGoalText || "").trim(),
- completed: false
- };
- setMonthlyGoals([...monthlyGoals, newGoal]);
- setNewGoalText('');
- };
-
- const toggleGoal = (id: string) => {
- setMonthlyGoals(monthlyGoals.map(g => 
- g.id === id ? { ...g, completed: !g.completed } : g
- ));
- };
-
- const deleteGoal = (id: string) => {
- setMonthlyGoals(monthlyGoals.filter(g => g.id !== id));
- };
-
- // --- Habit Tracker Handlers ---
- const handleAddHabit = (e: React.FormEvent) => {
- e.preventDefault();
- if (!(newHabitName || "").trim()) return;
- const newHabit: Habit = {
- id: Date.now().toString(),
- name: (newHabitName || "").trim(),
- completedDays: []
- };
- setHabits([...habits, newHabit]);
- setNewHabitName('');
- };
-
  const currentLogicalDate = useMemo(() => getLogicalDate(), []);
  const todayDateKey = useMemo(() => getStandardDateKey(currentLogicalDate), [currentLogicalDate]);
  const currentDay = currentLogicalDate.getDate();
@@ -109,22 +44,117 @@ const Protocols = React.memo(function Protocols() {
    return new Date(currentLogicalDate.getFullYear(), currentLogicalDate.getMonth() + 1, 0).getDate();
  }, [currentLogicalDate]);
 
+ // Dynamic DST-safe calculation for remaining days using class11EndDate, backlogPlan deadline, or +180d fallback
+ const daysLeft = useMemo(() => {
+   const todayUtc = Date.UTC(
+     currentLogicalDate.getFullYear(),
+     currentLogicalDate.getMonth(),
+     currentLogicalDate.getDate(),
+     12,
+     0,
+     0,
+   );
+   const rawTarget = class11EndDate || backlogPlan?.settings?.deadlineDate;
+   if (rawTarget) {
+     const match = String(rawTarget).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+     let targetUtc = NaN;
+     if (match) {
+       targetUtc = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0);
+     } else {
+       const parsed = new Date(rawTarget);
+       if (!isNaN(parsed.getTime())) {
+         targetUtc = Date.UTC(parsed.getFullYear(), parsed.getMonth(), parsed.getDate(), 12, 0, 0);
+       }
+     }
+     if (Number.isFinite(targetUtc)) {
+       const diff = Math.round((targetUtc - todayUtc) / (1000 * 60 * 60 * 24));
+       if (diff >= 1) return Math.min(730, diff);
+     }
+   }
+   return 180;
+ }, [class11EndDate, backlogPlan?.settings?.deadlineDate, currentLogicalDate]);
+
+ // Target daily hours bounded realistically to [8, 14] hrs/day
+ const autoTargetDailyHours = useMemo(() => {
+   const safeGoal = Number.isFinite(totalXpGoal) && totalXpGoal > 0 ? totalXpGoal : 800000;
+   const safeXp = Number.isFinite(xp) ? xp : 0;
+   const safeToday = Number.isFinite(xpGainedToday) ? xpGainedToday : 0;
+   const remainingXp = Math.max(0, safeGoal - (safeXp - safeToday));
+   const calculatedHours = remainingXp / Math.max(1, daysLeft) / 300;
+   if (!Number.isFinite(calculatedHours)) return 8;
+   return Math.min(14, Math.max(8, Math.round(calculatedHours)));
+ }, [totalXpGoal, xp, xpGainedToday, daysLeft]);
+
+ const handleApplyAutoGoal = () => {
+   const autoGoalText = `Complete ${autoTargetDailyHours} Hours of Focused JEE Study Daily (${daysLeft} Days Remaining)`;
+   setMonthlyGoals((prev) => {
+     if (prev.some((g) => g.text.includes(`${autoTargetDailyHours} Hours`))) return prev;
+     const newGoal: MonthlyGoal = {
+       id: Date.now().toString(),
+       text: autoGoalText,
+       completed: false,
+     };
+     return [newGoal, ...prev];
+   });
+ };
+
+ // --- Monthly Goals Handlers ---
+ const handleAddGoal = (e: React.FormEvent) => {
+ e.preventDefault();
+ const trimmed = (newGoalText || "").trim();
+ if (!trimmed) return;
+ const newGoal: MonthlyGoal = {
+ id: Date.now().toString(),
+ text: trimmed,
+ completed: false
+ };
+ setMonthlyGoals((prev) => [...prev, newGoal]);
+ setNewGoalText('');
+ };
+
+ const toggleGoal = (id: string) => {
+ setMonthlyGoals((prev) =>
+   prev.map((g) => (g.id === id ? { ...g, completed: !g.completed } : g)),
+ );
+ };
+
+ const deleteGoal = (id: string) => {
+ setMonthlyGoals((prev) => prev.filter((g) => g.id !== id));
+ };
+
+ // --- Habit Tracker Handlers ---
+ const handleAddHabit = (e: React.FormEvent) => {
+ e.preventDefault();
+ const trimmed = (newHabitName || "").trim();
+ if (!trimmed) return;
+ const newHabit: Habit = {
+ id: Date.now().toString(),
+ name: trimmed,
+ completedDays: [],
+ monthKey: currentMonthKey,
+ };
+ setHabits((prev) => [...prev, newHabit]);
+ setNewHabitName('');
+ };
+
  const toggleHabitDay = (habitId: string, day: number) => {
- setHabits(habits.map(h => {
- if (h.id === habitId) {
- const activeDays = (h.monthKey && h.monthKey !== currentMonthKey) ? [] : (h.completedDays || []);
- const isCompleted = activeDays.includes(day);
- const newCompletedDays = isCompleted 
- ? activeDays.filter(d => d !== day)
- : [...activeDays, day];
- return { ...h, completedDays: newCompletedDays, monthKey: currentMonthKey };
- }
- return h;
- }));
+ setHabits((prev) =>
+   prev.map((h) => {
+     if (h.id === habitId) {
+       const activeDays = h.monthKey && h.monthKey !== currentMonthKey ? [] : h.completedDays || [];
+       const isCompleted = activeDays.includes(day);
+       const newCompletedDays = isCompleted
+         ? activeDays.filter((d) => d !== day)
+         : [...activeDays, day];
+       return { ...h, completedDays: newCompletedDays, monthKey: currentMonthKey };
+     }
+     return h;
+   }),
+ );
  };
 
  const deleteHabit = (id: string) => {
- setHabits(habits.filter(h => h.id !== id));
+ setHabits((prev) => prev.filter((h) => h.id !== id));
  };
 
  // --- Life Metrics Handlers ---
@@ -151,7 +181,10 @@ const Protocols = React.memo(function Protocols() {
    }
  }, [todayMetric?.sleep, todayMetric?.screenTime]);
 
- const updateMetric = (day: number, field: 'sleep' | 'screenTime', value: number) => {
+ const updateMetric = (day: number, field: 'sleep' | 'screenTime', rawValue: number) => {
+ if (!Number.isFinite(rawValue)) return;
+ const value = Math.min(24, Math.max(0, Number(rawValue.toFixed(1))));
+
  setLifeMetrics(prev => {
     const exists = prev.some(m => m.date ? isSameLogicalDay((m as any).date, todayDateKey) : false);
    if (exists) {
@@ -175,11 +208,10 @@ const Protocols = React.memo(function Protocols() {
      };
      return next;
    } else {
-     const currentLogicalDateObj = getLogicalDate();
      return [
        ...prevHistory,
        {
-         date: currentLogicalDateObj.toISOString(),
+         date: todayDateKey,
          hoursStudied: 0,
          xpEarned: 0,
          completedTasks: [],
@@ -414,11 +446,15 @@ const Protocols = React.memo(function Protocols() {
  value={sleepInputVal}
  onChange={(e) => {
    const val = e.target.value;
-   setSleepInputVal(val);
-   if (val.trim() === "") return;
+   if (val.trim() === "") {
+     setSleepInputVal("");
+     return;
+   }
    const parsed = parseFloat(val);
-   if (!isNaN(parsed) && parsed >= 0) {
-     updateMetric(currentDay, 'sleep', parsed);
+   if (Number.isFinite(parsed)) {
+     const clamped = Math.min(24, Math.max(0, parsed));
+     setSleepInputVal(parsed > 24 || parsed < 0 ? String(clamped) : val);
+     updateMetric(currentDay, 'sleep', clamped);
    }
  }}
  className="w-28 dark:bg-black bg-slate-50 border dark:border-slate-700 border-slate-300 rounded-lg px-3 py-2 dark:text-white text-slate-900 focus:border-purple-500 outline-none"
@@ -433,11 +469,15 @@ const Protocols = React.memo(function Protocols() {
  value={screenInputVal}
  onChange={(e) => {
    const val = e.target.value;
-   setScreenInputVal(val);
-   if (val.trim() === "") return;
+   if (val.trim() === "") {
+     setScreenInputVal("");
+     return;
+   }
    const parsed = parseFloat(val);
-   if (!isNaN(parsed) && parsed >= 0) {
-     updateMetric(currentDay, 'screenTime', parsed);
+   if (Number.isFinite(parsed)) {
+     const clamped = Math.min(24, Math.max(0, parsed));
+     setScreenInputVal(parsed > 24 || parsed < 0 ? String(clamped) : val);
+     updateMetric(currentDay, 'screenTime', clamped);
    }
  }}
  className="w-28 dark:bg-black bg-slate-50 border dark:border-slate-700 border-slate-300 rounded-lg px-3 py-2 dark:text-white text-slate-900 focus:border-orange-500 outline-none"

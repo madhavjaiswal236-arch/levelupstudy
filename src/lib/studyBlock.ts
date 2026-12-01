@@ -227,9 +227,11 @@ export function getActiveStudyBlock(
  */
 export function formatTime12h(timeStr?: string): string {
   if (!timeStr) return "06:00 AM";
-  const [hStr, mStr] = timeStr.split(":");
-  let h = parseInt(hStr || "6", 10);
-  const m = (mStr || "00").slice(0, 2);
+  const [hStr, mStr] = String(timeStr).split(":");
+  const parsedH = parseInt(hStr || "6", 10);
+  const parsedM = parseInt((mStr || "00").slice(0, 2), 10);
+  let h = Number.isFinite(parsedH) ? Math.min(23, Math.max(0, parsedH)) : 6;
+  const m = String(Number.isFinite(parsedM) ? Math.min(59, Math.max(0, parsedM)) : 0).padStart(2, "0");
   const ampm = h >= 12 ? "PM" : "AM";
   if (h === 0) h = 12;
   else if (h > 12) h -= 12;
@@ -273,7 +275,8 @@ export function calculateNextAvailableStudySlot(
   const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   const isTargetToday = targetDateStr === todayStr;
   const nowOffsetMins = (now.getTime() - baseDate.getTime()) / 60000;
-  const taskDuration = Math.max(30, Math.round(durationMinutes));
+  const safeDurationInput = Number.isFinite(durationMinutes) && durationMinutes > 0 ? durationMinutes : 90;
+  const taskDuration = Math.min(480, Math.max(30, Math.round(safeDurationInput)));
 
   // Check if now is within target date and currently inside the morning tail of an overnight block (e.g. 00:00 to 08:00 AM)
   const isCurrentlyInMorningTail =
@@ -403,14 +406,20 @@ export function realignTasksToStudyBlock(
 
   dateMap.forEach((dayTasks, dKey) => {
     const baseDate = parseDateKeySafely(dKey);
+    const BREAK_MINS = 10;
+    let cursorMins = startTotalMins;
 
-    const count = dayTasks.length;
-    const stepMins = count > 1 ? Math.min(180, Math.floor(totalBlockDurationMins / count)) : 120;
+    dayTasks.forEach((task) => {
+      const rawDur = Number.isFinite(task.durationMinutes) && (task.durationMinutes || 0) > 0
+        ? task.durationMinutes!
+        : 90;
+      const durMins = Math.min(480, Math.max(15, Math.round(rawDur)));
 
-    dayTasks.forEach((task, idx) => {
-      const durMins = Math.max(15, Math.round(task.durationMinutes || 90));
-      const slotStartMins = Math.min(endTotalMins - durMins, startTotalMins + idx * stepMins);
+      // Never schedule before startTotalMins even if a task exceeds block width; clamp end-bounded start cleanly
+      const maxStartMins = Math.max(startTotalMins, endTotalMins - durMins);
+      const slotStartMins = Math.min(maxStartMins, Math.max(startTotalMins, cursorMins));
       const slotEndMins = slotStartMins + durMins;
+      cursorMins = slotEndMins + BREAK_MINS;
 
       const startDateObj = new Date(baseDate.getTime() + slotStartMins * 60 * 1000);
       const endDateObj = new Date(baseDate.getTime() + slotEndMins * 60 * 1000);

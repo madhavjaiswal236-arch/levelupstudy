@@ -22,6 +22,10 @@ export function ImmersiveTimer({
  onComplete,
  onExitEarly,
 }: ImmersiveTimerProps) {
+  const safeInitialSeconds =
+    Number.isFinite(initialSeconds) && initialSeconds > 0
+      ? Math.floor(initialSeconds)
+      : 60;
   const timerStorageKey = `active_immersive_timer_${taskId || 'general'}`;
 
   const [timeLeft, setTimeLeft] = useState(() => {
@@ -29,12 +33,13 @@ export function ImmersiveTimer({
       const saved = sessionStorage.getItem(`active_immersive_timer_${taskId || 'general'}`);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed.endTime && parsed.endTime > Date.now()) {
-          return Math.max(0, Math.ceil((parsed.endTime - Date.now()) / 1000));
+        if (parsed.endTime && Number.isFinite(parsed.endTime) && parsed.endTime > Date.now()) {
+          const remaining = Math.ceil((parsed.endTime - Date.now()) / 1000);
+          return Math.min(safeInitialSeconds, Math.max(0, remaining));
         }
       }
     } catch (e) {}
-    return initialSeconds;
+    return safeInitialSeconds;
   });
   const [isActive, setIsActive] = useState(true);
   const [isPaused, setIsPaused] = useState(false);
@@ -43,6 +48,7 @@ export function ImmersiveTimer({
   const [breachReason, setBreachReason] = useState("");
   
   const endTimeRef = useRef<number | null>(null);
+  const completedRef = useRef<boolean>(false);
 
   // Hold-to-exit state
   const [holdProgress, setHoldProgress] = useState(0);
@@ -50,33 +56,44 @@ export function ImmersiveTimer({
 
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const elapsedSeconds = initialSeconds - timeLeft;
+  const elapsedSeconds = Math.max(0, safeInitialSeconds - timeLeft);
   const elapsedMins = Math.floor(elapsedSeconds / 60);
   let currentMultiplier = 1;
   if (elapsedMins >= 90) currentMultiplier = 2.0;
 
   useEffect(() => {
-    let interval: NodeJS.Timeout;
+    return () => {
+      if (holdTimerRef.current) {
+        clearInterval(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    let interval: NodeJS.Timeout | undefined;
     if (isActive && !isPaused && !isBreached && timeLeft > 0) {
       const targetEndTime = Date.now() + timeLeft * 1000;
       endTimeRef.current = targetEndTime;
       try {
         sessionStorage.setItem(timerStorageKey, JSON.stringify({
           endTime: targetEndTime,
-          initialSeconds
+          initialSeconds: safeInitialSeconds
         }));
       } catch (e) {}
       interval = setInterval(() => {
         if (endTimeRef.current) {
           const remaining = Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000));
           setTimeLeft(remaining);
-          if (remaining <= 0) {
+          if (remaining <= 0 && !completedRef.current) {
+             completedRef.current = true;
+             if (interval) clearInterval(interval);
              setIsActive(false);
              try {
                sessionStorage.removeItem(timerStorageKey);
              } catch (e) {}
              vibrate(HAPTIC_PATTERNS.SUCCESS);
-             onComplete(initialSeconds, taskId, breaches);
+             onComplete(safeInitialSeconds, taskId, breaches);
              if (document.fullscreenElement) {
                document.exitFullscreen().catch(() => {});
              }
@@ -84,8 +101,10 @@ export function ImmersiveTimer({
         }
       }, 1000);
     }
-    return () => clearInterval(interval);
-  }, [isActive, isPaused, isBreached, initialSeconds, taskId, onComplete, breaches, timerStorageKey]);
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [isActive, isPaused, isBreached, safeInitialSeconds, taskId, onComplete, breaches, timerStorageKey]);
 
   useEffect(() => {
     if (!isStrictMode) return;
@@ -150,7 +169,7 @@ export function ImmersiveTimer({
  try {
    sessionStorage.removeItem(timerStorageKey);
  } catch (e) {}
- const elapsed = initialSeconds - timeLeft;
+ const elapsed = Math.max(0, safeInitialSeconds - timeLeft);
  if (document.fullscreenElement) {
  document.exitFullscreen().catch(() => {});
  }
@@ -163,7 +182,10 @@ export function ImmersiveTimer({
 
  useEffect(() => {
  if (holdProgress >= 100) {
- if (holdTimerRef.current) clearInterval(holdTimerRef.current);
+ if (holdTimerRef.current) {
+   clearInterval(holdTimerRef.current);
+   holdTimerRef.current = null;
+ }
  handleStop();
  setHoldProgress(0);
  }
@@ -173,7 +195,7 @@ export function ImmersiveTimer({
  if (holdTimerRef.current) clearInterval(holdTimerRef.current);
  setHoldProgress(0);
  holdTimerRef.current = setInterval(() => {
- setHoldProgress(prev => prev + (100 / (20 * 10))); // 20 seconds, updating every 100ms
+ setHoldProgress(prev => Math.min(100, prev + (100 / (20 * 10)))); // 20 seconds, updating every 100ms
  }, 100);
  };
 
@@ -188,9 +210,10 @@ export function ImmersiveTimer({
  };
 
  const formatTime = (seconds: number) => {
- const h = Math.floor(seconds / 3600);
- const m = Math.floor((seconds % 3600) / 60);
- const s = seconds % 60;
+ const safeSeconds = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+ const h = Math.floor(safeSeconds / 3600);
+ const m = Math.floor((safeSeconds % 3600) / 60);
+ const s = safeSeconds % 60;
  if (h > 0) {
  return `${h.toString().padStart(2, "0")}:${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
  }

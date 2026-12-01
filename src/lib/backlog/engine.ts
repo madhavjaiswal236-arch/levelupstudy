@@ -116,8 +116,15 @@ export function calculateMetrics(
   const availableStudyDays = Math.max(1, calendarDays - buffer);
 
   // Compute effective daily capacity accounting for weekday vs weekend distribution
+  const safeWeekdayMins = settings.weekdayDailyMinutes !== undefined
+    ? Math.min(960, Math.max(30, finiteOr(settings.weekdayDailyMinutes, 240)))
+    : undefined;
+  const safeWeekendMins = settings.weekendDailyMinutes !== undefined
+    ? Math.min(960, Math.max(30, finiteOr(settings.weekendDailyMinutes, 240)))
+    : undefined;
+
   let effectiveTargetDailyMinutes = Math.min(960, Math.max(30, finiteOr(settings.targetDailyMinutes, 240)));
-  if (settings.weekdayDailyMinutes && settings.weekendDailyMinutes) {
+  if (safeWeekdayMins !== undefined && safeWeekendMins !== undefined) {
     let weekdayCount = 0;
     let weekendCount = 0;
     for (let i = 0; i < calendarDays; i++) {
@@ -130,15 +137,15 @@ export function calculateMetrics(
         weekdayCount++;
       }
     }
-    const totalCapacity = (weekdayCount * settings.weekdayDailyMinutes) + (weekendCount * settings.weekendDailyMinutes);
+    const totalCapacity = (weekdayCount * safeWeekdayMins) + (weekendCount * safeWeekendMins);
     effectiveTargetDailyMinutes = Math.max(30, Math.round(totalCapacity / Math.max(1, calendarDays)));
   }
 
-  const requiredDailyMinutes = Math.round(totalWorkloadMinutes / availableStudyDays);
+  const requiredDailyMinutes = totalWorkloadMinutes === 0 ? 0 : Math.round(totalWorkloadMinutes / availableStudyDays);
   const requiredDailyLectures = +(totalLectures / availableStudyDays).toFixed(1);
 
   const targetMins = effectiveTargetDailyMinutes;
-  const ratio = requiredDailyMinutes / targetMins;
+  const ratio = totalWorkloadMinutes === 0 ? 0 : requiredDailyMinutes / targetMins;
 
   let feasibilityStatus: FeasibilityStatus = 'ON_TRACK';
   let healthScore = 85;
@@ -163,19 +170,21 @@ export function calculateMetrics(
   // Realistic projected completion date using day-by-day capacity
   let simulatedMins = 0;
   let simulatedDayIndex = 0;
-  while (simulatedMins < totalWorkloadMinutes && simulatedDayIndex < 730) {
+  while (simulatedMins < totalWorkloadMinutes && simulatedDayIndex < MAX_PLAN_HORIZON_DAYS) {
     const curDateStr = addDaysToDate(settings.startDate, simulatedDayIndex);
     const [y, m, d] = curDateStr.split('-').map(Number);
     const dayOfWeek = new Date(y, m - 1, d).getDay();
     const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
     const dayCap = isWeekend
-      ? (settings.weekendDailyMinutes || targetMins)
-      : (settings.weekdayDailyMinutes || targetMins);
-    simulatedMins += dayCap;
+      ? (safeWeekendMins ?? targetMins)
+      : (safeWeekdayMins ?? targetMins);
+    simulatedMins += Math.max(30, dayCap);
     simulatedDayIndex++;
   }
-  const neededDays = Math.max(1, simulatedDayIndex);
-  const projectedCompletionDate = addDaysToDate(settings.startDate, neededDays - 1);
+  const neededDays = totalWorkloadMinutes === 0 ? 0 : Math.max(1, simulatedDayIndex);
+  const projectedCompletionDate = neededDays === 0
+    ? settings.startDate
+    : addDaysToDate(settings.startDate, neededDays - 1);
   const bufferDaysRemaining = Math.max(0, calendarDays - neededDays);
 
   return {
@@ -251,6 +260,12 @@ export function generateRoadmap(plan: BacklogPlan): RoadmapDay[] {
         ? Math.max(15, Math.round(customPracticeDur || clampedQuestions * minsPerQ))
         : 0;
 
+      const revEvery = Math.max(1, Math.floor(finiteOr(settings.revisionAfterEveryNLectures, 6)));
+      const revDuration = Math.min(240, Math.max(15, Math.round(finiteOr(settings.revisionDurationMinutes, 45))));
+      const splitPractice = practiceEnabled && lecs >= 6 && clampedQuestions >= 2;
+      const midQuestions = splitPractice ? Math.max(1, Math.round(clampedQuestions * 0.45)) : 0;
+      const midPracticeMins = splitPractice ? Math.max(15, Math.round(totalPracticeMins * 0.45)) : 0;
+
       // Group lectures and practice smartly
       lectureList.forEach((lecNum, idx) => {
         subTasks.push({
@@ -265,9 +280,7 @@ export function generateRoadmap(plan: BacklogPlan): RoadmapDay[] {
         });
 
         // Insert mid-chapter practice after halfway point if long chapter
-        if (practiceEnabled && lecs >= 6 && idx === Math.floor(lecs / 2) - 1) {
-          const midPracticeMins = Math.round(totalPracticeMins * 0.45);
-          const midQuestions = Math.round((chap.practice.questionCount || 50) * 0.45);
+        if (splitPractice && idx === Math.floor(lecs / 2) - 1) {
           subTasks.push({
             id: `task_${chap.id}_practice_mid`,
             type: 'practice',
@@ -281,23 +294,28 @@ export function generateRoadmap(plan: BacklogPlan): RoadmapDay[] {
         }
 
         // Insert revision block if enabled
-        if (settings.revisionEnabled && (idx + 1) % (settings.revisionAfterEveryNLectures || 6) === 0 && idx + 1 < lecs) {
+        if (settings.revisionEnabled && (idx + 1) % revEvery === 0 && idx + 1 < lecs) {
+          const partNum = Math.max(1, Math.floor((idx + 1) / revEvery));
           subTasks.push({
             id: `task_${chap.id}_rev_${lecNum}`,
             type: 'revision',
-            title: `Revision — ${chap.name} (Part ${Math.floor((idx + 1) / 6)})`,
+            title: `Revision — ${chap.name} (Part ${partNum})`,
             subject: sub.name,
             chapter: chap.name,
             chapterId: chap.id,
-            durationMinutes: settings.revisionDurationMinutes || 45
+            durationMinutes: revDuration
           });
         }
       });
 
-      // End of chapter practice
+      // End of chapter practice (conserves exact questionCount and totalPracticeMins with mid-chapter split)
       if (practiceEnabled) {
-        const endPracticeMins = Math.max(15, Math.round(lecs >= 6 ? totalPracticeMins * 0.55 : totalPracticeMins));
-        const endQuestions = lecs >= 6 ? Math.round((chap.practice.questionCount || 50) * 0.55) : (chap.practice.questionCount || 50);
+        const endQuestions = splitPractice
+          ? Math.max(1, clampedQuestions - midQuestions)
+          : clampedQuestions;
+        const endPracticeMins = splitPractice
+          ? Math.max(15, totalPracticeMins - midPracticeMins)
+          : totalPracticeMins;
         subTasks.push({
           id: `task_${chap.id}_practice_final`,
           type: 'practice',
@@ -598,7 +616,7 @@ export function reconstructPlanFromTodos(todos: Todo[]): BacklogPlan | null {
     .filter(Boolean)
     .sort();
 
-  const startDate = dates.length > 0 ? dates[0] : new Date().toISOString().split('T')[0];
+  const startDate = dates.length > 0 ? dates[0] : getLocalDateString();
   const deadlineDate = dates.length > 0 ? dates[dates.length - 1] : addDaysToDate(startDate, 30);
 
   // Group by subject and chapter dynamically

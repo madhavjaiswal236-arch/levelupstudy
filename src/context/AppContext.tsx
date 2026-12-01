@@ -172,6 +172,7 @@ export interface Todo {
   dateScheduled?: string;
   completedDate?: string;
   completedAt?: number;
+  xpAwarded?: boolean;
   updatedAt?: number;
 }
 
@@ -2313,21 +2314,47 @@ export function AppProvider({ children }: { children: ReactNode }) {
       );
       const completedTasks = lastDayTodos.filter((t: Todo) => t.completed);
       const uncompletedTasks = lastDayTodos.filter((t: Todo) => !t.completed);
-      const curXpGainedToday = state.xpGainedToday || 0;
+      const curXpGainedToday = Number.isFinite(state.xpGainedToday) ? Math.max(0, state.xpGainedToday) : 0;
+      const curHoursStudiedToday = Number.isFinite(state.hoursStudiedToday) ? Math.min(24, Math.max(0, state.hoursStudiedToday)) : 0;
+      const safeOverrideSleep =
+        overrideSleep !== undefined && Number.isFinite(overrideSleep)
+          ? Math.min(24, Math.max(0, Number(overrideSleep.toFixed(2))))
+          : undefined;
+      const safeOverrideScreen =
+        overrideScreen !== undefined && Number.isFinite(overrideScreen)
+          ? Math.min(24, Math.max(0, Number(overrideScreen.toFixed(2))))
+          : undefined;
 
       // Update life metrics if overrides provided
-      if (overrideSleep !== undefined || overrideScreen !== undefined) {
+      if (safeOverrideSleep !== undefined || safeOverrideScreen !== undefined) {
+        const lastDateKey = lastDate ? getLocalDateString(lastDate) : "";
         setLifeMetrics((prev) => {
-          const dayNum = new Date(lastStudyDateRef.current || "").getDate();
-          return prev.map((m) =>
-            m.day === dayNum
-              ? {
-                  ...m,
-                  sleep: overrideSleep ?? m.sleep,
-                  screenTime: overrideScreen ?? m.screenTime,
-                }
-              : m,
-          );
+          const dayNum = lastDate ? lastDate.getDate() : new Date(lastStudyDateRef.current || "").getDate();
+          let matched = false;
+          const updated = prev.map((m) => {
+            const isMatch = m.date
+              ? getStandardDateKey(m.date) === lastDateKey
+              : m.day === dayNum;
+            if (isMatch) {
+              matched = true;
+              return {
+                ...m,
+                date: m.date || lastDateKey || undefined,
+                sleep: safeOverrideSleep ?? m.sleep,
+                screenTime: safeOverrideScreen ?? m.screenTime,
+              };
+            }
+            return m;
+          });
+          if (!matched && lastDateKey && Number.isFinite(dayNum)) {
+            updated.push({
+              day: dayNum,
+              date: lastDateKey,
+              sleep: safeOverrideSleep ?? 0,
+              screenTime: safeOverrideScreen ?? 0,
+            });
+          }
+          return updated;
         });
       }
 
@@ -2336,24 +2363,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
         let updatedHistory = [...prevHistory];
 
         // 1. Log or merge the actual last active date
+        const lastDateKey = getLocalDateString(lastDate);
         const existingLastDateIndex = updatedHistory.findIndex(
-          (h) => new Date(h.date).toDateString() === lastDate.toDateString(),
+          (h) =>
+            getStandardDateKey(h.date) === lastDateKey ||
+            new Date(h.date).toDateString() === lastDate.toDateString(),
         );
 
         const isLastDateYesterday =
           lastDate.toDateString() === yesterday.toDateString();
-        let lifeM = (state.lifeMetrics || []).find((m: LifeMetric) => m.day === lastDate.getDate());
+        let lifeM =
+          (state.lifeMetrics || []).find(
+            (m: LifeMetric) => m.date && getStandardDateKey(m.date) === lastDateKey,
+          ) ||
+          (state.lifeMetrics || []).find(
+            (m: LifeMetric) => !m.date && m.day === lastDate.getDate(),
+          );
         if (!lifeM)
-          lifeM = { day: lastDate.getDate(), sleep: 0, screenTime: 0 };
+          lifeM = { day: lastDate.getDate(), date: lastDateKey, sleep: 0, screenTime: 0 };
 
         const sleepUsed =
-          isLastDateYesterday && overrideSleep !== undefined
-            ? overrideSleep
-            : lifeM.sleep;
+          isLastDateYesterday && safeOverrideSleep !== undefined
+            ? safeOverrideSleep
+            : Number.isFinite(lifeM.sleep) ? Math.min(24, Math.max(0, lifeM.sleep)) : 0;
         const screenUsed =
-          isLastDateYesterday && overrideScreen !== undefined
-            ? overrideScreen
-            : lifeM.screenTime;
+          isLastDateYesterday && safeOverrideScreen !== undefined
+            ? safeOverrideScreen
+            : Number.isFinite(lifeM.screenTime) ? Math.min(24, Math.max(0, lifeM.screenTime)) : 0;
 
         const tasksToLog = [...completedTasks, ...(state.loggedTasksToday || [])];
         const plannedToLog = [...lastDayTodos, ...(state.loggedTasksToday || [])];
@@ -2361,7 +2397,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (existingLastDateIndex === -1) {
           updatedHistory.push({
             date: lastDate.toISOString(),
-            hoursStudied: Number((state.hoursStudiedToday || 0).toFixed(1)),
+            hoursStudied: Number(curHoursStudiedToday.toFixed(1)),
             xpEarned: curXpGainedToday,
             completedTasks: tasksToLog,
             plannedTasks: plannedToLog,
@@ -2611,26 +2647,45 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [streakDays]);
 
   const addXp = useCallback((amount: number): number => {
+    if (!Number.isFinite(amount) || amount <= 0) return 0;
+
     hasUnsavedLocalChangesRef.current = true;
     lastLocalMutationTimeRef.current = Date.now();
     lastCalendarMutationTimeRef.current = 0;
     updateStreak();
-    let finalAmount = amount * getStreakMultiplier();
+
+    const multiplier = getStreakMultiplier();
+    let finalAmount = amount * (Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1);
 
     const state = latestStateRef.current;
     // Apply active boost if valid
-    if (state.activeBoost && state.activeBoost.expiresAt > Date.now()) {
+    if (
+      state.activeBoost &&
+      state.activeBoost.expiresAt > Date.now() &&
+      Number.isFinite(state.activeBoost.multiplier) &&
+      state.activeBoost.multiplier > 0
+    ) {
       finalAmount *= state.activeBoost.multiplier;
     } else if (state.activeBoost && state.activeBoost.expiresAt <= Date.now()) {
       setActiveBoost(null); // Clear expired boost
     }
 
-    const roundedFinal = Math.round(finalAmount);
+    const roundedFinal = Math.max(0, Math.round(finalAmount));
+    if (!Number.isFinite(roundedFinal) || roundedFinal <= 0) return 0;
 
-    const currentXp = state.xp ?? xp;
-    const goal = state.totalXpGoal || totalXpGoal;
+    const rawCurrentXp = state.xp ?? xp;
+    const currentXp = Number.isFinite(rawCurrentXp) && rawCurrentXp >= 0 ? rawCurrentXp : 0;
+    const rawGoal = state.totalXpGoal || totalXpGoal;
+    const goal = Number.isFinite(rawGoal) && rawGoal > 0 ? rawGoal : 800000;
     const calculatedNewXp = currentXp + roundedFinal;
     const calculatedNewLevel = getLevelFromXp(calculatedNewXp, goal);
+
+    // Keep latestStateRef synchronized immediately so back-to-back addXp calls in the same tick never lose XP
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      xp: calculatedNewXp,
+      level: calculatedNewLevel,
+    };
 
     setXp(calculatedNewXp);
     if (calculatedNewLevel !== (state.level ?? level)) {
@@ -2638,7 +2693,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
 
     setXpGainedToday((prev) => {
-      const newXpGained = prev + roundedFinal;
+      const safePrev = Number.isFinite(prev) && prev >= 0 ? prev : 0;
+      const newXpGained = safePrev + roundedFinal;
       // Check boss day completion
       if (
         state.lastBossDayDate === getLogicalDate().toDateString() &&
@@ -2692,72 +2748,104 @@ export function AppProvider({ children }: { children: ReactNode }) {
     difficultyTier?: 1 | 2 | 3,
     timed?: boolean,
   ) => {
-    const validAttempted = Math.max(1, Math.floor(Math.abs(attempted || 0)));
-    const validCorrect = Math.max(0, Math.min(validAttempted, Math.floor(Math.abs(correct || 0))));
-    const validTime = Math.max(1, Math.min(1440, Math.floor(Math.abs(timeSpent || 0))));
+    const finiteAttempted = Number.isFinite(attempted) ? attempted : 0;
+    const finiteCorrect = Number.isFinite(correct) ? correct : 0;
+    const finiteTime = Number.isFinite(timeSpent) ? timeSpent : 0;
 
-    if (chapters.length === 0) return;
+    const validAttempted = Math.min(5000, Math.max(1, Math.floor(Math.abs(finiteAttempted))));
+    const validCorrect = Math.max(0, Math.min(validAttempted, Math.floor(Math.abs(finiteCorrect))));
+    const validTime = Math.max(1, Math.min(1440, Math.floor(Math.abs(finiteTime))));
+
+    const validChapters = chapters.filter((c) => typeof c === "string" && c.trim().length > 0);
+    if (validChapters.length === 0) return;
+
+    const safeConfidence =
+      confidencePre !== undefined && Number.isFinite(confidencePre)
+        ? Math.min(100, Math.max(0, Math.round(confidencePre)))
+        : undefined;
+
     updateStreak();
-    setQuestionsSolved((prev) => prev + validAttempted);
+    setQuestionsSolved((prev) => (Number.isFinite(prev) ? prev : 0) + validAttempted);
 
-    const sessionAccuracy = Math.round((validCorrect / validAttempted) * 100);
-    setAccuracy((prev) =>
-      prev === 0
+    const sessionAccuracy = Math.min(100, Math.max(0, Math.round((validCorrect / validAttempted) * 100)));
+    setAccuracy((prev) => {
+      const safePrev = Number.isFinite(prev) ? prev : 0;
+      return safePrev === 0
         ? sessionAccuracy
-        : Math.round(prev * 0.8 + sessionAccuracy * 0.2),
-    );
+        : Math.min(100, Math.max(0, Math.round(safePrev * 0.8 + sessionAccuracy * 0.2)));
+    });
 
     const minsPerQ = validTime / validAttempted;
     const sessionSpeed = Math.max(
       0,
       Math.min(100, Math.round(100 - (minsPerQ - 1) * 25)),
     );
-    setSpeedScore((prev) =>
-      prev === 0 ? sessionSpeed : Math.round(prev * 0.8 + sessionSpeed * 0.2),
-    );
+    setSpeedScore((prev) => {
+      const safePrev = Number.isFinite(prev) ? prev : 0;
+      return safePrev === 0
+        ? sessionSpeed
+        : Math.min(100, Math.max(0, Math.round(safePrev * 0.8 + sessionSpeed * 0.2)));
+    });
 
-    const perChapAttempted = Math.max(
-      1,
-      Math.floor(validAttempted / chapters.length),
-    );
-    const perChapCorrect = Math.max(0, Math.min(perChapAttempted, Math.floor(validCorrect / chapters.length)));
-    const perChapTime = Math.max(1, Math.floor(validTime / chapters.length));
+    // Exact remainder-preserving distribution across selected chapters so sums match totals
+    const chapCount = validChapters.length;
+    const baseAttempted = Math.floor(validAttempted / chapCount);
+    const remAttempted = validAttempted % chapCount;
+    const baseTime = Math.floor(validTime / chapCount);
+    const remTime = validTime % chapCount;
+
+    const allocatedAttempted = validChapters.map((_, i) => baseAttempted + (i < remAttempted ? 1 : 0));
+    const allocatedTime = validChapters.map((_, i) => baseTime + (i < remTime ? 1 : 0));
+
+    // Proportionally distribute correct answers without ever exceeding a chapter's attempted count
+    let remainingCorrect = validCorrect;
+    const allocatedCorrect = allocatedAttempted.map((att, i) => {
+      if (i === chapCount - 1) {
+        return Math.min(att, Math.max(0, remainingCorrect));
+      }
+      const share = Math.min(att, Math.round((validCorrect * att) / validAttempted));
+      const bounded = Math.min(remainingCorrect, share);
+      remainingCorrect -= bounded;
+      return bounded;
+    });
 
     const sessionDate = new Date().toISOString();
-    // Update practice sessions
-    const newSessions = chapters.map((chap, i) => ({
-      id: `${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
-      date: sessionDate,
-      subject,
-      chapter: chap,
-      attempted: perChapAttempted,
-      correct: perChapCorrect,
-      timeSpent: perChapTime,
-      mistakes,
-      errorCounts,
-      confidencePre,
-      perceivedDifficulty,
-      questionType,
-      difficultyTier,
-      timed,
-    }));
+    // Update practice sessions (skip 0-question trailing slices if chapters > attempted)
+    const newSessions = validChapters
+      .map((chap, i) => ({
+        id: `${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+        date: sessionDate,
+        subject,
+        chapter: chap,
+        attempted: allocatedAttempted[i],
+        correct: allocatedCorrect[i],
+        timeSpent: Math.max(allocatedAttempted[i] > 0 ? 1 : 0, allocatedTime[i]),
+        mistakes,
+        errorCounts,
+        confidencePre: safeConfidence,
+        perceivedDifficulty,
+        questionType,
+        difficultyTier,
+        timed,
+      }))
+      .filter((s) => s.attempted > 0);
 
     setPracticeSessions((prev) => [...prev, ...newSessions]);
 
     // Update chapter specific accuracy
-    if (subject && chapters.length > 0) {
-      chapters.forEach((chapter) => {
+    if (subject && validChapters.length > 0) {
+      validChapters.forEach((chapter) => {
         const state = latestStateRef.current;
         const curSyllabus = state.syllabus || syllabus;
         const existingSubj = curSyllabus[subject as keyof SyllabusData];
         if (existingSubj) {
           const existingChap = existingSubj.find((c) => c.name === chapter);
           if (existingChap) {
-            const prevAcc = existingChap.accuracy || 0;
+            const prevAcc = Number.isFinite(existingChap.accuracy) ? existingChap.accuracy : 0;
             const newAcc =
               prevAcc === 0
                 ? sessionAccuracy
-                : Math.round(prevAcc * 0.7 + sessionAccuracy * 0.3);
+                : Math.min(100, Math.max(0, Math.round(prevAcc * 0.7 + sessionAccuracy * 0.3)));
             updateChapterStats(subject, chapter, { accuracy: newAcc });
           }
         }
@@ -2766,28 +2854,37 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     // Add XP: 10 per question, 5 per correct
     addXp(validAttempted * 10 + validCorrect * 5);
-    setHoursStudiedToday((prev) => Math.min(24, prev + validTime / 60));
+    setHoursStudiedToday((prev) => {
+      const safePrev = Number.isFinite(prev) && prev >= 0 ? prev : 0;
+      return Math.min(24, Number((safePrev + validTime / 60).toFixed(2)));
+    });
   }, [updateStreak, syllabus, updateChapterStats, addXp]);
 
   const logFocusSession = useCallback((durationMins: number, isDeepFocus: boolean) => {
+    if (!Number.isFinite(durationMins) || durationMins <= 0) return;
+    const safeDurationMins = Math.min(720, durationMins);
+
     updateStreak();
-    setHoursStudiedToday((prev) => Math.min(24, prev + durationMins / 60));
+    setHoursStudiedToday((prev) => {
+      const safePrev = Number.isFinite(prev) && prev >= 0 ? prev : 0;
+      return Math.min(24, Number((safePrev + safeDurationMins / 60).toFixed(2)));
+    });
 
     // Calculate session XP based on Option A: Linear & Scaled Down
     // If the session is Deep Focus OR duration >= 90 mins (1 hour 30 mins), rate is 2 XP/min
-    const rate = isDeepFocus || durationMins >= 90 ? 2 : 1;
-    const sessionXp = durationMins * rate;
+    const rate = isDeepFocus || safeDurationMins >= 90 ? 2 : 1;
+    const sessionXp = Math.round(safeDurationMins * rate);
 
-    // Deep Work Bonus: > 90 mins
-    if (isDeepFocus && durationMins >= 90) {
-      setFocusBadges((prev) => prev + 1);
+    // Deep Work Bonus: >= 90 mins in Deep Focus
+    if (isDeepFocus && safeDurationMins >= 90) {
+      setFocusBadges((prev) => (Number.isFinite(prev) ? prev : 0) + 1);
       setActiveBoost({
         multiplier: 2.0,
         expiresAt: Date.now() + 2 * 60 * 60 * 1000,
       });
     }
 
-    addXp(Math.round(sessionXp));
+    addXp(sessionXp);
   }, [updateStreak, addXp]);
 
   const resetApp = useCallback(async (): Promise<boolean> => {

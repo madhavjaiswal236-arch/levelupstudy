@@ -5,21 +5,40 @@ export function cn(...inputs: ClassValue[]) {
  return twMerge(clsx(inputs))
 }
 
+const sanitizeXpGoal = (totalXpGoal: number): number =>
+  Number.isFinite(totalXpGoal) && totalXpGoal > 0 ? totalXpGoal : 800000;
+
 export const getXpForLevel = (level: number, totalXpGoal: number = 800000) => {
-  if (level <= 1) return 0;
-  return Math.floor(totalXpGoal * Math.pow((Math.min(level, 100) - 1) / 99, 2));
+  const safeLevel = Number.isFinite(level) ? Math.floor(level) : 1;
+  if (safeLevel <= 1) return 0;
+  const safeGoal = sanitizeXpGoal(totalXpGoal);
+  const clampedLevel = Math.min(safeLevel, 100);
+  return Math.floor(safeGoal * Math.pow((clampedLevel - 1) / 99, 2));
 };
 
 export const getLevelFromXp = (xp: number, totalXpGoal: number = 800000) => {
-  if (xp <= 0) return 1;
-  return Math.min(100, Math.floor(Math.pow(xp / totalXpGoal, 0.5) * 99) + 1);
+  const safeXp = Number.isFinite(xp) ? Math.floor(xp) : 0;
+  if (safeXp <= 0) return 1;
+  const safeGoal = sanitizeXpGoal(totalXpGoal);
+  let lvl = Math.min(100, Math.max(1, Math.floor(Math.pow(safeXp / safeGoal, 0.5) * 99) + 1));
+  // Enforce exact monotonic bijection: safeXp >= getXpForLevel(L) <=> getLevelFromXp(safeXp) >= L
+  while (lvl < 100 && safeXp >= getXpForLevel(lvl + 1, safeGoal)) {
+    lvl++;
+  }
+  while (lvl > 1 && safeXp < getXpForLevel(lvl, safeGoal)) {
+    lvl--;
+  }
+  return lvl;
 };
 
 export const getLevelProgress = (xp: number, level: number, totalXpGoal: number = 800000) => {
-  if (level >= 100) return 100;
-  const currentLevelStartXp = getXpForLevel(level, totalXpGoal);
-  const nextLevelStartXp = getXpForLevel(level + 1, totalXpGoal);
-  const xpInCurrentLevel = Math.max(0, xp - currentLevelStartXp);
+  const safeXp = Number.isFinite(xp) ? Math.max(0, xp) : 0;
+  const safeLevel = Number.isFinite(level) ? Math.max(1, Math.floor(level)) : 1;
+  if (safeLevel >= 100) return 100;
+  const safeGoal = sanitizeXpGoal(totalXpGoal);
+  const currentLevelStartXp = getXpForLevel(safeLevel, safeGoal);
+  const nextLevelStartXp = getXpForLevel(safeLevel + 1, safeGoal);
+  const xpInCurrentLevel = Math.max(0, safeXp - currentLevelStartXp);
   const xpNeededForNextLevel = Math.max(1, nextLevelStartXp - currentLevelStartXp);
   return Math.min(100, Math.max(0, (xpInCurrentLevel / xpNeededForNextLevel) * 100));
 };
@@ -41,6 +60,7 @@ export const predictNextLecture = (subject: string, chapter: string, todos: any[
   const stat = syllabus?.[subject]?.find((c: any) => c.name === chapter);
 
   const pendingLecTasks = todos.filter((t: any) => 
+    !t.isDeleted &&
     !t.completed && 
     t.subject === subject && 
     t.chapter === chapter && 
@@ -286,9 +306,10 @@ export function isCurrentDayTask(
   // If incomplete, it belongs to today's active tasks
   if (!task.completed) return true;
 
-  // If completed and untracked, check if id was created on this day
-  if (typeof task.id === "number") {
-    const d = new Date(task.id);
+  // If completed and untracked, check if id was created on this logical day
+  if (typeof task.id === "number" && Number.isFinite(task.id)) {
+    const offsetMs = getRolloverOffsetHours() * 60 * 60 * 1000;
+    const d = new Date(task.id - offsetMs);
     if (!isNaN(d.getTime())) {
       return getLocalDateString(d) === currentDay;
     }

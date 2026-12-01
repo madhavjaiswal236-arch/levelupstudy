@@ -1,4 +1,4 @@
-import { predictNextLecture } from "../lib/utils";
+import { getLocalDateString, predictNextLecture } from "../lib/utils";
 import React, { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "motion/react";
@@ -115,10 +115,14 @@ export default function JeeSessionLogger({
   const [dppMarksScored, setDppMarksScored] = useState<number | string>("");
   const [dppTotalMarks, setDppTotalMarks] = useState<number | string>("");
 
-  const parsedScored = parseFloat(dppMarksScored as string) || 0;
-  const parsedTotal = parseFloat(dppTotalMarks as string) || 0;
+  const rawScored = parseFloat(dppMarksScored as string);
+  const rawTotal = parseFloat(dppTotalMarks as string);
+  const parsedScored = Number.isFinite(rawScored) ? Math.max(0, rawScored) : 0;
+  const parsedTotal = Number.isFinite(rawTotal) ? Math.max(0, rawTotal) : 0;
   const calculatedDppAccuracy =
-    parsedTotal > 0 ? Math.round((parsedScored / parsedTotal) * 100) : 0;
+    parsedTotal > 0
+      ? Math.min(100, Math.max(0, Math.round((parsedScored / parsedTotal) * 100)))
+      : 0;
 
   useEffect(() => {
     if (
@@ -210,8 +214,13 @@ export default function JeeSessionLogger({
     if (!subject || !chapter || (sessionType !== "DPP" && !hours)) return;
 
     // When completing a Scheduled DPP, we don't ask for time. We'll grant a baseline 1 hour of XP for completing it.
+    const parsedHours = parseFloat(hours as string);
     let numHours =
-      sessionType === "DPP" ? 1 : Math.max(0, parseFloat(hours as string) || 0);
+      sessionType === "DPP"
+        ? 1
+        : Number.isFinite(parsedHours)
+          ? Math.max(0, parsedHours)
+          : 0;
 
     // Enforce realistic benchmarks
     if (sessionType === "Lecture" || sessionType === "Theory") {
@@ -220,7 +229,10 @@ export default function JeeSessionLogger({
       if (numHours > 16) numHours = 16;
     }
 
-    const numQuestions = Math.max(0, parseInt(questions as string) || 0);
+    const parsedQuestions = parseInt(questions as string, 10);
+    const numQuestions = Number.isFinite(parsedQuestions)
+      ? Math.min(1000, Math.max(0, parsedQuestions))
+      : 0;
 
     const rate = XP_RATES[subject][sessionType];
     let earnedXp = Math.round(rate * numHours);
@@ -237,14 +249,21 @@ export default function JeeSessionLogger({
       }
     }
 
+    const willRecordPracticeSession = numQuestions > 0 && Boolean(chapter);
     const finalEarnedXp = addXp(earnedXp);
-    setHoursStudiedToday((prev) => Math.min(24, prev + numHours));
+    // Avoid double-counting study hours when logSession below also adds timeSpentMinutes/60
+    if (!willRecordPracticeSession && numHours > 0) {
+      setHoursStudiedToday((prev) => {
+        const safePrev = Number.isFinite(prev) && prev >= 0 ? prev : 0;
+        return Math.min(24, Number((safePrev + numHours).toFixed(2)));
+      });
+    }
 
     const currentStats = syllabus[subject].find((c) => c.name === chapter);
-    const currentAccuracy = currentStats?.accuracy || 0;
-    const currentPyq = currentStats?.pyq || 0;
+    const currentAccuracy = Number.isFinite(currentStats?.accuracy) ? currentStats!.accuracy : 0;
+    const currentPyq = Number.isFinite(currentStats?.pyq) ? currentStats!.pyq : 0;
     // Store lecture string name or number inside backlog? No, let's keep the percentage.
-    const currentLectures = currentStats?.lectures || 0;
+    const currentLectures = Number.isFinite(currentStats?.lectures) ? currentStats!.lectures : 0;
 
     let newAccuracy = currentAccuracy;
     const isDppAccuracyNeeded =
@@ -252,11 +271,11 @@ export default function JeeSessionLogger({
         dppStatus === "solved") ||
       sessionType === "DPP";
     if (numQuestions > 0 || isDppAccuracyNeeded) {
-      const userAcc = isDppAccuracyNeeded ? calculatedDppAccuracy : accuracy;
+      const userAcc = Math.min(100, Math.max(0, isDppAccuracyNeeded ? calculatedDppAccuracy : accuracy));
       if (currentAccuracy === 0) {
-        newAccuracy = Math.min(99, userAcc);
+        newAccuracy = userAcc;
       } else {
-        newAccuracy = Math.min(99, Math.round((currentAccuracy + userAcc) / 2));
+        newAccuracy = Math.min(100, Math.max(0, Math.round((currentAccuracy + userAcc) / 2)));
       }
     }
 
@@ -271,42 +290,40 @@ export default function JeeSessionLogger({
     if (sessionType === "Theory" || sessionType === "Lecture") {
       updates.lectures = isLectureComplete
         ? 100
-        : Math.min(99, currentLectures + numHours * 10);
-      const parsedLecNum = parseInt(lectureNumber as string);
-      if (!isNaN(parsedLecNum) && parsedLecNum > 0) {
+        : Math.min(99, Math.round(currentLectures + numHours * 10));
+      const parsedLecNum = parseInt(lectureNumber as string, 10);
+      if (Number.isFinite(parsedLecNum) && parsedLecNum > 0) {
         const currentLastLec = currentStats?.lastLectureNumber || 0;
-        updates.lastLectureNumber = Math.max(currentLastLec, parsedLecNum);
+        updates.lastLectureNumber = Math.max(currentLastLec, Math.min(500, parsedLecNum));
       }
     } else if (sessionType === "DPP") {
-      const parsedLecNum = parseInt(lectureNumber as string);
-      if (!isNaN(parsedLecNum)) {
+      const parsedLecNum = parseInt(lectureNumber as string, 10);
+      if (Number.isFinite(parsedLecNum) && parsedLecNum > 0) {
         // Update the lecture number attached to this DPP to the latest if applicable
-        updates.lastLectureNumber = parsedLecNum;
+        updates.lastLectureNumber = Math.min(500, parsedLecNum);
       }
     } else if (sessionType === "PYQs") {
-      updates.pyq = Math.min(100, currentPyq + numQuestions * 2);
+      updates.pyq = Math.min(100, Math.round(currentPyq + numQuestions * 2));
     }
 
     updateChapterStats(subject, chapter, updates);
 
     // Record practice session for accuracy and speed analytics
-    if (numQuestions > 0 && chapter) {
-      const isDppAccuracyNeeded =
-        ((sessionType === "Lecture" || sessionType === "Theory") &&
-          dppStatus === "solved") ||
-        sessionType === "DPP";
-      const finalAccuracy = isDppAccuracyNeeded ? calculatedDppAccuracy : accuracy;
-      const correctQuestions = Math.round((numQuestions * finalAccuracy) / 100);
+    if (willRecordPracticeSession) {
+      const finalAccuracy = Math.min(100, Math.max(0, isDppAccuracyNeeded ? calculatedDppAccuracy : accuracy));
+      const correctQuestions = Math.min(numQuestions, Math.max(0, Math.round((numQuestions * finalAccuracy) / 100)));
       const timeSpentMinutes = Math.max(1, Math.round(numHours * 60));
+      const rawConf = confidencePre !== "" ? Number(confidencePre) : NaN;
+      const safeConf = Number.isFinite(rawConf) ? Math.min(100, Math.max(0, Math.round(rawConf))) : undefined;
       logSession(
         subject,
-        [chapter],
+        [chapter!],
         numQuestions,
         correctQuestions,
         timeSpentMinutes,
         [],
         errorCounts,
-        confidencePre !== "" ? Number(confidencePre) : undefined,
+        safeConf,
         perceivedDifficulty,
         questionType,
         difficultyTier,
@@ -345,28 +362,30 @@ export default function JeeSessionLogger({
           : undefined,
     };
 
-    if (!pendingTaskId) {
-      // Integrity check: prevent duplicate entry creation
-      const isDuplicate = loggedTasksToday.some((t) => {
-        if (t.id === newLoggedTask.id) return true;
-        if (
-          t.subject === subject &&
-          t.chapter === chapter &&
-          t.type === sessionType
-        ) {
-          if (
-            newLoggedTask.lectureNumber !== undefined &&
-            t.lectureNumber === newLoggedTask.lectureNumber
-          )
-            return true;
-          if (t.text === newLoggedTask.text) return true;
-        }
-        return false;
-      });
+    const nowTs = Date.now();
+    const todayDateStr = getLocalDateString();
 
-      if (!isDuplicate) {
-        setLoggedTasksToday([...loggedTasksToday, newLoggedTask]);
-      }
+    if (!pendingTaskId) {
+      // Integrity check: prevent duplicate entry creation (using functional updater)
+      setLoggedTasksToday((prev) => {
+        const isDuplicate = prev.some((t) => {
+          if (t.id === newLoggedTask.id) return true;
+          if (
+            t.subject === subject &&
+            t.chapter === chapter &&
+            t.type === sessionType
+          ) {
+            if (
+              newLoggedTask.lectureNumber !== undefined &&
+              t.lectureNumber === newLoggedTask.lectureNumber
+            )
+              return true;
+            if (t.text === newLoggedTask.text) return true;
+          }
+          return false;
+        });
+        return isDuplicate ? prev : [...prev, newLoggedTask];
+      });
     }
 
     if (
@@ -376,26 +395,30 @@ export default function JeeSessionLogger({
       setPendingTasks((prev) => [
         ...prev,
         {
-          id: Date.now() + Math.random(),
+          id: nowTs + Math.random(),
           text: `DPP Backlog: ${subject} - ${chapter}${lectureNumber ? ` (Lecture ${lectureNumber})` : ""}`,
           completed: false,
           xpReward: 50,
           type: "DPP",
           subject,
           chapter,
-          lectureNumber: parseInt(lectureNumber as string) || undefined,
+          lectureNumber: parseInt(lectureNumber as string, 10) || undefined,
         },
       ]);
     }
 
-    // Update local task if completed from log
+    // Update local task if completed from log (functional updater + canonical completion fields)
     if (pendingTaskId) {
-      setTodos(
-        todos.map((t) => {
-          if (t.id === pendingTaskId) {
+      setTodos((prev) =>
+        prev.map((t) => {
+          if (String(t.id) === String(pendingTaskId)) {
             return {
               ...t,
               completed: true,
+              completedAt: t.completedAt || nowTs,
+              completedDate: t.completedDate || todayDateStr,
+              xpAwarded: true,
+              updatedAt: nowTs,
               lectureHours: numHours,
               homeworkDone: true, // simplified logic
               dppDone:
@@ -424,6 +447,15 @@ export default function JeeSessionLogger({
     setAccuracy(80);
     setDppMarksScored("");
     setDppTotalMarks("");
+    setConfidencePre("");
+    setPerceivedDifficulty(3);
+    setErrorCounts({
+      KNOWLEDGE_DEFICIT: 0,
+      PROCEDURAL_FLAW: 0,
+      ATTENTIONAL_SLIP: 0,
+      TRANSFER_FAILURE: 0,
+    });
+    setIsErrorBreakdownOpen(false);
   };
 
   return (
@@ -587,16 +619,21 @@ export default function JeeSessionLogger({
                         }
                         value={hours}
                         onChange={(e) => {
-                          let val = parseFloat(e.target.value);
+                          const raw = e.target.value;
+                          if (raw === "") {
+                            setHours("");
+                            return;
+                          }
+                          const val = parseFloat(raw);
                           const maxLimit =
                             sessionType === "Lecture" ||
                             sessionType === "Theory"
                               ? 12
                               : 16;
-                          if (val > maxLimit) {
-                            setHours(maxLimit.toString());
-                          } else {
-                            setHours(e.target.value);
+                          if (Number.isFinite(val)) {
+                            if (val < 0) setHours("0");
+                            else if (val > maxLimit) setHours(maxLimit.toString());
+                            else setHours(raw);
                           }
                         }}
                         placeholder="e.g. 1.5"
@@ -604,10 +641,10 @@ export default function JeeSessionLogger({
                       />
                       {(() => {
                         const hVal = parseFloat(hours as string);
-                        if (isNaN(hVal) || hVal <= 0) return null;
-                        const wholeHours = Math.floor(hVal);
-                        const fraction = hVal - wholeHours;
-                        const mins = Math.round(fraction * 60);
+                        if (!Number.isFinite(hVal) || hVal <= 0) return null;
+                        const totalMins = Math.round(hVal * 60);
+                        const wholeHours = Math.floor(totalMins / 60);
+                        const mins = totalMins % 60;
                         const hrsStr =
                           wholeHours > 0
                             ? `${wholeHours} hour${wholeHours !== 1 ? "s" : ""}`
@@ -619,7 +656,7 @@ export default function JeeSessionLogger({
                         if (!hrsStr && !minsStr) return null;
                         return (
                           <p className="text-[11px] dark:text-slate-500 text-slate-600 mt-2 tracking-wide whitespace-nowrap">
-                            {hours} means {hrsStr} {minsStr}
+                            {hours} means {[hrsStr, minsStr].filter(Boolean).join(" ")}
                           </p>
                         );
                       })()}
@@ -668,7 +705,15 @@ export default function JeeSessionLogger({
                           type="number"
                           min="0"
                           value={dppMarksScored}
-                          onChange={(e) => setDppMarksScored(e.target.value)}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (raw === "") { setDppMarksScored(""); return; }
+                            const n = parseFloat(raw);
+                            if (Number.isFinite(n)) {
+                              const clamped = Math.max(0, parsedTotal > 0 ? Math.min(parsedTotal, n) : n);
+                              setDppMarksScored(n < 0 || (parsedTotal > 0 && n > parsedTotal) ? String(clamped) : raw);
+                            }
+                          }}
                           placeholder="e.g. 15"
                           className="w-full dark:bg-black bg-slate-50 border dark:border-slate-700 border-slate-300 rounded-xl px-4 py-3 dark:text-white text-slate-900 font-mono text-lg focus:border-cyan-500 outline-none transition-all"
                         />
@@ -681,7 +726,14 @@ export default function JeeSessionLogger({
                           type="number"
                           min="1"
                           value={dppTotalMarks}
-                          onChange={(e) => setDppTotalMarks(e.target.value)}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (raw === "") { setDppTotalMarks(""); return; }
+                            const n = parseFloat(raw);
+                            if (Number.isFinite(n)) {
+                              setDppTotalMarks(n < 0 ? "0" : raw);
+                            }
+                          }}
                           placeholder="e.g. 20"
                           className="w-full dark:bg-black bg-slate-50 border dark:border-slate-700 border-slate-300 rounded-xl px-4 py-3 dark:text-white text-slate-900 font-mono text-lg focus:border-cyan-500 outline-none transition-all"
                         />
@@ -702,8 +754,17 @@ export default function JeeSessionLogger({
                       <input
                         type="number"
                         min="0"
+                        max="1000"
                         value={questions}
-                        onChange={(e) => setQuestions(e.target.value)}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (raw === "") { setQuestions(""); return; }
+                          const n = parseInt(raw, 10);
+                          if (Number.isFinite(n)) {
+                            const clamped = Math.min(1000, Math.max(0, n));
+                            setQuestions(n !== clamped ? String(clamped) : raw);
+                          }
+                        }}
                         placeholder="e.g. 45"
                         className="w-full dark:bg-black bg-slate-50 border dark:border-slate-700 border-slate-300 rounded-xl px-4 py-3 dark:text-white text-slate-900 font-mono text-lg focus:border-cyan-500 outline-none transition-all"
                       />
@@ -822,7 +883,15 @@ export default function JeeSessionLogger({
                           min="0"
                           max="100"
                           value={confidencePre}
-                          onChange={(e) => setConfidencePre(e.target.value)}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (raw === "") { setConfidencePre(""); return; }
+                            const n = parseInt(raw, 10);
+                            if (Number.isFinite(n)) {
+                              const clamped = Math.min(100, Math.max(0, n));
+                              setConfidencePre(n !== clamped ? String(clamped) : raw);
+                            }
+                          }}
                           placeholder="Forecast predicted score %"
                           className="w-full dark:bg-black bg-slate-50 border dark:border-slate-700 border-slate-300 rounded-xl px-4 py-2.5 dark:text-white text-slate-900 font-mono text-sm focus:border-cyan-500 outline-none"
                         />

@@ -32,15 +32,21 @@ const History = React.memo(function History() {
  const reversedHistory = [...history].reverse();
 
  const getEntrySleep = (entry: PlayHistoryEntry) => {
- if (entry.sleepTime && entry.sleepTime > 0) return entry.sleepTime;
- const match = lifeMetrics.find(m => isSameLogicalDay(m.date, entry.date) || (m.day === new Date(entry.date).getDate() && m.sleep > 0));
- return match?.sleep || 0;
+ if (Number.isFinite(entry.sleepTime) && entry.sleepTime > 0) return entry.sleepTime;
+ const entryDay = new Date(entry.date).getDate();
+ const exactMatch = lifeMetrics.find(m => m.date && isSameLogicalDay(m.date, entry.date));
+ if (exactMatch && Number.isFinite(exactMatch.sleep)) return exactMatch.sleep;
+ const fallbackMatch = lifeMetrics.find(m => !m.date && m.day === entryDay && m.sleep > 0);
+ return fallbackMatch && Number.isFinite(fallbackMatch.sleep) ? fallbackMatch.sleep : 0;
  };
 
  const getEntryScreen = (entry: PlayHistoryEntry) => {
- if (entry.screenTime && entry.screenTime > 0) return entry.screenTime;
- const match = lifeMetrics.find(m => isSameLogicalDay(m.date, entry.date) || (m.day === new Date(entry.date).getDate() && m.screenTime > 0));
- return match?.screenTime || 0;
+ if (Number.isFinite(entry.screenTime) && entry.screenTime > 0) return entry.screenTime;
+ const entryDay = new Date(entry.date).getDate();
+ const exactMatch = lifeMetrics.find(m => m.date && isSameLogicalDay(m.date, entry.date));
+ if (exactMatch && Number.isFinite(exactMatch.screenTime)) return exactMatch.screenTime;
+ const fallbackMatch = lifeMetrics.find(m => !m.date && m.day === entryDay && m.screenTime > 0);
+ return fallbackMatch && Number.isFinite(fallbackMatch.screenTime) ? fallbackMatch.screenTime : 0;
  };
 
  const today = getLogicalDate();
@@ -98,18 +104,28 @@ const History = React.memo(function History() {
  }
  };
 
- // Calculate 10-day stats
+ // Calculate 10-day stats with NaN/floating-point precision safety
  const last10Days = history.slice(-10);
- const tenDaysHours = last10Days.reduce((acc, curr) => acc + curr.hoursStudied, 0);
- const tenDaysXp = last10Days.reduce((acc, curr) => acc + curr.xpEarned, 0);
- const consistentDays = last10Days.filter(day => day.hoursStudied >= 3).length;
+ const tenDaysHours = Number(
+   last10Days
+     .reduce((acc, curr) => acc + (Number.isFinite(curr.hoursStudied) ? Math.max(0, curr.hoursStudied) : 0), 0)
+     .toFixed(1),
+ );
+ const tenDaysXp = Math.round(
+   last10Days.reduce((acc, curr) => acc + (Number.isFinite(curr.xpEarned) ? Math.max(0, curr.xpEarned) : 0), 0),
+ );
+ const consistentDays = last10Days.filter(day => (Number.isFinite(day.hoursStudied) ? day.hoursStudied : 0) >= 3).length;
 
- const totalHours = history.reduce((acc, curr) => acc + curr.hoursStudied, 0);
- const totalCompleted = history.reduce((acc, curr) => acc + curr.completedTasks.length, 0);
+ const totalHours = Number(
+   history
+     .reduce((acc, curr) => acc + (Number.isFinite(curr.hoursStudied) ? Math.max(0, curr.hoursStudied) : 0), 0)
+     .toFixed(1),
+ );
+ const totalCompleted = history.reduce((acc, curr) => acc + (Array.isArray(curr.completedTasks) ? curr.completedTasks.length : 0), 0);
 
  // Recovery Mode logic
  const last3Days = history.slice(-3);
- const needsRecovery = last3Days.length === 3 && last3Days.every(d => d.hoursStudied < 3);
+ const needsRecovery = last3Days.length === 3 && last3Days.every(d => (Number.isFinite(d.hoursStudied) ? d.hoursStudied : 0) < 3);
 
   // Deterministic feedback resolver to ensure real coach assessment is always available
   const getResolvedCoachFeedback = (entry: PlayHistoryEntry | null): string => {
@@ -143,8 +159,23 @@ const History = React.memo(function History() {
     return fb;
   };
 
- // Boss Day Logic (Every 7th day)
- const isBossDay = history.length > 0 && Math.floor((new Date().getTime() - new Date(history[0].date).getTime()) / (1000 * 60 * 60 * 24)) % 7 === 6;
+ // Boss Day Logic (Every 7th day, DST-safe UTC-noon diff against earliest valid history date)
+ const isBossDay = useMemo(() => {
+   if (history.length === 0) return false;
+   let earliestUtc = Infinity;
+   for (const item of history) {
+     const key = getStandardDateKey(item.date);
+     const match = key.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+     if (match) {
+       const utc = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0);
+       if (utc < earliestUtc) earliestUtc = utc;
+     }
+   }
+   if (!Number.isFinite(earliestUtc)) return false;
+   const todayUtc = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate(), 12, 0, 0);
+   const daysElapsed = Math.round((todayUtc - earliestUtc) / (1000 * 60 * 60 * 24));
+   return daysElapsed >= 0 && daysElapsed % 7 === 6;
+ }, [history, today]);
 
  // Emulated User streak count
  const streakForBadges = consistentDays; // Fallback to consistentDays if context streak isn't robust
@@ -203,7 +234,7 @@ const History = React.memo(function History() {
  <motion.div variants={itemVariants}>
  <TiltWrapper tiltAmount={2}>
  <Card className={`p-6 relative overflow-hidden ${isBossDay ? 'bg-gradient-to-br from-rose-950/40 to-black border-rose-500/50' : 'dark:bg-black bg-slate-50 border dark:border-slate-800 border-slate-200'}`}>
- {isBossDay && <div className="absolute inset-0 bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] opacity-10 animate-pulse"></div>}
+ {isBossDay && <div className="absolute inset-0 bg-[radial-gradient(circle_at_1px_1px,rgba(244,63,94,0.22)_1px,transparent_0)] [background-size:16px_16px] opacity-40 pointer-events-none animate-pulse"></div>}
  <div className="absolute top-0 right-0 p-4 opacity-5"><Target className="w-24 h-24 dark:text-rose-400 text-rose-700" /></div>
  <h3 className={`text-sm font-bold uppercase tracking-wider mb-2 flex items-center gap-2 group/boss w-max flex items-center gap-2 ${isBossDay ? 'dark:text-rose-400 text-rose-700' : 'dark:text-slate-400 text-slate-600'}`}>
  <motion.div whileHover={{ scale: 1.3, rotate: 15 }} className="relative">

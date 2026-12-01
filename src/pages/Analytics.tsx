@@ -82,15 +82,21 @@ const Analytics = React.memo(function Analytics() {
  }
  });
 
+ const todayLogical = getLogicalDate();
+ const currentMonthKey = `${todayLogical.getFullYear()}-${String(todayLogical.getMonth() + 1).padStart(2, '0')}`;
+ const todayDayNum = todayLogical.getDate();
  const todayTodos = todos.filter(t => !t.isDeleted && isCurrentDayTask(t, todayStr));
  let habitsTotal = habits.length;
- let habitsDone = habits.filter(h => h.completedDays.includes(getLogicalDate().getDate())).length;
+ let habitsDone = habits.filter(h => {
+   if (h.monthKey && h.monthKey !== currentMonthKey) return false;
+   return Array.isArray(h.completedDays) && h.completedDays.includes(todayDayNum);
+ }).length;
  let todoTotal = todayTodos.length;
  let todoDone = todayTodos.filter(t => t.completed).length;
 
  let totalTasks = habitsTotal + todoTotal;
  let doneTasks = habitsDone + todoDone;
- let yieldPer = totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0;
+ let yieldPer = totalTasks > 0 ? Math.min(100, Math.max(0, Math.round((doneTasks / totalTasks) * 100))) : 0;
 
  return { totalChapters: tot, completedChapters: comp, activeBacklogs: backlog, consistencyYield: yieldPer };
  }, [syllabus, todos, habits]);
@@ -109,40 +115,63 @@ const Analytics = React.memo(function Analytics() {
  return Array.from(map.entries()).map(([date, count]) => ({ date, count }));
  }, [history]);
 
- // Dynamically compute XP trends for the sparkline (last 7 days map)
+ // Timezone-safe aggregation of history entries keyed by YYYY-MM-DD
+ const historyByDateKey = useMemo(() => {
+   const map = new Map<string, { hoursStudied: number; xpEarned: number; isMissed: boolean; missedReason?: string }>();
+   (history || []).forEach(e => {
+     if (!e?.date) return;
+     const key = getStandardDateKey(e.date);
+     if (!key || key.length !== 10) return;
+     const hrs = Number.isFinite(e.hoursStudied) ? Math.max(0, e.hoursStudied) : 0;
+     const xpVal = Number.isFinite(e.xpEarned) ? Math.max(0, e.xpEarned) : 0;
+     const existing = map.get(key);
+     if (!existing) {
+       map.set(key, {
+         hoursStudied: hrs,
+         xpEarned: xpVal,
+         isMissed: Boolean(e.isMissed),
+         missedReason: e.missedReason,
+       });
+     } else {
+       map.set(key, {
+         hoursStudied: Math.min(24, Number((existing.hoursStudied + hrs).toFixed(2))),
+         xpEarned: existing.xpEarned + xpVal,
+         isMissed: existing.isMissed && Boolean(e.isMissed),
+         missedReason: existing.missedReason || e.missedReason,
+       });
+     }
+   });
+   return map;
+ }, [history]);
+
+ // Dynamically compute XP trends for the sparkline (last 7 logical days)
  const xpTrendData = useMemo(() => {
  const last7Days = [];
  for (let i = 6; i >= 0; i--) {
  const d = getLogicalDate();
  d.setDate(d.getDate() - i);
+ const dateKey = getLocalDateString(d);
  const dayStr = d.toLocaleDateString(undefined, { weekday: 'short' });
- 
- const entry = history.find(e => {
- const hDate = new Date(e.date);
- return hDate.getDate() === d.getDate() && hDate.getMonth() === d.getMonth() && hDate.getFullYear() === d.getFullYear();
- });
- 
+ const entry = historyByDateKey.get(dateKey);
+
  last7Days.push({
  day: dayStr,
- xp: entry ? entry.xpEarned || 0 : 0
+ xp: entry ? entry.xpEarned : 0
  });
  }
  return last7Days;
- }, [history]);
+ }, [historyByDateKey]);
 
- // Dynamically compute heatmap
+ // Dynamically compute heatmap (last 30 logical days)
  const heatmapData = useMemo(() => {
  const days = [];
  for (let i = 29; i >= 0; i--) {
  const d = getLogicalDate();
  d.setDate(d.getDate() - i);
  d.setHours(0,0,0,0);
- 
- const entry = history.find(e => {
- const hDate = new Date(e.date);
- return hDate.getDate() === d.getDate() && hDate.getMonth() === d.getMonth() && hDate.getFullYear() === d.getFullYear();
- });
- 
+ const dateKey = getLocalDateString(d);
+ const entry = historyByDateKey.get(dateKey);
+
  let intensity = 0;
  if (entry && !entry.isMissed) {
  if (entry.hoursStudied >= 8) intensity = 4;
@@ -154,46 +183,43 @@ const Analytics = React.memo(function Analytics() {
  days.push({
  date: d,
  intensity,
- hours: entry ? entry.hoursStudied : 0,
- isMissed: entry ? !!entry.isMissed : false,
+ hours: entry ? Number(entry.hoursStudied.toFixed(1)) : 0,
+ isMissed: entry ? entry.isMissed : false,
  missedReason: entry?.missedReason
  });
  }
  return days;
- }, [history]);
+ }, [historyByDateKey]);
 
- // Dynamically compute tracker trends (14 days)
+ // Dynamically compute tracker trends (14 logical days)
  const trackerData = useMemo(() => {
  const data = [];
  for (let i = 13; i >= 0; i--) {
  const d = getLogicalDate();
  d.setDate(d.getDate() - i);
+ const dateKey = getLocalDateString(d);
  const dayStr = d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
- 
- const entry = history.find(e => {
- const hDate = new Date(e.date);
- return hDate.getDate() === d.getDate() && hDate.getMonth() === d.getMonth() && hDate.getFullYear() === d.getFullYear();
- });
- 
+ const entry = historyByDateKey.get(dateKey);
+
  data.push({
  date: d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
  fullDate: dayStr,
- hours: entry ? entry.hoursStudied : 0,
- xp: entry ? entry.xpEarned || 0 : 0
+ hours: entry ? Number(entry.hoursStudied.toFixed(1)) : 0,
+ xp: entry ? entry.xpEarned : 0
  });
  }
  return data;
- }, [history]);
+ }, [historyByDateKey]);
 
  const { currentWeekXP, lastWeekXP, currentWeekHours, lastWeekHours } = useMemo(() => {
  const lastWk = trackerData.slice(0, 7);
  const currWk = trackerData.slice(7, 14);
- 
+
  return {
- currentWeekXP: currWk.reduce((s, d) => s + d.xp, 0),
- lastWeekXP: lastWk.reduce((s, d) => s + d.xp, 0),
- currentWeekHours: currWk.reduce((s, d) => s + d.hours, 0),
- lastWeekHours: lastWk.reduce((s, d) => s + d.hours, 0),
+ currentWeekXP: Math.round(currWk.reduce((s, d) => s + d.xp, 0)),
+ lastWeekXP: Math.round(lastWk.reduce((s, d) => s + d.xp, 0)),
+ currentWeekHours: Number(currWk.reduce((s, d) => s + d.hours, 0).toFixed(1)),
+ lastWeekHours: Number(lastWk.reduce((s, d) => s + d.hours, 0).toFixed(1)),
  };
  }, [trackerData]);
 
@@ -229,36 +255,40 @@ const Analytics = React.memo(function Analytics() {
  return activeChapters.sort((a,b) => b.totalAtt - a.totalAtt).slice(0, 5);
  }, [filteredPracticeSessions]);
 
- // Dynamically compute performance data (Accuracy vs Speed over last 7 practice days)
+ // Dynamically compute performance data (Accuracy vs Speed strictly over the last 7 logical calendar days)
  const performanceData = useMemo(() => {
- const dataByDate: Record<string, { att: number, corr: number, time: number }> = {};
- const last7Days = [];
- 
+ const dataByDateKey: Record<string, { label: string; att: number; corr: number; time: number }> = {};
+ const last7Keys: string[] = [];
+
  for (let i = 6; i >= 0; i--) {
- const d = new Date();
+ const d = getLogicalDate();
  d.setDate(d.getDate() - i);
- const dayStr = d.toLocaleDateString(undefined, { weekday: 'short' });
- last7Days.push(dayStr);
- dataByDate[dayStr] = { att: 0, corr: 0, time: 0 };
+ const key = getLocalDateString(d);
+ const dayLabel = d.toLocaleDateString(undefined, { weekday: 'short' });
+ last7Keys.push(key);
+ dataByDateKey[key] = { label: dayLabel, att: 0, corr: 0, time: 0 };
  }
 
  filteredPracticeSessions.forEach(ps => {
- const d = new Date(ps.date);
- const dayStr = d.toLocaleDateString(undefined, { weekday: 'short' });
- if (dataByDate[dayStr]) {
- dataByDate[dayStr].att += ps.attempted;
- dataByDate[dayStr].corr += ps.correct;
- dataByDate[dayStr].time += ps.timeSpent;
+ if (!ps?.date) return;
+ const key = getStandardDateKey(ps.date);
+ if (dataByDateKey[key]) {
+ const att = Number.isFinite(ps.attempted) ? Math.max(0, ps.attempted) : 0;
+ const corr = Number.isFinite(ps.correct) ? Math.min(att, Math.max(0, ps.correct)) : 0;
+ const time = Number.isFinite(ps.timeSpent) ? Math.max(0, ps.timeSpent) : 0;
+ dataByDateKey[key].att += att;
+ dataByDateKey[key].corr += corr;
+ dataByDateKey[key].time += time;
  }
  });
 
- return last7Days.map(dayStr => {
- const p = dataByDate[dayStr];
- const acc = p.att > 0 ? Math.round((p.corr / p.att) * 100) : 0;
+ return last7Keys.map(key => {
+ const p = dataByDateKey[key];
+ const acc = p.att > 0 ? Math.min(100, Math.max(0, Math.round((p.corr / p.att) * 100))) : 0;
  const minsPerQ = p.att > 0 ? p.time / p.att : 0;
  const spd = p.att > 0 ? Math.max(0, Math.min(100, Math.round(100 - (minsPerQ - 1) * 25))) : 0;
  return {
- day: dayStr,
+ day: p.label,
  accuracy: acc,
  speedScore: spd,
  questions: p.att
@@ -296,20 +326,30 @@ const Analytics = React.memo(function Analytics() {
  });
  return Object.values(groups)
  .sort((a, b) => new Date(b[0].date).getTime() - new Date(a[0].date).getTime())
- .reverse()
  .slice(0, 10);
  }, [practiceSessions]);
 
  const handleLogSession = (e: React.FormEvent) => {
  e.preventDefault();
- const att = parseInt(attempted);
- const corr = parseInt(correct);
- let time = parseInt(timeSpent);
+ const rawAtt = parseInt(attempted, 10);
+ const rawCorr = parseInt(correct, 10);
+ const rawTime = parseInt(timeSpent, 10);
 
- if (selectedChapters.length === 0 || isNaN(att) || isNaN(corr) || isNaN(time) || att <= 0 || corr < 0 || time <= 0 || att < corr) return;
- 
+ if (
+   selectedChapters.length === 0 ||
+   !Number.isFinite(rawAtt) ||
+   !Number.isFinite(rawCorr) ||
+   !Number.isFinite(rawTime) ||
+   rawAtt <= 0 ||
+   rawCorr < 0 ||
+   rawTime <= 0 ||
+   rawAtt < rawCorr
+ ) return;
+
+ const att = Math.min(5000, rawAtt);
+ const corr = Math.min(att, rawCorr);
  // Clamp time to 24 hours (1440 mins) to prevent unrealistic inputs
- time = Math.min(1440, time);
+ const time = Math.min(1440, rawTime);
 
  logSession(subject, selectedChapters, att, corr, time, selectedMistakes);
 
@@ -772,7 +812,7 @@ const Analytics = React.memo(function Analytics() {
  <div className="flex gap-4 text-xs font-mono dark:text-slate-400 text-slate-600">
  <span>{totalCorr}/{totalAtt} Qs</span>
  <span>{totalTime} mins</span>
- <span>{totalAtt > 0 ? Math.round(totalTime / totalAtt) : 0} m/Q</span>
+ <span>{totalAtt > 0 ? Number((totalTime / totalAtt).toFixed(1)) : 0} m/Q</span>
  </div>
  </div>
  );
@@ -813,7 +853,7 @@ const Analytics = React.memo(function Analytics() {
  <div className="flex items-end justify-between">
  <span className="text-3xl font-black dark:text-blue-400 text-blue-700">{currentWeekXP}</span>
  <span className={`text-sm font-bold ${currentWeekXP >= lastWeekXP ? 'dark:text-emerald-400 text-emerald-700' : 'dark:text-rose-400 text-rose-700'}`}>
- {currentWeekXP >= lastWeekXP ? '+' : ''}{lastWeekXP > 0 ? Math.round(((currentWeekXP - lastWeekXP) / lastWeekXP) * 100) : 100}%
+ {currentWeekXP > lastWeekXP ? '+' : ''}{lastWeekXP > 0 ? Math.round(((currentWeekXP - lastWeekXP) / lastWeekXP) * 100) : currentWeekXP > 0 ? 100 : 0}%
  </span>
  </div>
  <p className="text-[10px] text-slate-500 mt-2 font-mono">VS last week ({lastWeekXP} XP)</p>
@@ -825,7 +865,7 @@ const Analytics = React.memo(function Analytics() {
  <div className="flex items-end justify-between">
  <span className="text-3xl font-black dark:text-purple-400 text-purple-700">{currentWeekHours}h</span>
  <span className={`text-sm font-bold ${currentWeekHours >= lastWeekHours ? 'dark:text-emerald-400 text-emerald-700' : 'dark:text-rose-400 text-rose-700'}`}>
- {currentWeekHours >= lastWeekHours ? '+' : ''}{lastWeekHours > 0 ? Math.round(((currentWeekHours - lastWeekHours) / lastWeekHours) * 100) : 100}%
+ {currentWeekHours > lastWeekHours ? '+' : ''}{lastWeekHours > 0 ? Math.round(((currentWeekHours - lastWeekHours) / lastWeekHours) * 100) : currentWeekHours > 0 ? 100 : 0}%
  </span>
  </div>
  <p className="text-[10px] text-slate-500 mt-2 font-mono">VS last week ({lastWeekHours}h)</p>

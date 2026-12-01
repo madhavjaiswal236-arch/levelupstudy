@@ -13,13 +13,16 @@ export function computeCognitiveYield(
   practiceHours: number,
   totalHours: number,
 ): number {
+  const safeLecture = Number.isFinite(lectureHours) ? Math.max(0, lectureHours) : 0;
+  const safePractice = Number.isFinite(practiceHours) ? Math.max(0, practiceHours) : 0;
+  const safeTotal = Number.isFinite(totalHours) ? Math.max(0, totalHours) : 0;
   // Dunlosky normalized design heuristics (A11):
   // Active retrieval / practice sets: 1.0
   // Mixed / structured scaffolding: 0.75
   // Passive lecture / rereading: 0.35
-  const yieldEst = 1.0 * practiceHours + 0.35 * lectureHours;
+  const yieldEst = 1.0 * safePractice + 0.35 * safeLecture;
   // Yield is capped at total hours worked
-  return Math.min(totalHours, Math.round(yieldEst * 10) / 10);
+  return Math.min(safeTotal, Math.round(yieldEst * 10) / 10);
 }
 
 export function computeMetrics(data: NormalizedStudentData): DerivedMetrics {
@@ -29,24 +32,30 @@ export function computeMetrics(data: NormalizedStudentData): DerivedMetrics {
   const subjectDistribution: Record<string, number> = {};
 
   for (const session of data.practiceSessions) {
-    const attempted = Math.max(0, session.attempted || 0);
-    const correct = Math.max(0, Math.min(attempted, session.correct || 0));
+    const rawAtt = Number.isFinite(session.attempted) ? session.attempted : 0;
+    const rawCor = Number.isFinite(session.correct) ? session.correct : 0;
+    const attempted = Math.max(0, rawAtt);
+    const correct = Math.max(0, Math.min(attempted, rawCor));
     totalQuestions += attempted;
     totalCorrect += correct;
 
     if (session.subject) {
+      const validTime = Number.isFinite(session.timeSpent) && session.timeSpent > 0 ? session.timeSpent : 0;
       subjectDistribution[session.subject] =
         (subjectDistribution[session.subject] || 0) +
-        (session.timeSpent ? session.timeSpent / 60 : attempted * 0.05);
+        (validTime > 0 ? validTime / 60 : attempted * 0.05);
     }
   }
 
+  const safeDataAccuracy = Number.isFinite(data.accuracy) ? Math.min(100, Math.max(0, data.accuracy)) : 0;
+  const safeDataHours = Number.isFinite(data.hours) ? Math.max(0, data.hours) : 0;
+
   const accuracyOverall =
     totalQuestions > 0
-      ? Math.round((totalCorrect / totalQuestions) * 100)
-      : data.accuracy || 0;
+      ? Math.min(100, Math.max(0, Math.round((totalCorrect / totalQuestions) * 100)))
+      : safeDataAccuracy;
   const outputPerHour =
-    data.hours > 0 ? Math.round(totalQuestions / data.hours) : totalQuestions;
+    safeDataHours > 0 ? Math.round(totalQuestions / safeDataHours) : totalQuestions;
 
   // Lecture vs Practice breakdown from logged tasks or todo types
   let lectureHours = 0;
@@ -147,8 +156,10 @@ export function computeMetrics(data: NormalizedStudentData): DerivedMetrics {
     }
   }
 
-  const sleepDebtToday = Math.max(0, 6.0 - data.sleep);
-  const screenDeviation = Math.max(0, data.screenTime - 3.5);
+  const safeSleep = Number.isFinite(data.sleep) ? Math.min(24, Math.max(0, data.sleep)) : 0;
+  const safeScreen = Number.isFinite(data.screenTime) ? Math.min(24, Math.max(0, data.screenTime)) : 0;
+  const sleepDebtToday = Math.max(0, Number((6.0 - safeSleep).toFixed(2)));
+  const screenDeviation = Math.max(0, Number((safeScreen - 3.5).toFixed(2)));
 
   return {
     totalQuestions,
