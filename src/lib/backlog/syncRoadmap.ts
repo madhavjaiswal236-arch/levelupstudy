@@ -116,7 +116,13 @@ export function buildTodosFromRoadmapPreservingProgress(
     });
     if (bySig) return bySig;
 
-    // 3. Chapter + type + lectureNumber fallback
+    // 3. Chapter + type + lectureNumber + subtype fallback
+    const taskNormTitle = normalizeCalendarTitle(task.title);
+    const taskIsMidPractice = task.type === 'practice' && taskNormTitle.includes('mid');
+    const taskIsFinalPractice = task.type === 'practice' && (taskNormTitle.includes('mastery') || taskNormTitle.includes('final'));
+    const taskIsFullRev = task.type === 'revision' && (taskNormTitle.includes('full') || taskNormTitle.includes('final'));
+    const taskPartMatch = task.type === 'revision' ? taskNormTitle.match(/part\s*(\d+)/i) : null;
+
     return sortedCandidates.find((t) => {
       if (claimedExistingIds.has(String(t.id))) return false;
       if (!t.isBacklogTask) return false;
@@ -128,7 +134,26 @@ export function buildTodosFromRoadmapPreservingProgress(
         task.type !== 'lecture' ||
         task.lectureNumber === undefined ||
         t.lectureNumber === task.lectureNumber;
-      return Boolean(sameChapter && sameType && sameLec);
+      if (!sameChapter || !sameType || !sameLec) return false;
+
+      if (task.type === 'practice' || task.type === 'revision') {
+        const candNorm = normalizeCalendarTitle(t.text);
+        if (task.type === 'practice') {
+          const candMid = candNorm.includes('mid');
+          const candFinal = candNorm.includes('mastery') || candNorm.includes('final');
+          if ((taskIsMidPractice && candFinal) || (taskIsFinalPractice && candMid)) {
+            return false;
+          }
+        }
+        if (task.type === 'revision') {
+          const candFull = candNorm.includes('full') || candNorm.includes('final');
+          const candPartMatch = candNorm.match(/part\s*(\d+)/i);
+          if (taskIsFullRev && candPartMatch) return false;
+          if (taskPartMatch && candFull) return false;
+          if (taskPartMatch && candPartMatch && taskPartMatch[1] !== candPartMatch[1]) return false;
+        }
+      }
+      return true;
     });
   };
 
@@ -184,13 +209,15 @@ export function buildTodosFromRoadmapPreservingProgress(
         claimedExistingIds.add(String(matched.id));
       }
 
+      const isCompleted = Boolean(matched?.completed || task.completed);
       const todoItem: Todo = {
         ...(matched || {}),
         id: matched?.id ?? generateUniqueTaskId(`bl_${task.chapterId.slice(0, 6)}`),
         text: task.title,
-        completed: Boolean(matched?.completed),
-        completedAt: matched?.completed ? matched.completedAt : undefined,
-        completedDate: matched?.completed ? matched.completedDate : undefined,
+        completed: isCompleted,
+        xpAwarded: matched?.xpAwarded ?? isCompleted,
+        completedAt: isCompleted ? matched?.completedAt : undefined,
+        completedDate: isCompleted ? matched?.completedDate : undefined,
         homeworkDone: matched?.homeworkDone,
         dppDone: matched?.dppDone,
         xpReward: matched?.xpReward || defaultXp,
@@ -266,6 +293,110 @@ export function buildTodosFromRoadmapPreservingProgress(
   };
 }
 
+/**
+ * Tombstones stale pendingTasks (any backlog task, task inside `[planStartDate .. planEndDate]`,
+ * or undated incomplete task while today is inside the roadmap window) so Dashboard, Missions,
+ * and Syllabus stay strictly aligned with the synced Tracker 360 roadmap without Firestore resurrection.
+ */
+export function prunePendingTasksForRoadmap(
+  pendingTasks: Todo[] | undefined,
+  planStartDate: string,
+  planEndDate: string,
+  todayStr: string,
+  nowMs: number
+): {
+  finalPendingTasks: Todo[];
+  newlyTombstonedPending: Todo[];
+} {
+  if (!Array.isArray(pendingTasks) || pendingTasks.length === 0) {
+    return { finalPendingTasks: [], newlyTombstonedPending: [] };
+  }
+
+  const todayInRange = todayStr >= planStartDate && todayStr <= planEndDate;
+  const finalPendingTasks: Todo[] = [];
+  const newlyTombstonedPending: Todo[] = [];
+
+  pendingTasks.forEach((t) => {
+    if (!t || (typeof t.id !== 'string' && typeof t.id !== 'number')) return;
+    if (t.isDeleted) {
+      finalPendingTasks.push(t);
+      return;
+    }
+
+    const schedDate = t.dateScheduled?.slice(0, 10) || t.startTime?.slice(0, 10) || null;
+    const endDate = t.endTime?.slice(0, 10) || schedDate;
+    const isInsideRoadmapWindow = Boolean(
+      schedDate && endDate && endDate >= planStartDate && schedDate <= planEndDate
+    );
+    const isUndatedVisibleToday = !schedDate && !t.completed && todayInRange;
+
+    if (t.isBacklogTask || t.backlogChapterId || isInsideRoadmapWindow || isUndatedVisibleToday) {
+      const tombstone: Todo = {
+        ...t,
+        isDeleted: true,
+        deletedAt: nowMs,
+        updatedAt: nowMs,
+      };
+      finalPendingTasks.push(tombstone);
+      newlyTombstonedPending.push(tombstone);
+    } else {
+      finalPendingTasks.push(t);
+    }
+  });
+
+  return { finalPendingTasks, newlyTombstonedPending };
+}
+
+/**
+ * Concurrency-safe merger for applying async sync results back onto latest React `todos` state
+ * without clobbering any task completions or edits made by the user while sync was in flight.
+ */
+export function mergeSyncedTodosWithLatest(
+  latestTodos: Todo[],
+  syncedTodos: Todo[],
+  syncStartedAtMs: number
+): Todo[] {
+  const latestById = new Map<string, Todo>();
+  (latestTodos || []).forEach((t) => {
+    if (t && (typeof t.id === 'string' || typeof t.id === 'number')) {
+      latestById.set(String(t.id), t);
+    }
+  });
+
+  const mergedIds = new Set<string>();
+  const merged = (syncedTodos || []).map((st) => {
+    const key = String(st.id);
+    mergedIds.add(key);
+    const live = latestById.get(key);
+    if (live && (live.updatedAt || 0) > syncStartedAtMs) {
+      return {
+        ...st,
+        completed: live.completed,
+        xpAwarded: live.xpAwarded ?? st.xpAwarded,
+        completedAt: live.completedAt,
+        completedDate: live.completedDate,
+        homeworkDone: live.homeworkDone,
+        dppDone: live.dppDone,
+        isDeleted: live.isDeleted,
+        deletedAt: live.deletedAt,
+        updatedAt: live.updatedAt,
+      };
+    }
+    return st;
+  });
+
+  // Preserve any brand-new non-deleted tasks created by the user while sync was running
+  (latestTodos || []).forEach((live) => {
+    if (!live || (typeof live.id !== 'string' && typeof live.id !== 'number')) return;
+    const key = String(live.id);
+    if (!mergedIds.has(key) && (live.updatedAt || 0) > syncStartedAtMs) {
+      merged.push(live);
+    }
+  });
+
+  return merged;
+}
+
 export interface RoadmapCalendarOps {
   fetchEvents?: (timeMin: Date, timeMax: Date) => Promise<any[]>;
   fetchEventsDetailed?: (timeMin: Date, timeMax: Date) => Promise<CalendarEventsFetchResult>;
@@ -282,10 +413,12 @@ export interface RoadmapCalendarOps {
 
 export interface SyncScheduleWithRoadmapResult {
   finalTodos: Todo[];
+  finalPendingTasks: Todo[];
   planStartDate: string;
   planEndDate: string;
   roadmapTaskCount: number;
   deletedLocalCount: number;
+  deletedPendingCount: number;
   deletedGoogleCount: number;
   createdGoogleCount: number;
   failedGoogleCount: number;
@@ -314,13 +447,16 @@ export interface SyncScheduleOptions {
 export async function syncScheduleWithRoadmap(params: {
   backlogPlan: BacklogPlan;
   todos: Todo[];
+  pendingTasks?: Todo[];
   hasGoogleAuth: boolean;
   todayStr?: string;
   calendarOps?: RoadmapCalendarOps;
   syncOptions?: SyncScheduleOptions;
 }): Promise<SyncScheduleWithRoadmapResult> {
-  const { backlogPlan, todos, hasGoogleAuth, todayStr, calendarOps, syncOptions } = params;
+  const { backlogPlan, todos, pendingTasks, hasGoogleAuth, calendarOps, syncOptions } = params;
   const roadmap = backlogPlan.roadmap || [];
+  const syncNowMs = Date.now();
+  const effectiveTodayStr = params.todayStr ?? getLocalDateString();
 
   const batchDeleteFn = calendarOps?.batchDeleteEvents ?? batchDeleteCalendarEvents;
   const createDirectFn = calendarOps?.createEventDirect ?? createCalendarEventDirect;
@@ -332,17 +468,32 @@ export async function syncScheduleWithRoadmap(params: {
     preservedOutsideTodos,
     planStartDate,
     planEndDate,
-  } = buildTodosFromRoadmapPreservingProgress(roadmap, backlogPlan.id, todos, { todayStr });
+  } = buildTodosFromRoadmapPreservingProgress(roadmap, backlogPlan.id, todos, {
+    todayStr: effectiveTodayStr,
+    nowMs: syncNowMs,
+  });
 
-  const deletedLocalCount = deletedTodos.filter((t) => t.deletedAt && Date.now() - t.deletedAt < 10_000).length;
+  const { finalPendingTasks, newlyTombstonedPending } = prunePendingTasksForRoadmap(
+    pendingTasks,
+    planStartDate,
+    planEndDate,
+    effectiveTodayStr,
+    syncNowMs
+  );
+
+  const deletedTodoCount = deletedTodos.filter((t) => t.deletedAt === syncNowMs).length;
+  const deletedPendingCount = newlyTombstonedPending.length;
+  const deletedLocalCount = deletedTodoCount + deletedPendingCount;
 
   if (!hasGoogleAuth || roadmap.length === 0) {
     return {
       finalTodos: syncedTodos,
+      finalPendingTasks,
       planStartDate,
       planEndDate,
       roadmapTaskCount: activeRoadmapTodos.length,
       deletedLocalCount,
+      deletedPendingCount,
       deletedGoogleCount: 0,
       createdGoogleCount: 0,
       failedGoogleCount: 0,
@@ -394,10 +545,12 @@ export async function syncScheduleWithRoadmap(params: {
     );
     return {
       finalTodos: syncedTodos,
+      finalPendingTasks,
       planStartDate,
       planEndDate,
       roadmapTaskCount: activeRoadmapTodos.length,
       deletedLocalCount,
+      deletedPendingCount,
       deletedGoogleCount: 0,
       createdGoogleCount: 0,
       failedGoogleCount: activeRoadmapTodos.length,
@@ -487,6 +640,11 @@ export async function syncScheduleWithRoadmap(params: {
   deletedTodos.forEach((dt) => {
     if (dt.calendarEventId && !dt.calendarEventId.startsWith('local-') && !keptGoogleIds.has(dt.calendarEventId)) {
       googleIdsToDelete.add(dt.calendarEventId);
+    }
+  });
+  newlyTombstonedPending.forEach((pt) => {
+    if (pt.calendarEventId && !pt.calendarEventId.startsWith('local-') && !keptGoogleIds.has(pt.calendarEventId)) {
+      googleIdsToDelete.add(pt.calendarEventId);
     }
   });
   todos.forEach((orig) => {
@@ -600,10 +758,12 @@ export async function syncScheduleWithRoadmap(params: {
 
   return {
     finalTodos,
+    finalPendingTasks,
     planStartDate,
     planEndDate,
     roadmapTaskCount: updatedRoadmapTodos.length,
     deletedLocalCount,
+    deletedPendingCount,
     deletedGoogleCount,
     createdGoogleCount,
     failedGoogleCount,

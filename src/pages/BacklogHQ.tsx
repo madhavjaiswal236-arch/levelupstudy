@@ -55,8 +55,9 @@ import {
 import {
   syncScheduleWithRoadmap,
   buildTodosFromRoadmapPreservingProgress,
+  mergeSyncedTodosWithLatest,
 } from '@/lib/backlog/syncRoadmap';
-import { getTaskSignaturesWithLegacy } from '@/lib/backlog/signature';
+import { getTaskSignature, getTaskSignaturesWithLegacy } from '@/lib/backlog/signature';
 import { getLocalDateString } from '@/lib/utils';
 import {
   createCalendarEvent,
@@ -66,6 +67,7 @@ import {
   batchDeleteCalendarEvents,
 } from '@/lib/calendar';
 import {
+  getAccessToken,
   getAccessTokenSync,
   getRefreshToken,
   refreshGoogleToken,
@@ -80,6 +82,8 @@ export default function BacklogHQ() {
     setBacklogPlan,
     todos,
     setTodos,
+    pendingTasks,
+    setPendingTasks,
     updateTask,
     addXp,
     saveStateToCloudNow,
@@ -100,36 +104,118 @@ export default function BacklogHQ() {
   const [showMissedModal, setShowMissedModal] = useState(false);
   const [isSyncingCalendar, setIsSyncingCalendar] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [syncMessageTone, setSyncMessageTone] = useState<'info' | 'success' | 'warning' | 'error'>('info');
+  const syncToastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showSyncStatus = (
+    msg: string,
+    tone: 'info' | 'success' | 'warning' | 'error' = 'info',
+    durationMs: number = 6500
+  ) => {
+    if (syncToastTimerRef.current) {
+      clearTimeout(syncToastTimerRef.current);
+      syncToastTimerRef.current = null;
+    }
+    setSyncMessageTone(tone);
+    setSyncMessage(msg);
+    if (durationMs > 0) {
+      syncToastTimerRef.current = setTimeout(() => {
+        setSyncMessage(null);
+        syncToastTimerRef.current = null;
+      }, durationMs);
+    }
+  };
+
+  React.useEffect(() => {
+    return () => {
+      if (syncToastTimerRef.current) clearTimeout(syncToastTimerRef.current);
+    };
+  }, []);
 
   const handleApplyAllToCalendar = async () => {
+    if (isSyncingCalendar) return;
     setIsSyncingCalendar(true);
-    setSyncMessage("Syncing schedule strictly to roadmap...");
+    const syncStartedAtMs = Date.now();
+    const currentTodayStr = getLocalDateString();
+    showSyncStatus("Syncing entire app schedule & calendar strictly to your roadmap...", "info", 0);
     try {
-      let token = getAccessTokenSync();
-      if (!token && auth.currentUser) {
-        try { token = await refreshGoogleToken(); } catch (e) {}
+      // Properly hydrate persisted OAuth token (memory / sessionStorage / Capacitor Preferences) before falling back to refresh
+      let token = await getAccessToken();
+      if (!token) {
+        try {
+          token = await refreshGoogleToken();
+        } catch (e) {}
       }
 
-      // Authoritative roadmap sync when a BacklogPlan roadmap exists
-      if (backlogPlan && backlogPlan.roadmap && backlogPlan.roadmap.length > 0) {
+      // Ensure roadmap is populated if a plan exists with enrolled chapters
+      let activePlan = backlogPlan;
+      let planWasUpdated = false;
+      if (activePlan && (!activePlan.roadmap || activePlan.roadmap.length === 0)) {
+        const hasChapters = activePlan.subjects?.some((s) => s.chapters && s.chapters.length > 0);
+        if (hasChapters) {
+          const rebuiltMetrics = calculateMetrics(activePlan.subjects, activePlan.settings);
+          const rebuiltRoadmap = generateRoadmap({ ...activePlan, metrics: rebuiltMetrics });
+          activePlan = {
+            ...activePlan,
+            metrics: rebuiltMetrics,
+            roadmap: rebuiltRoadmap,
+            updatedAt: new Date().toISOString(),
+          };
+          planWasUpdated = true;
+          setBacklogPlan(activePlan);
+        }
+      }
+
+      // Authoritative full-app + Google Calendar roadmap sync when a BacklogPlan roadmap exists
+      if (activePlan && activePlan.roadmap && activePlan.roadmap.length > 0) {
         const result = await syncScheduleWithRoadmap({
-          backlogPlan,
+          backlogPlan: activePlan,
           todos,
+          pendingTasks,
           hasGoogleAuth: Boolean(token),
-          todayStr,
+          todayStr: currentTodayStr,
         });
 
-        setTodos(result.finalTodos);
-        await saveStateToCloudNow({ todos: result.finalTodos });
+        let mergedTodos = result.finalTodos;
+        setTodos((latest) => {
+          mergedTodos = mergeSyncedTodosWithLatest(latest, result.finalTodos, syncStartedAtMs);
+          return mergedTodos;
+        });
+        setPendingTasks(result.finalPendingTasks);
 
-        setSyncMessage(
-          token
-            ? result.failedGoogleCount > 0
-              ? `Synced ${result.roadmapTaskCount} roadmap tasks (${result.createdGoogleCount} created, ${result.keptGoogleCount} matched, ${result.failedGoogleCount} rate-limited by Google — click Sync Calendar again to finish remaining).`
-              : `Synced ${result.roadmapTaskCount} roadmap tasks (${result.createdGoogleCount} created, ${result.keptGoogleCount} matched, ${result.deletedGoogleCount} stray calendar events & ${result.deletedLocalCount} extra tasks cleared)!`
-            : `Synced ${result.roadmapTaskCount} tasks strictly to your roadmap (${result.deletedLocalCount} extra tasks cleared)!`
-        );
-        setTimeout(() => setSyncMessage(null), 6000);
+        await saveStateToCloudNow({
+          ...(planWasUpdated ? { backlogPlan: activePlan } : {}),
+          todos: mergedTodos,
+          pendingTasks: result.finalPendingTasks,
+        });
+
+        if (token) {
+          if (result.abortedDueToFetchError) {
+            showSyncStatus(
+              `Synced ${result.roadmapTaskCount} roadmap tasks across the app (${result.deletedLocalCount} extra tasks cleared), but Google Calendar sync paused: ${result.fetchError || "Unable to reach Google Calendar"}. Reconnect Google Calendar or try again.`,
+              "error",
+              9000
+            );
+          } else if (result.failedGoogleCount > 0) {
+            showSyncStatus(
+              `Synced ${result.roadmapTaskCount} roadmap tasks across the app (${result.createdGoogleCount} created, ${result.keptGoogleCount} matched on Google Calendar; ${result.failedGoogleCount} rate-limited — click Sync Roadmap again to finish remaining).`,
+              "warning",
+              8000
+            );
+          } else {
+            showSyncStatus(
+              `Synced all ${result.roadmapTaskCount} roadmap tasks across the app & Google Calendar (${result.createdGoogleCount} created, ${result.keptGoogleCount} matched, ${result.deletedGoogleCount} stray calendar events & ${result.deletedLocalCount} extra tasks cleared)!`,
+              "success",
+              7000
+            );
+          }
+        } else {
+          showSyncStatus(
+            `Synced all ${result.roadmapTaskCount} roadmap tasks across the app (${result.deletedLocalCount} extra tasks cleared). Connect Google Calendar to also sync online.`,
+            "success",
+            7000
+          );
+        }
         return;
       }
 
@@ -247,18 +333,22 @@ export default function BacklogHQ() {
         await saveStateToCloudNow({ todos: currentTodos });
       }
 
-      setSyncMessage(
+      showSyncStatus(
         failedCount > 0
-          ? `Scheduled locally & synced ${syncedCount} to Google Calendar (${failedCount} rate-limited — click Sync Calendar again to finish).`
+          ? `Scheduled locally & synced ${syncedCount} to Google Calendar (${failedCount} rate-limited — click Sync Roadmap again to finish).`
           : syncedCount > 0
             ? `All tasks scheduled with 15-minute breaks & ${syncedCount} synced to Google Calendar!`
-            : "All tasks scheduled on Calendar with 15-minute breaks!"
+            : "All tasks scheduled on Calendar with 15-minute breaks!",
+        failedCount > 0 ? "warning" : "success",
+        6000
       );
-      setTimeout(() => setSyncMessage(null), 5000);
     } catch (err: any) {
       console.error("Single click apply all error:", err);
-      setSyncMessage("Sync encountered an error. Please try again.");
-      setTimeout(() => setSyncMessage(null), 4000);
+      showSyncStatus(
+        err?.message ? `Sync error: ${err.message}` : "Sync encountered an error. Please try again.",
+        "error",
+        6000
+      );
     } finally {
       setIsSyncingCalendar(false);
     }
@@ -479,12 +569,13 @@ export default function BacklogHQ() {
 
   const handleToggleTask = (task: typeof todos[0]) => {
     const nextState = !task.completed;
-    if (nextState) {
+    if (nextState && !task.xpAwarded) {
       addXp(task.xpReward || 50);
-    } else {
-      addXp(-(task.xpReward || 50));
     }
-    updateTask(task.id, { completed: nextState });
+    updateTask(task.id, {
+      completed: nextState,
+      ...(nextState ? { xpAwarded: true } : {}),
+    });
   };
 
   const handleDeletePlan = () => {
@@ -684,10 +775,11 @@ export default function BacklogHQ() {
               type="button"
               onClick={handleApplyAllToCalendar}
               disabled={isSyncingCalendar}
+              title="Sync entire app schedule, Today's Mission, pending tasks, and Google Calendar strictly to this roadmap"
               className="px-3 h-9 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white text-xs font-bold flex items-center gap-1.5 transition shadow-sm disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Calendar className="w-3.5 h-3.5" />
-              <span>{isSyncingCalendar ? "Syncing..." : "Sync Calendar"}</span>
+              <span>{isSyncingCalendar ? "Syncing..." : "Sync Roadmap"}</span>
             </button>
             <button
               type="button"
@@ -719,8 +811,22 @@ export default function BacklogHQ() {
       </div>
 
       {syncMessage && (
-        <div className="p-3 rounded-xl bg-indigo-600 text-white font-bold text-xs shadow-lg flex items-center gap-2 animate-in fade-in">
-          <Check className="w-4 h-4" />
+        <div
+          className={`p-3 rounded-xl text-white font-bold text-xs shadow-lg flex items-center gap-2 animate-in fade-in ${
+            syncMessageTone === 'error'
+              ? 'bg-rose-600'
+              : syncMessageTone === 'warning'
+              ? 'bg-amber-600'
+              : syncMessageTone === 'success'
+              ? 'bg-emerald-600'
+              : 'bg-indigo-600'
+          }`}
+        >
+          {syncMessageTone === 'error' || syncMessageTone === 'warning' ? (
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+          ) : (
+            <Check className="w-4 h-4 shrink-0" />
+          )}
           <span>{syncMessage}</span>
         </div>
       )}
@@ -1483,15 +1589,24 @@ export default function BacklogHQ() {
                                   ? '#a855f7'
                                   : '#f59e0b';
 
+                              const targetSig = getTaskSignature({
+                                backlogChapterId: t.chapterId,
+                                chapter: t.chapter,
+                                subject: t.subject,
+                                backlogTaskType: t.type,
+                                lectureNumber: t.lectureNumber,
+                                title: t.title,
+                              });
                               const matchingTodo = todos.find(
-                                todo =>
+                                (todo) =>
                                   !todo.isDeleted &&
                                   todo.isBacklogTask &&
                                   (!backlogPlan || !todo.backlogPlanId || todo.backlogPlanId === backlogPlan.id) &&
-                                  (todo.id === t.id ||
-                                    (todo.backlogChapterId === t.chapterId &&
-                                      todo.backlogTaskType === t.type &&
-                                      (t.lectureNumber ? todo.lectureNumber === t.lectureNumber : true)))
+                                  (String(todo.id) === String(t.id) ||
+                                    getTaskSignature(todo) === targetSig ||
+                                    (todo.text &&
+                                      todo.text.trim().toLowerCase() === t.title.trim().toLowerCase() &&
+                                      todo.dateScheduled === day.date))
                               );
                               const isCompleted = Boolean(matchingTodo?.completed);
 

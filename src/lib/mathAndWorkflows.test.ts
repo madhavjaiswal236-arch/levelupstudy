@@ -10,7 +10,19 @@ import { calculateMetrics, generateRoadmap } from "./backlog/engine";
 import { computeCognitiveYield } from "./coach/metrics";
 import { buildSequence, updateChapter } from "./coach/student-model/knowledgeTracing";
 import type { SyllabusData, Todo } from "../context/AppContext";
-import type { BacklogPlan } from "./backlog/types";
+import type { BacklogPlan, RoadmapDay } from "./backlog/types";
+import {
+  buildAchievableGoalCards,
+  calculateGoalXpForDailyHours,
+  computeRequiredDailyHours,
+  findActiveGoalCardId,
+  MAX_ACHIEVABLE_DAILY_HOURS,
+} from "./goalPresets";
+import {
+  buildTodosFromRoadmapPreservingProgress,
+  mergeSyncedTodosWithLatest,
+  syncScheduleWithRoadmap,
+} from "./backlog/syncRoadmap";
 
 describe("XP & Level Curve Mathematical Bijection", () => {
   it("maintains strict bijection across levels 1..100 for standard and custom goals", () => {
@@ -267,3 +279,226 @@ describe("Cognitive Yield & BKT Safety", () => {
     expect(updated.errorTotals.KNOWLEDGE_DEFICIT).toBe(0);
   });
 });
+
+describe("Settings Achievable Goal Cards (16h/day Max Cap)", () => {
+  it("calculates every pace card dynamically like the 8h card and strictly caps max difficulty at 16h/day", () => {
+    const fixedNow = new Date(2026, 11, 3, 10, 0, 0).getTime(); // Dec 3, 2026
+    const examDate = "2027-02-03"; // ~63 days away (where static 1M XP used to show ~53 h/day!)
+    const { daysRemaining, cards, recommendedCard } = buildAchievableGoalCards(examDate, 12000, fixedNow);
+
+    expect(daysRemaining).toBeGreaterThanOrEqual(62);
+    expect(daysRemaining).toBeLessThanOrEqual(64);
+    expect(recommendedCard.hoursPerDay).toBe(8);
+    expect(Math.max(...cards.map((c) => c.hoursPerDay))).toBe(MAX_ACHIEVABLE_DAILY_HOURS);
+    expect(MAX_ACHIEVABLE_DAILY_HOURS).toBe(16);
+
+    for (const card of cards) {
+      expect(card.hoursPerDay).toBeLessThanOrEqual(16);
+      expect(card.difficultyLabel.trim().length).toBeGreaterThan(0);
+      expect(card.motivationTag.trim().length).toBeGreaterThan(0);
+      expect(card.goalXp).toBe(Math.round(daysRemaining * card.hoursPerDay * 300 + 12000));
+      expect(computeRequiredDailyHours(card.goalXp, 12000, daysRemaining)).toBe(card.hoursPerDay);
+    }
+
+    // Clamping guard rejects >16h/day requests
+    expect(calculateGoalXpForDailyHours(53, 60, 0)).toBe(calculateGoalXpForDailyHours(16, 60, 0));
+  });
+
+  it("highlights active pace card cleanly as XP grows and returns null for impossible legacy goals (>16h/day)", () => {
+    const fixedNow = new Date(2026, 11, 3, 10, 0, 0).getTime();
+    const { daysRemaining, cards, recommendedCard } = buildAchievableGoalCards("2027-02-03", 10000, fixedNow);
+
+    // Exact match
+    expect(findActiveGoalCardId(cards, recommendedCard.goalXp, 10000, daysRemaining)).toBe(recommendedCard.id);
+
+    // Still highlighted after earning +900 XP during the day
+    expect(findActiveGoalCardId(cards, recommendedCard.goalXp, 10900, daysRemaining)).toBe(recommendedCard.id);
+
+    // Legacy 1,000,000 XP goal (~53 h/day) is flagged as not matching any achievable card
+    expect(findActiveGoalCardId(cards, 1000000, 10000, daysRemaining)).toBeNull();
+  });
+});
+
+describe("Tracker 360 Full Roadmap Sync Integrity", () => {
+  it("prunes stale pendingTasks inside roadmap/backlog and deletes their linked Google Calendar events", async () => {
+    const roadmap: RoadmapDay[] = [
+      {
+        dayIndex: 1,
+        date: "2026-12-03",
+        dayType: "LEARNING",
+        totalMinutes: 120,
+        tasks: [
+          {
+            id: "rm_1",
+            type: "lecture",
+            subject: "Physics",
+            chapter: "Kinematics",
+            chapterId: "ch_kin",
+            lectureNumber: 1,
+            title: "Kinematics — Lecture 1",
+            durationMinutes: 120,
+            plannedDate: "2026-12-03",
+            dayIndex: 1,
+          },
+        ],
+      },
+    ];
+
+    const plan: BacklogPlan = {
+      id: "plan_sync_1",
+      createdAt: "2026-12-03T00:00:00Z",
+      updatedAt: "2026-12-03T00:00:00Z",
+      subjects: [],
+      settings: {
+        startDate: "2026-12-03",
+        deadlineDate: "2026-12-10",
+        capacityMode: "hours",
+        targetDailyMinutes: 240,
+        targetDailyLectures: 2,
+        revisionEnabled: false,
+        revisionAfterEveryNLectures: 6,
+        revisionDurationMinutes: 45,
+        testEnabled: false,
+        testAfterChapterCompletion: false,
+        testDurationMinutes: 90,
+        bufferDays: 0,
+      },
+      metrics: {} as any,
+      roadmap,
+    };
+
+    const pendingTasks: Todo[] = [
+      {
+        id: "pend_old_backlog",
+        text: "Old Backlog Lecture",
+        completed: false,
+        xpReward: 100,
+        type: "Lecture",
+        isBacklogTask: true,
+        dateScheduled: "2026-11-28",
+        calendarEventId: "gcal_old_pending",
+      },
+      {
+        id: "pend_undated_today",
+        text: "Undated Stray Pending Task",
+        completed: false,
+        xpReward: 50,
+        type: "Practice",
+      },
+      {
+        id: "pend_future_outside",
+        text: "Future Personal Exam",
+        completed: false,
+        xpReward: 100,
+        type: "Test",
+        dateScheduled: "2027-01-15",
+      },
+    ];
+
+    const deletedGoogleIds: string[] = [];
+    const res = await syncScheduleWithRoadmap({
+      backlogPlan: plan,
+      todos: [],
+      pendingTasks,
+      hasGoogleAuth: true,
+      todayStr: "2026-12-03",
+      calendarOps: {
+        fetchEvents: async () => [],
+        batchDeleteEvents: async (ids) => {
+          ids.forEach((id) => id && deletedGoogleIds.push(id));
+          return ids.length;
+        },
+        createEventDirect: async (_t, s, e) => ({
+          id: "gcal_created_1",
+          startTime: s.toISOString(),
+          endTime: e.toISOString(),
+        }),
+      },
+      syncOptions: { batchSize: 1, batchDelayMs: 0, retryDelayMs: 0 },
+    });
+
+    expect(res.deletedPendingCount).toBe(2);
+    expect(deletedGoogleIds).toContain("gcal_old_pending");
+
+    const activePending = res.finalPendingTasks.filter((t) => !t.isDeleted);
+    expect(activePending.map((t) => t.id)).toEqual(["pend_future_outside"]);
+  });
+
+  it("keeps Mid-Chapter Practice and Mastery Practice completion states distinct and preserves concurrent sync edits", () => {
+    const roadmap: RoadmapDay[] = [
+      {
+        dayIndex: 1,
+        date: "2026-12-03",
+        dayType: "LEARNING",
+        totalMinutes: 180,
+        tasks: [
+          {
+            id: "rm_mid_p",
+            type: "practice",
+            subject: "Physics",
+            chapter: "Kinematics",
+            chapterId: "ch_kin",
+            title: "Kinematics Mid-Chapter Practice (20 Questions)",
+            durationMinutes: 60,
+            plannedDate: "2026-12-03",
+            dayIndex: 1,
+          },
+          {
+            id: "rm_final_p",
+            type: "practice",
+            subject: "Physics",
+            chapter: "Kinematics",
+            chapterId: "ch_kin",
+            title: "Kinematics Mastery Practice (30 Questions)",
+            durationMinutes: 90,
+            plannedDate: "2026-12-03",
+            dayIndex: 1,
+          },
+        ],
+      },
+    ];
+
+    const existing: Todo[] = [
+      {
+        id: "old_mid",
+        text: "Kinematics Mid-Chapter Practice (20 Questions)",
+        completed: true,
+        xpAwarded: true,
+        xpReward: 90,
+        type: "Practice",
+        subject: "Physics",
+        chapter: "Kinematics",
+        backlogChapterId: "ch_kin",
+        backlogTaskType: "practice",
+        isBacklogTask: true,
+        dateScheduled: "2026-12-03",
+      },
+    ];
+
+    const built = buildTodosFromRoadmapPreservingProgress(roadmap, "plan_p", existing, {
+      todayStr: "2026-12-03",
+      nowMs: 1000,
+    });
+    const mid = built.activeRoadmapTodos.find((t) => t.text.includes("Mid-Chapter"));
+    const final = built.activeRoadmapTodos.find((t) => t.text.includes("Mastery"));
+    expect(mid?.completed).toBe(true);
+    expect(mid?.xpAwarded).toBe(true);
+    expect(final?.completed).toBe(false);
+
+    // Concurrent completion during async Google Calendar sync must be preserved
+    const merged = mergeSyncedTodosWithLatest(
+      [
+        {
+          ...final!,
+          completed: true,
+          xpAwarded: true,
+          updatedAt: 2000,
+        },
+      ],
+      built.syncedTodos,
+      1500
+    );
+    expect(merged.find((t) => String(t.id) === String(final!.id))?.completed).toBe(true);
+  });
+});
+

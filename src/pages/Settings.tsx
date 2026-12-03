@@ -68,6 +68,15 @@ import {
   isInIframe,
 } from "../lib/notifications";
 import { isSensitiveStorageKey } from "../lib/sync/backupSchema";
+import {
+  buildAchievableGoalCards,
+  calculateGoalXpForDailyHours,
+  computeDaysRemaining,
+  computeRequiredDailyHours,
+  findActiveGoalCardId,
+  MAX_ACHIEVABLE_DAILY_HOURS,
+  GoalTierTone,
+} from "../lib/goalPresets";
 
 const Settings = React.memo(function Settings() {
   const {
@@ -489,11 +498,37 @@ const Settings = React.memo(function Settings() {
                   <input
                     type="date"
                     value={class11EndDate ? class11EndDate.split("T")[0] : ""}
-                    onChange={(e) => setClass11EndDate(e.target.value)}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      // Preserve user's selected daily pace tier (or clamp >16h/day) when exam date changes
+                      const prevData = buildAchievableGoalCards(class11EndDate, xp || 0);
+                      const prevActiveId = findActiveGoalCardId(
+                        prevData.cards,
+                        totalXpGoal,
+                        xp || 0,
+                        prevData.daysRemaining
+                      );
+                      const prevActiveCard = prevData.cards.find((c) => c.id === prevActiveId);
+                      setClass11EndDate(nextDate);
+
+                      const nextDays = computeDaysRemaining(nextDate);
+                      if (prevActiveCard) {
+                        setTotalXpGoal(
+                          calculateGoalXpForDailyHours(prevActiveCard.hoursPerDay, nextDays, xp || 0)
+                        );
+                      } else {
+                        const nextReqDaily = computeRequiredDailyHours(totalXpGoal, xp || 0, nextDays);
+                        if (nextReqDaily > MAX_ACHIEVABLE_DAILY_HOURS) {
+                          setTotalXpGoal(
+                            calculateGoalXpForDailyHours(MAX_ACHIEVABLE_DAILY_HOURS, nextDays, xp || 0)
+                          );
+                        }
+                      }
+                    }}
                     className="w-full bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 transition-colors"
                   />
                   <p className="text-[11px] text-slate-400 mt-1 font-mono">
-                    Used to compute required daily study hours based on your target XP goal.
+                    All pace cards below recalculate automatically for your remaining days (capped at 16h/day max).
                   </p>
                 </div>
 
@@ -602,78 +637,188 @@ const Settings = React.memo(function Settings() {
                 <Target className="w-4 h-4" />
               </div>
               <div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  Target Calibrator & Goal Milestones
+                <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
+                  Target Calibrator &amp; Achievable Pace Cards
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                    8h/Day Auto-Paced
+                    Auto-Paced · 16h/d Max
                   </span>
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Select your exam XP benchmark to compute total and daily required hours (based on ~300 XP/hr). The 8 Hours/Day Target automatically calculates the optimal goal until your target date.
+                  Every goal card auto-calculates for your remaining days (~300 XP/hr) so every difficulty stays realistic and achievable (capped at 16h/day max).
                 </p>
               </div>
             </div>
           </div>
 
-          {/* Featured 8h/day Block + Milestone Presets Grid */}
+          {/* Dynamic Achievable Pace Cards */}
           <div className="space-y-4">
             {(() => {
-              const daysRemaining = (() => {
-                if (class11EndDate) {
-                  const end = new Date(class11EndDate).getTime();
-                  if (!isNaN(end) && end > Date.now()) {
-                    return Math.max(1, Math.ceil((end - Date.now()) / (1000 * 3600 * 24)));
-                  }
+              const { daysRemaining, cards, recommendedCard, otherCards } = buildAchievableGoalCards(
+                class11EndDate,
+                xp || 0
+              );
+              const activeCardId = findActiveGoalCardId(cards, totalXpGoal, xp || 0, daysRemaining);
+              const currentRequiredDaily = computeRequiredDailyHours(totalXpGoal, xp || 0, daysRemaining);
+              const exceedsMaxLimit = currentRequiredDaily > MAX_ACHIEVABLE_DAILY_HOURS;
+              const isEightHourSelected = activeCardId === recommendedCard.id;
+
+              const formattedExamDate = class11EndDate
+                ? (() => {
+                    const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(class11EndDate.trim());
+                    const parsed = isDateOnly
+                      ? (() => {
+                          const [y, m, d] = class11EndDate.trim().split("-").map(Number);
+                          return new Date(y, m - 1, d);
+                        })()
+                      : new Date(class11EndDate);
+                    return !isNaN(parsed.getTime())
+                      ? parsed.toLocaleDateString(undefined, {
+                          month: "short",
+                          day: "numeric",
+                          year: "numeric",
+                        })
+                      : "Target Exam Date";
+                  })()
+                : "Target Exam Date";
+
+              const toneStyles: Record<
+                GoalTierTone,
+                {
+                  selectedCard: string;
+                  hoverBorder: string;
+                  diffBadge: string;
+                  tagBadge: string;
+                  accentText: string;
+                  checkRing: string;
                 }
-                return 300;
-              })();
+              > = {
+                sky: {
+                  selectedCard: "bg-sky-500/10 border-sky-500 ring-1 ring-sky-500/30 shadow-sm",
+                  hoverBorder: "hover:border-sky-500/50",
+                  diffBadge: "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30",
+                  tagBadge: "bg-sky-500/10 text-sky-600 dark:text-sky-400",
+                  accentText: "text-sky-600 dark:text-sky-400",
+                  checkRing: "border-sky-500 bg-sky-500 text-white",
+                },
+                cyan: {
+                  selectedCard: "bg-cyan-500/10 border-cyan-500 ring-1 ring-cyan-500/30 shadow-sm",
+                  hoverBorder: "hover:border-cyan-500/50",
+                  diffBadge: "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30",
+                  tagBadge: "bg-cyan-500/10 text-cyan-600 dark:text-cyan-400",
+                  accentText: "text-cyan-600 dark:text-cyan-400",
+                  checkRing: "border-cyan-500 bg-cyan-500 text-white",
+                },
+                emerald: {
+                  selectedCard: "bg-emerald-500/10 border-emerald-500 ring-1 ring-emerald-500/30 shadow-sm",
+                  hoverBorder: "hover:border-emerald-500/50",
+                  diffBadge: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+                  tagBadge: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
+                  accentText: "text-emerald-600 dark:text-emerald-400",
+                  checkRing: "border-emerald-500 bg-emerald-500 text-white",
+                },
+                indigo: {
+                  selectedCard: "bg-indigo-500/10 border-indigo-500 ring-1 ring-indigo-500/30 shadow-sm",
+                  hoverBorder: "hover:border-indigo-500/50",
+                  diffBadge: "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30",
+                  tagBadge: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400",
+                  accentText: "text-indigo-600 dark:text-indigo-400",
+                  checkRing: "border-indigo-500 bg-indigo-500 text-white",
+                },
+                amber: {
+                  selectedCard: "bg-amber-500/10 border-amber-500 ring-1 ring-amber-500/30 shadow-sm",
+                  hoverBorder: "hover:border-amber-500/50",
+                  diffBadge: "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
+                  tagBadge: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
+                  accentText: "text-amber-600 dark:text-amber-400",
+                  checkRing: "border-amber-500 bg-amber-500 text-white",
+                },
+                orange: {
+                  selectedCard: "bg-orange-500/10 border-orange-500 ring-1 ring-orange-500/30 shadow-sm",
+                  hoverBorder: "hover:border-orange-500/50",
+                  diffBadge: "bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/30",
+                  tagBadge: "bg-orange-500/10 text-orange-600 dark:text-orange-400",
+                  accentText: "text-orange-600 dark:text-orange-400",
+                  checkRing: "border-orange-500 bg-orange-500 text-white",
+                },
+                rose: {
+                  selectedCard: "bg-rose-500/10 border-rose-500 ring-1 ring-rose-500/30 shadow-sm",
+                  hoverBorder: "hover:border-rose-500/50",
+                  diffBadge: "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30",
+                  tagBadge: "bg-rose-500/10 text-rose-600 dark:text-rose-400",
+                  accentText: "text-rose-600 dark:text-rose-400",
+                  checkRing: "border-rose-500 bg-rose-500 text-white",
+                },
+              };
 
-              const eightHourGoalVal = Math.round(daysRemaining * 8 * 300 + Math.max(0, xp || 0));
-              const eightHourTotalHours = daysRemaining * 8;
-              const isEightHourSelected = totalXpGoal === eightHourGoalVal;
-
-              const presetGoals = [100000, 500000, 600000, 650000, 700000, 800000, 1000000];
+              const selectPaceCard = (goalXpVal: number) => {
+                setTotalXpGoal(goalXpVal);
+                setDailyTarget((prev) => (prev && prev <= 500 ? prev : 100));
+              };
 
               return (
                 <>
-                  {/* Primary 8-Hour Goal Block */}
+                  {/* Alert if legacy saved goal exceeds realistic 16h/day ceiling */}
+                  {exceedsMaxLimit && (
+                    <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5 text-xs">
+                        <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+                        <div>
+                          <span className="font-bold text-rose-700 dark:text-rose-300">
+                            Current goal requires {currentRequiredDaily.toFixed(1)} h/day ({Math.round(totalXpGoal / 1000).toLocaleString()}k XP)
+                          </span>
+                          <p className="text-slate-600 dark:text-slate-400 mt-0.5">
+                            That exceeds the practical {MAX_ACHIEVABLE_DAILY_HOURS}h/day human limit. Choose any realistic pace card below to recalibrate.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => selectPaceCard(recommendedCard.goalXp)}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap cursor-pointer shrink-0 transition"
+                      >
+                        Switch to 8h/Day
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Primary Featured 8-Hour Goal Card */}
                   <div
-                    onClick={() => {
-                      setTotalXpGoal(eightHourGoalVal);
-                      setDailyTarget((prev) => (prev && prev <= 500 ? prev : 100));
-                    }}
+                    onClick={() => selectPaceCard(recommendedCard.goalXp)}
                     className={`p-4 md:p-5 rounded-2xl border transition-all cursor-pointer flex flex-col md:flex-row md:items-center justify-between gap-4 ${
                       isEightHourSelected
                         ? "bg-gradient-to-r from-emerald-500/15 via-teal-500/10 to-cyan-500/15 border-emerald-500 text-slate-900 dark:text-white shadow-md ring-2 ring-emerald-500/30"
                         : "bg-slate-50/80 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 hover:border-emerald-500/50 text-slate-700 dark:text-slate-300"
                     }`}
                   >
-                    <div className="flex items-center gap-3.5">
-                      <div className={`p-3 rounded-xl ${isEightHourSelected ? "bg-emerald-500 text-white" : "bg-emerald-500/10 text-emerald-500"}`}>
+                    <div className="flex items-start sm:items-center gap-3.5">
+                      <div className={`p-3 rounded-xl shrink-0 ${isEightHourSelected ? "bg-emerald-500 text-white" : "bg-emerald-500/10 text-emerald-500"}`}>
                         <Zap className="w-5 h-5" />
                       </div>
                       <div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-sm md:text-base font-black tracking-tight text-slate-900 dark:text-white">
-                            8 Hours / Day Target (Recommended)
+                            {recommendedCard.title} Target
                           </span>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
-                            Auto-Calibrated
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                            {recommendedCard.difficultyLabel}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-500/15 text-teal-700 dark:text-teal-300">
+                            {recommendedCard.motivationTag}
                           </span>
                         </div>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          Calculated for {daysRemaining} days remaining until {class11EndDate ? new Date(class11EndDate).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "Target Exam Date"} at 8h/day (2,400 XP/d)
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                          Calibrated for {daysRemaining} days remaining until {formattedExamDate} at 8.0 h/day ({recommendedCard.dailyXp.toLocaleString()} XP/d). {recommendedCard.subtitle}
                         </p>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-4 self-end md:self-auto">
+                    <div className="flex items-center gap-4 self-end md:self-auto shrink-0">
                       <div className="text-right">
                         <div className="text-lg md:text-xl font-black font-mono text-emerald-600 dark:text-emerald-400">
-                          {(eightHourGoalVal / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })}k XP
+                          {(recommendedCard.goalXp / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })}k XP
                         </div>
                         <div className="text-xs font-bold text-slate-500 dark:text-slate-400 font-mono">
-                          {eightHourTotalHours}h total (8.0 h/d)
+                          {recommendedCard.totalHoursRemaining.toLocaleString()}h total (8.0 h/d)
                         </div>
                       </div>
                       <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${isEightHourSelected ? "border-emerald-500 bg-emerald-500 text-white" : "border-slate-300 dark:border-slate-700"}`}>
@@ -682,38 +827,69 @@ const Settings = React.memo(function Settings() {
                     </div>
                   </div>
 
-                  {/* Standard Milestone Blocks */}
+                  {/* Achievable Difficulty Pace Cards (4h to 16h/day Max) */}
                   <div>
-                    <div className="text-xs font-mono font-bold uppercase text-slate-400 dark:text-slate-500 mb-2">
-                      Or Select Fixed Milestone:
+                    <div className="flex items-center justify-between flex-wrap gap-2 mb-2.5">
+                      <span className="text-xs font-mono font-bold uppercase text-slate-400 dark:text-slate-500">
+                        Or Choose Your Achievable Difficulty Pace ({daysRemaining} Days Left):
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
+                        Active Pace: <strong className={exceedsMaxLimit ? "text-rose-500" : "text-emerald-600 dark:text-emerald-400"}>{currentRequiredDaily.toFixed(1)} h/d</strong> · Max Cap: {MAX_ACHIEVABLE_DAILY_HOURS} h/d
+                      </span>
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
-                      {presetGoals.map((goalVal) => {
-                        const remainingXp = Math.max(0, goalVal - (xp || 0));
-                        const totalHours = Math.ceil(remainingXp / 300);
-                        const daily = (totalHours / daysRemaining).toFixed(1);
-                        const dailyHoursStr = `${daily} h/d`;
-                        const isSelected = totalXpGoal === goalVal;
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {otherCards.map((card) => {
+                        const isSelected = activeCardId === card.id;
+                        const style = toneStyles[card.tone];
 
                         return (
                           <button
-                            key={goalVal}
+                            key={card.id}
                             type="button"
-                            onClick={() => setTotalXpGoal(goalVal)}
-                            className={`p-3.5 rounded-xl text-left border transition-all cursor-pointer ${
+                            onClick={() => selectPaceCard(card.goalXp)}
+                            className={`p-4 rounded-xl text-left border transition-all cursor-pointer flex flex-col justify-between gap-3 ${
                               isSelected
-                                ? "bg-emerald-500/10 border-emerald-500 text-emerald-600 dark:text-emerald-400 shadow-sm ring-1 ring-emerald-500/30"
-                                : "bg-slate-50 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 hover:border-emerald-500/40 text-slate-700 dark:text-slate-300"
+                                ? style.selectedCard
+                                : `bg-slate-50/80 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 ${style.hoverBorder} text-slate-700 dark:text-slate-300`
                             }`}
                           >
-                            <div className="text-xs font-black font-mono tracking-tight">
-                              {goalVal / 1000}k XP
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide border ${style.diffBadge}`}>
+                                    {card.difficultyLabel}
+                                  </span>
+                                  <span className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${style.tagBadge}`}>
+                                    {card.motivationTag}
+                                  </span>
+                                </div>
+                                <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${isSelected ? style.checkRing : "border-slate-300 dark:border-slate-700"}`}>
+                                  {isSelected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                                </div>
+                              </div>
+
+                              <div className="flex items-baseline justify-between gap-2 pt-0.5">
+                                <span className="text-base font-black tracking-tight text-slate-900 dark:text-white font-mono">
+                                  {card.hoursPerDay.toFixed(1)} h/day
+                                </span>
+                                <span className={`text-sm font-black font-mono ${style.accentText}`}>
+                                  {(card.goalXp / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })}k XP
+                                </span>
+                              </div>
+
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                                {card.subtitle}
+                              </p>
                             </div>
-                            <div className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mt-1 font-mono">
-                              {totalHours}h total
-                            </div>
-                            <div className="text-[10px] text-slate-400 mt-1 font-mono">
-                              {dailyHoursStr}
+
+                            <div className="flex items-center justify-between pt-2 border-t border-slate-200/70 dark:border-slate-800/80 text-[11px] font-mono">
+                              <span className="font-bold text-slate-600 dark:text-slate-300">
+                                {card.totalHoursRemaining.toLocaleString()}h total
+                              </span>
+                              <span className="text-slate-400 dark:text-slate-500">
+                                {card.dailyXp.toLocaleString()} XP/d
+                              </span>
                             </div>
                           </button>
                         );

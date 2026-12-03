@@ -178,6 +178,8 @@ export function StudyCalendar({
   const {
     todos,
     setTodos,
+    pendingTasks,
+    setPendingTasks,
     notifyCalendarMutation,
     syllabus,
     xpGainedToday,
@@ -750,8 +752,8 @@ export function StudyCalendar({
   const [unsyncedChanges, setUnsyncedChanges] = useState(false);
 
   const ensureCalendarAuth = async (): Promise<boolean> => {
-    let token = getAccessTokenSync();
-    if (!token && auth.currentUser) {
+    let token = await getAccessToken();
+    if (!token) {
       try {
         token = await refreshGoogleToken();
       } catch (e) {
@@ -819,6 +821,7 @@ export function StudyCalendar({
         const result = await syncScheduleWithRoadmap({
           backlogPlan,
           todos,
+          pendingTasks,
           hasGoogleAuth: hasAuth,
         });
 
@@ -827,7 +830,11 @@ export function StudyCalendar({
           mergedFinalTodos = mergeSyncedTodosWithLatest(latest, result.finalTodos, syncStartedAtMs);
           return mergedFinalTodos;
         });
-        await saveStateToCloudNow({ todos: mergedFinalTodos });
+        setPendingTasks(result.finalPendingTasks);
+        await saveStateToCloudNow({
+          todos: mergedFinalTodos,
+          pendingTasks: result.finalPendingTasks,
+        });
 
         if (hasAuth) {
           if (result.abortedDueToFetchError) {

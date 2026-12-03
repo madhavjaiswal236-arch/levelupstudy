@@ -351,13 +351,23 @@ const Profile = React.memo(function Profile() {
         const result = await syncScheduleWithRoadmap({
           backlogPlan,
           todos,
+          pendingTasks,
           hasGoogleAuth: Boolean(token),
         });
         setTodos(result.finalTodos);
-        await saveStateToCloudNow({ todos: result.finalTodos });
+        setPendingTasks(result.finalPendingTasks);
+        await saveStateToCloudNow({
+          todos: result.finalTodos,
+          pendingTasks: result.finalPendingTasks,
+        });
 
         if (!token) {
           showToast("Schedule synced strictly to your roadmap locally!", "success");
+        } else if (result.abortedDueToFetchError) {
+          showToast(
+            result.fetchError || "Synced locally, but Google Calendar could not be reached. Please reconnect or retry.",
+            "error"
+          );
         } else if (result.failedGoogleCount > 0) {
           showToast(`Synced ${result.createdGoogleCount + result.keptGoogleCount}/${result.roadmapTaskCount} events (${result.failedGoogleCount} rate-limited — click Sync again to finish).`, "error");
         } else {
