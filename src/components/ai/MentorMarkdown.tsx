@@ -146,10 +146,13 @@ export const MentorMarkdown: React.FC<MentorMarkdownProps> = React.memo(({ conte
     if (headingMatch) {
       const level = headingMatch[1].length;
       const text = headingMatch[2];
-      const cls =
-        level <= 2
+      const cls = compact
+        ? level <= 2
           ? 'text-sm font-bold text-slate-900 dark:text-white mt-3 first:mt-0 mb-1'
-          : 'text-xs font-bold text-slate-900 dark:text-slate-100 mt-2.5 first:mt-0 mb-1';
+          : 'text-xs font-bold text-slate-900 dark:text-slate-100 mt-2.5 first:mt-0 mb-1'
+        : level <= 2
+          ? 'text-base font-bold text-slate-900 dark:text-white mt-5 first:mt-0 mb-1.5 tracking-tight'
+          : 'text-sm font-semibold text-slate-900 dark:text-slate-100 mt-4 first:mt-0 mb-1';
       blocks.push(
         <div key={`h_${blockKey++}`} className={cls}>
           {renderInline(text)}
@@ -192,9 +195,9 @@ export const MentorMarkdown: React.FC<MentorMarkdownProps> = React.memo(({ conte
         i++;
       }
       blocks.push(
-        <ul key={`ul_${blockKey++}`} className="my-1.5 pl-4 space-y-1 list-disc marker:text-cyan-500">
+        <ul key={`ul_${blockKey++}`} className="my-2 pl-5 space-y-1.5 list-disc marker:text-slate-400 dark:marker:text-slate-500">
           {items.map((item, idx) => (
-            <li key={idx} className={compact ? 'text-xs leading-relaxed' : 'text-[13px] leading-relaxed'}>
+            <li key={idx} className={compact ? 'text-xs leading-relaxed' : 'text-sm md:text-[15px] leading-relaxed'}>
               {renderInline(item)}
             </li>
           ))}
@@ -211,9 +214,9 @@ export const MentorMarkdown: React.FC<MentorMarkdownProps> = React.memo(({ conte
         i++;
       }
       blocks.push(
-        <ol key={`ol_${blockKey++}`} className="my-1.5 pl-4 space-y-1 list-decimal marker:text-cyan-600 dark:marker:text-cyan-400 marker:font-mono marker:font-semibold">
+        <ol key={`ol_${blockKey++}`} className="my-2 pl-5 space-y-1.5 list-decimal marker:text-slate-500 dark:marker:text-slate-400 marker:font-mono marker:font-semibold">
           {items.map((item, idx) => (
-            <li key={idx} className={compact ? 'text-xs leading-relaxed' : 'text-[13px] leading-relaxed'}>
+            <li key={idx} className={compact ? 'text-xs leading-relaxed' : 'text-sm md:text-[15px] leading-relaxed'}>
               {renderInline(item)}
             </li>
           ))}
@@ -234,7 +237,7 @@ export const MentorMarkdown: React.FC<MentorMarkdownProps> = React.memo(({ conte
       i++;
     }
     blocks.push(
-      <p key={`p_${blockKey++}`} className={compact ? 'text-xs leading-relaxed my-1.5 first:mt-0 last:mb-0' : 'text-[13.5px] leading-relaxed my-2 first:mt-0 last:mb-0'}>
+      <p key={`p_${blockKey++}`} className={compact ? 'text-xs leading-relaxed my-1.5 first:mt-0 last:mb-0' : 'text-sm md:text-[15px] leading-7 my-2.5 first:mt-0 last:mb-0'}>
         {renderInline(paraLines.join(' '))}
       </p>,
     );

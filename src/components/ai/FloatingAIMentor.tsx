@@ -1,26 +1,24 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowUp,
   BrainCircuit,
   Check,
   Copy,
-  History,
+  GripHorizontal,
   KeyRound,
   Loader2,
-  Maximize2,
-  Minimize2,
+  Menu,
+  MessageSquare,
   Plus,
   RotateCcw,
-  Send,
   Settings as SettingsIcon,
   Trash2,
   X,
-  AlertTriangle,
-  GripHorizontal,
 } from 'lucide-react';
-import {
-  AI_FAB_POSITION_STORAGE,
-} from '../../lib/ai/aiConfigStore';
+import { AI_FAB_POSITION_STORAGE } from '../../lib/ai/aiConfigStore';
 import {
   AiChatMessage,
   AiChatThread,
@@ -43,7 +41,7 @@ interface FloatingAIMentorProps {
   hidden?: boolean;
 }
 
-const FAB_SIZE = 56;
+const FAB_SIZE = 54;
 const EDGE_MARGIN = 14;
 const DRAG_THRESHOLD_PX = 6;
 
@@ -93,10 +91,9 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
   const aiStatus = useAiMentorStatus();
 
   const [isOpen, setIsOpen] = useState(false);
-  const [isExpanded, setIsExpanded] = useState(false);
-  const [showThreads, setShowThreads] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
-  // Draggable FAB coordinates
+  // Draggable floating icon coordinates
   const [fabPos, setFabPos] = useState<FabPosition>(() => loadSavedFabPosition());
   const [isDragging, setIsDragging] = useState(false);
   const dragStateRef = useRef<{
@@ -133,7 +130,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
   const activeThread = threads.find((t) => t.id === activeThreadId) || null;
   const activeMessages = activeThread?.messages || [];
 
-  // Re-clamp FAB on viewport resize
+  // Re-clamp floating icon on viewport resize
   useEffect(() => {
     const onResize = () => {
       setFabPos((prev) => clampPosition(prev));
@@ -141,6 +138,24 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  // Lock background page scroll while full-page AI Mentor is open
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen]);
+
+  // Auto-resize composer textarea cleanly
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [inputText, isOpen]);
 
   // Scroll to bottom when messages update or chat opens
   useEffect(() => {
@@ -152,17 +167,21 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
     }
   }, [isOpen, activeMessages.length, isSending]);
 
-  // Close with Escape
+  // Close full-page workspace on Escape
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setIsOpen(false);
+        if (mobileSidebarOpen) {
+          setMobileSidebarOpen(false);
+        } else {
+          setIsOpen(false);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen]);
+  }, [isOpen, mobileSidebarOpen]);
 
   const sendPrompt = useCallback(
     async (rawPrompt: string, targetThreadId?: string) => {
@@ -189,8 +208,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
         createdAt: Date.now(),
       };
 
-      const existingMessages =
-        threads.find((t) => t.id === threadId)?.messages || [];
+      const existingMessages = threads.find((t) => t.id === threadId)?.messages || [];
       const updatedThreads = appendMessageToThread(threads, threadId, userMessage);
       setThreads(updatedThreads);
       setActiveThreadId(threadId);
@@ -219,18 +237,17 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
     [activeThreadId, aiStatus.hasKey, aiStatus.isActive, isSending, snapshot, threads],
   );
 
-  // Listen to global deep-link event ("Ask Mentor" button on Dashboard / CoachAnalysisModal)
+  // Listen to global deep-link event from Dashboard / CoachAnalysisModal
   useEffect(() => {
     const handleOpenEvent = (evt: Event) => {
       const custom = evt as CustomEvent<{ prompt?: string; autoSend?: boolean }>;
       setIsOpen(true);
-      setShowThreads(false);
+      setMobileSidebarOpen(false);
       const prompt = custom.detail?.prompt;
       if (prompt) {
         if (aiStatus.isActive && custom.detail?.autoSend !== false) {
           const fresh = createNewThread();
           setActiveThreadId(fresh.id);
-          // Slight defer so state settles cleanly
           setTimeout(() => {
             sendPrompt(prompt, fresh.id);
           }, 80);
@@ -244,7 +261,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
     return () => window.removeEventListener('open-ai-mentor-chat', handleOpenEvent);
   }, [aiStatus.isActive, sendPrompt]);
 
-  // Pointer drag handlers for the floating button
+  // Pointer drag handlers for the floating launcher icon
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -301,7 +318,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
         // ignore
       }
     } else {
-      setIsOpen((prev) => !prev);
+      setIsOpen(true);
       setTimeout(() => textareaRef.current?.focus(), 120);
     }
   };
@@ -309,7 +326,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
   const handleNewThread = () => {
     const fresh = createNewThread();
     setActiveThreadId(fresh.id);
-    setShowThreads(false);
+    setMobileSidebarOpen(false);
     setChatError(null);
     setTimeout(() => textareaRef.current?.focus(), 60);
   };
@@ -327,7 +344,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
     const next = clearAllChatThreads();
     setThreads(next);
     setActiveThreadId(createNewThread().id);
-    setShowThreads(false);
+    setMobileSidebarOpen(false);
   };
 
   const handleCopyMessage = async (msg: AiChatMessage) => {
@@ -365,294 +382,347 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
   const offlineSnapshotSummary = buildOfflineFallbackBriefing(snapshot);
   const rm = snapshot.raceMetrics;
 
+  const renderSidebarContent = () => (
+    <div className="flex flex-col h-full">
+      <div className="p-4 border-b border-slate-200 dark:border-slate-800/90 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={handleNewThread}
+          className="flex-1 h-10 px-3.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-slate-100 text-xs font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+        >
+          <Plus className="w-4 h-4 shrink-0" />
+          New Session
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileSidebarOpen(false)}
+          aria-label="Close history drawer"
+          className="md:hidden h-10 w-10 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0 cursor-pointer"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-3 space-y-1">
+        <div className="px-2 py-1.5 flex items-center justify-between">
+          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Conversations ({threads.length})
+          </span>
+          {threads.length > 0 && (
+            <button
+              type="button"
+              onClick={handleClearAllThreads}
+              className="text-xs text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 transition-colors cursor-pointer"
+            >
+              Clear all
+            </button>
+          )}
+        </div>
+
+        {threads.length === 0 ? (
+          <div className="px-3 py-8 text-center">
+            <MessageSquare className="w-5 h-5 text-slate-400 mx-auto mb-2" />
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Your coaching chats will appear here automatically.
+            </p>
+          </div>
+        ) : (
+          threads.map((thread) => {
+            const isCurrent = thread.id === activeThreadId;
+            return (
+              <div
+                key={thread.id}
+                onClick={() => {
+                  setActiveThreadId(thread.id);
+                  setMobileSidebarOpen(false);
+                  setChatError(null);
+                }}
+                className={`group px-3 py-2.5 rounded-xl cursor-pointer flex items-center justify-between gap-2 transition-colors ${
+                  isCurrent
+                    ? 'bg-slate-200/80 dark:bg-slate-800/90 text-slate-950 dark:text-white'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900/90'
+                }`}
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-medium truncate leading-snug">{thread.title}</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                    {thread.messages.length} msgs · {new Date(thread.updatedAt).toLocaleDateString()}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => handleDeleteThread(thread.id, e)}
+                  aria-label="Delete conversation"
+                  className="p-1.5 rounded-lg text-slate-400 opacity-70 md:opacity-0 md:group-hover:opacity-100 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-all shrink-0 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      <div className="p-4 border-t border-slate-200 dark:border-slate-800/90 space-y-2.5">
+        <button
+          type="button"
+          onClick={() => {
+            setIsOpen(false);
+            setMobileSidebarOpen(false);
+            onOpenSettings();
+          }}
+          className="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-between transition-colors cursor-pointer"
+        >
+          <span className="flex items-center gap-2">
+            <SettingsIcon className="w-3.5 h-3.5 text-slate-500" />
+            Gemini API Key
+          </span>
+          <span className={aiStatus.isActive ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-amber-600 dark:text-amber-400 font-medium'}>
+            {aiStatus.isActive ? 'Active' : 'Setup'}
+          </span>
+        </button>
+        <p className="text-[11px] text-slate-500 dark:text-slate-500 leading-relaxed">
+          Stored privately on this device only. Never synced to cloud backups.
+        </p>
+      </div>
+    </div>
+  );
+
   return createPortal(
     <>
-      {/* Draggable Floating AI Mentor Launcher */}
-      <button
-        type="button"
-        data-no-swipe="true"
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        aria-label={isOpen ? 'Close AI Mentor chat' : 'Open AI Mentor chat (drag to reposition)'}
-        title="AI Mentor — Click to chat, drag to move anywhere"
-        style={{
-          transform: `translate3d(${fabPos.x}px, ${fabPos.y}px, 0)`,
-          touchAction: 'none',
-        }}
-        className={`fixed top-0 left-0 z-[9980] w-14 h-14 rounded-2xl flex flex-col items-center justify-center border shadow-lg select-none transition-shadow ${
-          isDragging
-            ? 'cursor-grabbing scale-105 shadow-2xl ring-2 ring-cyan-500/50'
-            : 'cursor-grab hover:shadow-xl'
-        } ${
-          isOpen
-            ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 border-slate-700 dark:border-slate-300'
-            : 'bg-slate-950 dark:bg-slate-900 text-cyan-400 border-cyan-500/40 hover:border-cyan-400'
-        }`}
-      >
-        {isOpen ? (
-          <X className="w-6 h-6" />
-        ) : (
-          <>
-            <BrainCircuit className="w-6 h-6" />
-            <GripHorizontal className="w-3.5 h-2.5 opacity-55 mt-0.5" />
-          </>
-        )}
-      </button>
+      {/* Draggable Floating AI Mentor Icon (hidden while full-page chat is open) */}
+      {!isOpen && (
+        <button
+          type="button"
+          data-no-swipe="true"
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          aria-label="Open AI Mentor (drag to reposition)"
+          title="AI Mentor — Click to open full-page chat, drag to move anywhere"
+          style={{
+            transform: `translate3d(${fabPos.x}px, ${fabPos.y}px, 0)`,
+            touchAction: 'none',
+          }}
+          className={`fixed top-0 left-0 z-[9980] w-[54px] h-[54px] rounded-2xl flex flex-col items-center justify-center border shadow-lg select-none transition-shadow bg-slate-950 dark:bg-slate-900 text-cyan-400 border-slate-800 dark:border-cyan-500/35 hover:border-cyan-400/70 ${
+            isDragging
+              ? 'cursor-grabbing scale-105 shadow-2xl ring-2 ring-cyan-500/40'
+              : 'cursor-grab hover:shadow-xl'
+          }`}
+        >
+          <BrainCircuit className="w-5 h-5" />
+          <GripHorizontal className="w-3.5 h-2.5 opacity-50 mt-0.5" />
+        </button>
+      )}
 
-      {/* AI Mentor Chat Workspace */}
+      {/* Full-Page AI Mentor Workspace */}
       {isOpen && (
         <div
           data-no-swipe="true"
-          className={`fixed z-[9985] flex flex-col overflow-hidden bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 shadow-2xl transition-all duration-200 ${
-            isExpanded
-              ? 'inset-3 md:inset-auto md:right-6 md:bottom-24 md:w-[680px] md:h-[min(86dvh,780px)] rounded-2xl'
-              : 'inset-x-2.5 bottom-20 top-12 md:inset-auto md:right-6 md:bottom-24 md:w-[440px] md:h-[min(80dvh,680px)] rounded-2xl'
-          }`}
+          role="dialog"
+          aria-modal="true"
+          aria-label="AI Mentor Full-Page Workspace"
+          className="fixed inset-0 z-[9985] flex w-screen h-[100dvh] bg-white dark:bg-black text-slate-900 dark:text-slate-100 overflow-hidden"
         >
-          {/* Top Bar */}
-          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/90 flex items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-cyan-600/10 border border-cyan-500/30 text-cyan-600 dark:text-cyan-400 flex items-center justify-center shrink-0">
-                <BrainCircuit className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-sm font-bold text-slate-900 dark:text-white leading-tight truncate">
-                  AI Mentor
-                </h2>
-                <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                  <span className={aiStatus.isActive ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-amber-600 dark:text-amber-400 font-medium'}>
-                    {aiStatus.isActive ? 'Gemini Connected' : 'Setup Needed'}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>Local Private History</span>
+          {/* Desktop Left History Sidebar */}
+          <aside className="hidden md:flex w-[272px] shrink-0 flex-col bg-slate-50/90 dark:bg-slate-950 border-r border-slate-200 dark:border-slate-800/90">
+            {renderSidebarContent()}
+          </aside>
+
+          {/* Mobile History Drawer */}
+          {mobileSidebarOpen && (
+            <div className="fixed inset-0 z-30 md:hidden flex">
+              <div
+                onClick={() => setMobileSidebarOpen(false)}
+                className="fixed inset-0 bg-black/50 backdrop-blur-xs"
+              />
+              <aside className="relative z-10 w-[280px] max-w-[85vw] h-full bg-slate-50 dark:bg-slate-950 border-r border-slate-200 dark:border-slate-800 flex flex-col">
+                {renderSidebarContent()}
+              </aside>
+            </div>
+          )}
+
+          {/* Main Full-Page Chat Column */}
+          <div className="flex-1 flex flex-col min-w-0 h-full bg-white dark:bg-black">
+            {/* Clean Single-Row Top Bar */}
+            <header className="h-14 px-4 md:px-6 border-b border-slate-200 dark:border-slate-800/90 flex items-center justify-between gap-4 shrink-0 bg-white/95 dark:bg-black/95">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setIsOpen(false)}
+                  className="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Back
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setMobileSidebarOpen(true)}
+                  aria-label="Open chat history"
+                  className="md:hidden h-9 w-9 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-900 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <Menu className="w-4 h-4" />
+                </button>
+
+                <div className="hidden sm:block h-5 w-px bg-slate-200 dark:bg-slate-800 shrink-0" />
+
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                    <BrainCircuit className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h1 className="text-sm font-bold text-slate-900 dark:text-white leading-tight truncate">
+                      AI Mentor
+                    </h1>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      <span className={aiStatus.isActive ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-amber-600 dark:text-amber-400 font-medium'}>
+                        {aiStatus.isActive ? 'Gemini Connected' : 'Setup Needed'}
+                      </span>
+                      <span aria-hidden="true" className="mx-1.5">·</span>
+                      <span>Private Local History</span>
+                    </p>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowThreads((s) => !s)}
-                title="Chat history"
-                className={`p-2 rounded-lg text-xs transition-colors cursor-pointer ${
-                  showThreads
-                    ? 'bg-cyan-600 text-white'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <History className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={handleNewThread}
-                title="New chat"
-                className="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsExpanded((e) => !e)}
-                title={isExpanded ? 'Compact size' : 'Expand workspace'}
-                className="hidden md:flex p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-              >
-                {isExpanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsOpen(false)}
-                aria-label="Close AI Mentor"
-                className="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Live Connected Telemetry Strip */}
-          <div className="px-4 py-2 border-b border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-950 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums overflow-x-auto shrink-0">
-            <div className="flex items-center gap-2 whitespace-nowrap">
-              <span>{rm.daysRemaining}d left</span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Pace {rm.avgDailyHours7d}h/{rm.requiredDailyHours}h
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>Syllabus {snapshot.syllabusSummary.overallCompletionPct}%</span>
-              <span aria-hidden="true">·</span>
-              <span>{snapshot.tasksSummary.pendingToday.length} pending</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setIsOpen(false);
-                onOpenSettings();
-              }}
-              className="text-cyan-600 dark:text-cyan-400 hover:underline font-sans font-medium whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
-            >
-              <SettingsIcon className="w-3 h-3" />
-              Key
-            </button>
-          </div>
-
-          {/* Main Body: Threads Drawer OR Active Conversation */}
-          <div className="flex-1 min-h-0 flex relative overflow-hidden">
-            {showThreads ? (
-              <div className="flex-1 flex flex-col p-4 overflow-y-auto bg-slate-50/50 dark:bg-slate-950">
-                <div className="flex items-center justify-between gap-2 mb-3">
-                  <div>
-                    <h3 className="text-xs font-bold text-slate-900 dark:text-white">
-                      Local Chat History ({threads.length})
-                    </h3>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Stored privately on this device only.
-                    </p>
-                  </div>
-                  {threads.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleClearAllThreads}
-                      className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                    >
-                      Clear All
-                    </button>
-                  )}
-                </div>
-
-                {threads.length === 0 ? (
-                  <div className="flex-1 flex flex-col items-center justify-center text-center py-10 px-4">
-                    <History className="w-8 h-8 text-slate-400 mb-2" />
-                    <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                      No saved conversations yet
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                      Start chatting about your performance, tasks, or syllabus doubts and threads will appear here.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={handleNewThread}
-                      className="mt-4 px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold cursor-pointer"
-                    >
-                      Start New Session
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    {threads.map((thread) => {
-                      const isCurrent = thread.id === activeThreadId;
-                      return (
-                        <div
-                          key={thread.id}
-                          onClick={() => {
-                            setActiveThreadId(thread.id);
-                            setShowThreads(false);
-                            setChatError(null);
-                          }}
-                          className={`group p-3 rounded-xl border cursor-pointer flex items-center justify-between gap-2 transition-colors ${
-                            isCurrent
-                              ? 'bg-cyan-500/10 border-cyan-500/40 text-slate-900 dark:text-white'
-                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-700 text-slate-700 dark:text-slate-200'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold truncate">{thread.title}</p>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                              {thread.messages.length} msgs · {new Date(thread.updatedAt).toLocaleDateString()}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={(e) => handleDeleteThread(thread.id, e)}
-                            aria-label="Delete thread"
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors shrink-0 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleNewThread}
+                  className="md:hidden h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  New
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsOpen(false)}
+                  aria-label="Close AI Mentor"
+                  className="h-9 w-9 rounded-xl text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-900 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-            ) : (
-              <div className="flex-1 flex flex-col min-h-0">
-                {/* Scrollable Messages Area */}
-                <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
-                  {!aiStatus.isActive && activeMessages.length === 0 ? (
-                    <div className="space-y-4 py-2">
-                      <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
-                        <div className="flex items-start gap-2.5">
-                          <KeyRound className="w-5 h-5 text-cyan-600 dark:text-cyan-400 shrink-0 mt-0.5" />
-                          <div>
-                            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                              {aiStatus.hasKey ? 'AI Mentor is Paused' : 'Connect Your Gemini API Key'}
-                            </h3>
-                            <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                              Enter your own Gemini API key in Settings to unlock live David Goggins performance coaching, full telemetry diagnostics, and interactive JEE syllabus Q&amp;A.
-                            </p>
-                          </div>
-                        </div>
+            </header>
+
+            {/* Quiet Unboxed Live Telemetry Bar */}
+            <div className="px-4 md:px-6 py-2 border-b border-slate-200/80 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-950/70 flex items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums overflow-x-auto shrink-0">
+              <div className="flex items-center gap-2.5 whitespace-nowrap">
+                <span className="text-slate-700 dark:text-slate-300 font-medium">{rm.daysRemaining}d left</span>
+                <span aria-hidden="true">·</span>
+                <span>Pace {rm.avgDailyHours7d}h / {rm.requiredDailyHours}h</span>
+                <span aria-hidden="true">·</span>
+                <span>Syllabus {snapshot.syllabusSummary.overallCompletionPct}%</span>
+                <span aria-hidden="true">·</span>
+                <span>{snapshot.tasksSummary.pendingToday.length} pending today</span>
+                <span aria-hidden="true">·</span>
+                <span>{snapshot.backlogSummary.backlogTasksPending} backlog</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsOpen(false);
+                  onOpenSettings();
+                }}
+                className="font-sans text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              >
+                API Settings
+              </button>
+            </div>
+
+            {/* Spacious Centered Conversation Canvas */}
+            <main className="flex-1 overflow-y-auto">
+              <div className="max-w-3xl mx-auto px-4 md:px-8 py-6 md:py-10 space-y-6">
+                {!aiStatus.isActive && activeMessages.length === 0 ? (
+                  <div className="space-y-6 pt-4">
+                    <div className="space-y-2">
+                      <h2 className="text-2xl md:text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
+                        {aiStatus.hasKey ? 'AI Mentor is currently paused' : 'Connect your Gemini API key'}
+                      </h2>
+                      <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
+                        Add your own Gemini API key in Settings to unlock full-page David Goggins performance coaching, live telemetry analysis across all 80+ metrics, and interactive JEE syllabus Q&amp;A.
+                      </p>
+                      <div className="pt-2">
                         <button
                           type="button"
                           onClick={() => {
                             setIsOpen(false);
                             onOpenSettings();
                           }}
-                          className="w-full py-2.5 px-4 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold transition-colors cursor-pointer"
+                          className="h-10 px-5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-slate-100 text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
                         >
-                          Open Settings to Connect Key
+                          <KeyRound className="w-4 h-4" />
+                          Open Settings
                         </button>
                       </div>
+                    </div>
 
-                      {/* Offline Mentor Snapshot Always Available */}
-                      <div className="p-4 rounded-2xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
-                        <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                          Offline Mentor Snapshot (Live Fallback)
-                        </div>
-                        <p className="text-xs font-bold text-slate-900 dark:text-white">
-                          {offlineSnapshotSummary.headline}
-                        </p>
-                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                          {offlineSnapshotSummary.racePosition}
-                        </p>
-                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                          {offlineSnapshotSummary.priorityDiagnosis}
-                        </p>
+                    <div className="pt-6 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                        Offline Mentor Snapshot
+                      </p>
+                      <p className="text-base font-semibold text-slate-900 dark:text-white">
+                        {offlineSnapshotSummary.headline}
+                      </p>
+                      <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {offlineSnapshotSummary.racePosition}
+                      </p>
+                      <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {offlineSnapshotSummary.priorityDiagnosis}
+                      </p>
+                    </div>
+                  </div>
+                ) : activeMessages.length === 0 ? (
+                  <div className="space-y-8 pt-6 md:pt-12">
+                    <div className="space-y-2.5">
+                      <h2 className="text-2xl md:text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
+                        Own the mirror. Ask anything.
+                      </h2>
+                      <p className="text-sm md:text-[15px] text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
+                        Connected live to your XP, study history, 80+ offline cognitive telemetry signals, syllabus mastery, pending tasks, and Tracker 360 backlog. Ask for an honest audit of your race position or drill into any JEE topic.
+                      </p>
+                    </div>
+
+                    <div className="space-y-3">
+                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                        Suggested from your live performance
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            sendPrompt(
+                              'Give me my complete daily briefing: where I stand in my exam race, my #1 mistake right now, and a concrete step-by-step battle plan for today.',
+                            )
+                          }
+                          className="text-left p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 hover:border-slate-400 dark:hover:border-slate-600 text-sm text-slate-800 dark:text-slate-200 leading-snug transition-colors cursor-pointer sm:col-span-2"
+                        >
+                          <span className="font-semibold text-slate-950 dark:text-white block mb-1">
+                            Full Daily Performance Briefing
+                          </span>
+                          <span className="text-xs text-slate-500 dark:text-slate-400">
+                            Analyze my race position, call out my #1 bottleneck, and build today&apos;s execution plan.
+                          </span>
+                        </button>
+
+                        {snapshot.quickPrompts.map((prompt, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => sendPrompt(prompt)}
+                            className="text-left p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/60 hover:border-slate-400 dark:hover:border-slate-600 text-xs md:text-[13px] text-slate-700 dark:text-slate-200 leading-relaxed transition-colors cursor-pointer"
+                          >
+                            {prompt}
+                          </button>
+                        ))}
                       </div>
                     </div>
-                  ) : activeMessages.length === 0 ? (
-                    <div className="space-y-4 py-2">
-                      <div className="space-y-1.5">
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                          Own the Mirror. Ask Anything.
-                        </h3>
-                        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                          I have live visibility into your XP, study history, 80+ offline telemetry signals, syllabus completion, pending &amp; completed tasks, and Tracker 360 roadmap. Ask about your performance or any JEE concept.
-                        </p>
-                      </div>
-
-                      <div className="space-y-2">
-                        <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                          Suggested based on your live data
-                        </div>
-                        <div className="grid grid-cols-1 gap-2">
-                          {snapshot.quickPrompts.map((prompt, idx) => (
-                            <button
-                              key={idx}
-                              type="button"
-                              onClick={() => sendPrompt(prompt)}
-                              className="text-left p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 hover:border-cyan-500/60 hover:bg-cyan-500/5 text-xs text-slate-800 dark:text-slate-200 leading-snug transition-colors cursor-pointer"
-                            >
-                              {prompt}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    activeMessages.map((msg, idx) => {
+                  </div>
+                ) : (
+                  <div className="space-y-6">
+                    {activeMessages.map((msg, idx) => {
                       const isUser = msg.role === 'user';
                       const isLastModel = !isUser && idx === activeMessages.length - 1;
                       return (
@@ -660,21 +730,26 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
                           key={msg.id}
                           className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                         >
+                          {isUser ? (
+                            <div className="max-w-[85%] md:max-w-[75%] rounded-2xl px-4 py-3 bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 text-sm leading-relaxed">
+                              <p className="whitespace-pre-wrap break-words">{msg.content}</p>
+                            </div>
+                          ) : (
+                            <div className="w-full flex items-start gap-3.5">
+                              <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0 mt-0.5">
+                                <BrainCircuit className="w-4 h-4" />
+                              </div>
+                              <div className="flex-1 min-w-0 pt-0.5">
+                                <MentorMarkdown content={msg.content} />
+                              </div>
+                            </div>
+                          )}
+
                           <div
-                            className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 ${
-                              isUser
-                                ? 'bg-slate-900 dark:bg-cyan-600 text-white text-[13px] leading-relaxed'
-                                : 'bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 w-full'
+                            className={`flex items-center gap-3 mt-1.5 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums ${
+                              isUser ? 'px-1' : 'pl-11'
                             }`}
                           >
-                            {isUser ? (
-                              <p className="whitespace-pre-wrap break-words">{msg.content}</p>
-                            ) : (
-                              <MentorMarkdown content={msg.content} />
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-2 mt-1 px-1 text-[10px] text-slate-400 tabular-nums">
                             <span>
                               {new Date(msg.createdAt).toLocaleTimeString([], {
                                 hour: '2-digit',
@@ -686,7 +761,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
                                 <button
                                   type="button"
                                   onClick={() => handleCopyMessage(msg)}
-                                  className="hover:text-slate-700 dark:hover:text-slate-200 flex items-center gap-1 cursor-pointer"
+                                  className="hover:text-slate-700 dark:hover:text-slate-200 inline-flex items-center gap-1 transition-colors cursor-pointer"
                                 >
                                   {copiedMsgId === msg.id ? (
                                     <>
@@ -704,7 +779,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
                                   <button
                                     type="button"
                                     onClick={handleRegenerateLast}
-                                    className="hover:text-slate-700 dark:hover:text-slate-200 flex items-center gap-1 cursor-pointer"
+                                    className="hover:text-slate-700 dark:hover:text-slate-200 inline-flex items-center gap-1 transition-colors cursor-pointer"
                                   >
                                     <RotateCcw className="w-3 h-3" />
                                     Retry
@@ -715,76 +790,78 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
                           </div>
                         </div>
                       );
-                    })
-                  )}
-
-                  {isSending && (
-                    <div className="flex items-center gap-2.5 p-3 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300">
-                      <Loader2 className="w-4 h-4 animate-spin text-cyan-500 shrink-0" />
-                      <span>Analyzing your live telemetry and crafting response...</span>
-                    </div>
-                  )}
-
-                  {chatError && (
-                    <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
-                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                      <div className="space-y-1">
-                        <p className="leading-relaxed">{chatError}</p>
-                        {!aiStatus.isActive && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsOpen(false);
-                              onOpenSettings();
-                            }}
-                            className="font-semibold underline cursor-pointer"
-                          >
-                            Go to Settings
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  <div ref={messagesEndRef} />
-                </div>
-
-                {/* Composer */}
-                <form
-                  onSubmit={handleFormSubmit}
-                  className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 shrink-0"
-                >
-                  <div className="flex items-end gap-2">
-                    <textarea
-                      ref={textareaRef}
-                      rows={1}
-                      value={inputText}
-                      onChange={(e) => setInputText(e.target.value)}
-                      onKeyDown={handleTextareaKeyDown}
-                      placeholder={
-                        aiStatus.isActive
-                          ? 'Ask about your stats, plan, or any syllabus doubt...'
-                          : 'Connect your Gemini API key in Settings to chat...'
-                      }
-                      disabled={isSending}
-                      className="flex-1 resize-none max-h-28 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-cyan-500 transition-colors"
-                    />
-                    <button
-                      type="submit"
-                      disabled={isSending || !inputText.trim()}
-                      aria-label="Send message"
-                      className="h-10 w-10 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
-                    >
-                      {isSending ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Send className="w-4 h-4" />
-                      )}
-                    </button>
+                    })}
                   </div>
-                </form>
+                )}
+
+                {isSending && (
+                  <div className="flex items-center gap-3 pl-0.5 py-2 text-xs text-slate-500 dark:text-slate-400">
+                    <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center shrink-0">
+                      <Loader2 className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
+                    </div>
+                    <span>Analyzing your live telemetry and preparing response...</span>
+                  </div>
+                )}
+
+                {chatError && (
+                  <div className="p-4 rounded-2xl bg-rose-500/5 border border-rose-500/25 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="leading-relaxed">{chatError}</p>
+                      {!aiStatus.isActive && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsOpen(false);
+                            onOpenSettings();
+                          }}
+                          className="font-semibold underline cursor-pointer"
+                        >
+                          Go to Settings
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div ref={messagesEndRef} />
               </div>
-            )}
+            </main>
+
+            {/* Clean Pinned Full-Width Composer */}
+            <div className="px-4 md:px-8 py-3.5 md:py-4 border-t border-slate-200 dark:border-slate-800/90 bg-white dark:bg-black shrink-0">
+              <form
+                onSubmit={handleFormSubmit}
+                className="max-w-3xl mx-auto flex items-end gap-2.5 p-2 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950 focus-within:border-slate-400 dark:focus-within:border-slate-600 transition-colors"
+              >
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  value={inputText}
+                  onChange={(e) => setInputText(e.target.value)}
+                  onKeyDown={handleTextareaKeyDown}
+                  placeholder={
+                    aiStatus.isActive
+                      ? 'Ask about your performance, plan, or any JEE syllabus question...'
+                      : 'Connect your Gemini API key in Settings to start chatting...'
+                  }
+                  disabled={isSending}
+                  className="flex-1 resize-none max-h-40 bg-transparent px-2.5 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={isSending || !inputText.trim()}
+                  aria-label="Send message"
+                  className="h-9 w-9 rounded-xl bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-200 disabled:opacity-30 text-white dark:text-slate-950 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                >
+                  {isSending ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ArrowUp className="w-4 h-4" />
+                  )}
+                </button>
+              </form>
+            </div>
           </div>
         </div>
       )}
