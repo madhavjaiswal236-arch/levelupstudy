@@ -30,6 +30,8 @@ import {
   classifyGeminiError,
   shouldTryNextModel,
   isDefinitiveInvalidApiKeyError,
+  isTimeoutError,
+  buildFastThinkingConfig,
 } from '../server/aiMentorServer';
 
 // Lightweight in-memory localStorage mock for Node Vitest environment
@@ -115,15 +117,30 @@ describe('Server API key sanitization and Gemini error classification', () => {
     expect(shouldTryNextModel({ status: 404, message: 'models/gemini-4-neon is not found' })).toBe(true);
     expect(shouldTryNextModel({ status: 403, message: 'PERMISSION_DENIED: model does not have access' })).toBe(true);
     expect(shouldTryNextModel({ status: 429, message: 'Quota exceeded for metric free_tier_requests, limit: 0' })).toBe(true);
+    expect(shouldTryNextModel({ name: 'TimeoutError', message: 'The operation was aborted due to timeout' })).toBe(true);
+    expect(shouldTryNextModel({ status: 503, message: 'The model is overloaded' })).toBe(true);
   });
 
-  it('classifies invalid key, permission, quota, and unavailable model errors accurately and redacts keys from details', () => {
+  it('builds low-latency thinkingConfig safely per model family without invalid cross-family fields', () => {
+    expect(buildFastThinkingConfig('gemini-4-hydrogen', 'standard')).toEqual({ thinkingLevel: 'LOW' });
+    expect(buildFastThinkingConfig('gemini-3.5-flash-lite', 'ping')).toEqual({ thinkingLevel: 'MINIMAL' });
+    expect(buildFastThinkingConfig('gemini-2.5-flash', 'ping')).toEqual({ thinkingBudget: 0 });
+    expect(buildFastThinkingConfig('gemini-2.5-flash', 'standard')).toEqual({ thinkingBudget: 256 });
+    expect(buildFastThinkingConfig('gemini-2.5-pro', 'standard')).toBeUndefined();
+  });
+
+  it('classifies invalid key, timeout, permission, quota, and unavailable model errors accurately and redacts keys from details', () => {
     const fakeKey = 'AIzaSySecretLeakTest1234567890ABCDE';
     const invalidErr = classifyGeminiError({ message: `API_KEY_INVALID for key ${fakeKey}` }, fakeKey);
     expect(invalidErr.status).toBe(401);
     expect(invalidErr.code).toBe('INVALID_API_KEY');
     expect(invalidErr.details).not.toContain(fakeKey);
     expect(invalidErr.details).toContain('[REDACTED]');
+
+    const timeoutErr = classifyGeminiError({ name: 'TimeoutError', message: 'The operation timed out' });
+    expect(isTimeoutError({ name: 'TimeoutError' })).toBe(true);
+    expect(timeoutErr.status).toBe(504);
+    expect(timeoutErr.code).toBe('TIMEOUT');
 
     expect(classifyGeminiError({ status: 403, message: 'PERMISSION_DENIED' }).status).toBe(403);
     expect(classifyGeminiError({ message: 'RESOURCE_EXHAUSTED: quota limit' }).status).toBe(429);

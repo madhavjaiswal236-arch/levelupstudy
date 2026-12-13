@@ -164,26 +164,33 @@ export async function fetchDailyAiMentorBriefing(
 
   try {
     const preferredModel = getAiMentorConfig().lastModelUsed || undefined;
-    const res = await fetch(`${getApiBaseUrl()}/api/ai/mentor`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Gemini-Api-Key': apiKey,
-      },
-      body: JSON.stringify({
-        apiKey,
-        preferredModel,
-        studentContext: snapshot.promptText,
-        focusPrompt: options?.focusPrompt,
-      }),
-    });
+    const callMentor = (modelOverride?: string) =>
+      fetch(`${getApiBaseUrl()}/api/ai/mentor`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Gemini-Api-Key': apiKey,
+        },
+        body: JSON.stringify({
+          apiKey,
+          preferredModel: modelOverride ?? preferredModel,
+          studentContext: snapshot.promptText,
+          focusPrompt: options?.focusPrompt,
+        }),
+      });
+
+    let res = await callMentor();
+    if (res.status === 504 || res.status === 502 || res.status === 503) {
+      res = await callMentor('gemini-2.5-flash-lite');
+    }
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      return buildOfflineFallbackBriefing(
-        snapshot,
-        data.error || `Gemini unavailable (HTTP ${res.status}) — Offline Mentor fallback active`,
-      );
+      const reason =
+        res.status === 504
+          ? 'Gemini timed out (HTTP 504) — Offline Mentor fallback active'
+          : data.error || `Gemini unavailable (HTTP ${res.status}) — Offline Mentor fallback active`;
+      return buildOfflineFallbackBriefing(snapshot, reason);
     }
 
     const briefing: DailyAiBriefing = {
@@ -239,25 +246,35 @@ export async function sendMentorChatMessage(
   }
 
   const preferredModel = getAiMentorConfig().lastModelUsed || undefined;
-  const res = await fetch(`${getApiBaseUrl()}/api/ai/chat`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Gemini-Api-Key': apiKey,
-    },
-    body: JSON.stringify({
-      apiKey,
-      preferredModel,
-      studentContext: snapshot.promptText,
-      messages,
-    }),
-  });
+  const callChat = (modelOverride?: string) =>
+    fetch(`${getApiBaseUrl()}/api/ai/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Gemini-Api-Key': apiKey,
+      },
+      body: JSON.stringify({
+        apiKey,
+        preferredModel: modelOverride ?? preferredModel,
+        studentContext: snapshot.promptText,
+        messages,
+      }),
+    });
+
+  let res = await callChat();
+  if (res.status === 504 || res.status === 502 || res.status === 503) {
+    res = await callChat('gemini-2.5-flash-lite');
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok || typeof data.reply !== 'string') {
+    const fallbackMsg =
+      res.status === 504
+        ? 'Gemini took too long to respond (HTTP 504). Please retry — shorter prompts respond fastest.'
+        : `AI Mentor request failed (HTTP ${res.status}).`;
     throw new AiMentorError(
-      data.error || `AI Mentor request failed (HTTP ${res.status}).`,
-      data.code || 'CHAT_FAILED',
+      data.error || fallbackMsg,
+      data.code || (res.status === 504 ? 'TIMEOUT' : 'CHAT_FAILED'),
       res.status,
     );
   }

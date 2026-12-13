@@ -2,7 +2,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 // ============================================================================
 // Self-contained security helpers (zero relative imports so Vercel Node ESM
@@ -449,6 +449,9 @@ async function readJsonBody(req: IncomingMessage & { body?: any }): Promise<Reco
       return {};
     }
   }
+  if ((req as any).readableEnded) {
+    return {};
+  }
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
@@ -475,14 +478,14 @@ function getCookieSecretMaterial(activeClient: OAuthClientRecord): string {
 // ============================================================================
 
 const AI_PRIMARY_MENTOR_MODELS = [
-  'gemini-4-neon',
   'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
 ] as const;
 const AI_PRIMARY_CHAT_MODELS = [
   'gemini-4-hydrogen',
-  'gemini-4-neon',
+  'gemini-3.5-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
 ] as const;
@@ -521,14 +524,34 @@ function isDefinitiveInvalidAiKey(err: any): boolean {
   );
 }
 
+function isAiTimeoutError(err: any): boolean {
+  const name = String(err?.name || '').toLowerCase();
+  const msg = String(err?.message || err?.error?.message || err || '').toLowerCase();
+  const status = Number(err?.status || err?.code || 0);
+  return (
+    status === 504 ||
+    status === 408 ||
+    name === 'timeouterror' ||
+    name === 'aborterror' ||
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('aborted') ||
+    msg.includes('deadline_exceeded') ||
+    msg.includes('deadline exceeded')
+  );
+}
+
 function shouldTryNextAiModel(err: any): boolean {
   if (isDefinitiveInvalidAiKey(err)) return false;
+  if (isAiTimeoutError(err)) return true;
   const msg = String(err?.message || err?.error?.message || err || '').toLowerCase();
   const status = Number(err?.status || err?.code || 0);
   return (
     status === 404 ||
     status === 400 ||
     status === 403 ||
+    status === 503 ||
+    status === 504 ||
     msg.includes('not found') ||
     msg.includes('not supported') ||
     msg.includes('model is not available') ||
@@ -536,7 +559,9 @@ function shouldTryNextAiModel(err: any): boolean {
     msg.includes('permission denied') ||
     msg.includes('does not have access') ||
     msg.includes('limit: 0') ||
-    msg.includes('free_tier')
+    msg.includes('free_tier') ||
+    msg.includes('overloaded') ||
+    msg.includes('unavailable')
   );
 }
 
@@ -585,6 +610,14 @@ function classifyAiError(
       details: safeDetails,
     };
   }
+  if (isAiTimeoutError(err)) {
+    return {
+      status: 504,
+      code: 'TIMEOUT',
+      message: 'Gemini took too long to respond. Please try again — the app automatically prioritizes faster flash models.',
+      details: safeDetails,
+    };
+  }
   if (lower.includes('not found') || lower.includes('404') || err?.status === 404) {
     return {
       status: 404,
@@ -601,6 +634,33 @@ function classifyAiError(
   };
 }
 
+function createVercelAbortSignal(timeoutMs: number): AbortSignal | undefined {
+  if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function') {
+    return (AbortSignal as any).timeout(timeoutMs);
+  }
+  return undefined;
+}
+
+function buildVercelFastThinkingConfig(
+  model: string,
+  mode: 'ping' | 'standard' = 'standard',
+): Record<string, unknown> | undefined {
+  const m = model.toLowerCase();
+  if (m.startsWith('gemini-4-')) {
+    return { thinkingLevel: ThinkingLevel.LOW };
+  }
+  if (m.startsWith('gemini-3.5-flash-lite')) {
+    return { thinkingLevel: mode === 'ping' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW };
+  }
+  if (m.startsWith('gemini-3')) {
+    return { thinkingLevel: ThinkingLevel.LOW };
+  }
+  if (m.startsWith('gemini-2.5-flash')) {
+    return { thinkingBudget: mode === 'ping' ? 0 : 256 };
+  }
+  return undefined;
+}
+
 function buildVercelModelOrder(defaults: readonly string[], preferredModel?: unknown): string[] {
   const cleanPreferred =
     typeof preferredModel === 'string' && /^[a-z0-9._\-]{3,80}$/i.test(preferredModel.trim())
@@ -609,11 +669,11 @@ function buildVercelModelOrder(defaults: readonly string[], preferredModel?: unk
   return Array.from(new Set(cleanPreferred ? [cleanPreferred, ...defaults] : [...defaults]));
 }
 
-async function discoverVercelGeminiModel(apiKey: string): Promise<string | null> {
+async function discoverVercelGeminiModels(apiKey: string): Promise<string[]> {
   try {
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
-      { method: 'GET' },
+      { method: 'GET', signal: createVercelAbortSignal(5000) },
     );
     const data: any = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -622,7 +682,7 @@ async function discoverVercelGeminiModel(apiKey: string): Promise<string | null>
         err.status = res.status;
         throw err;
       }
-      return null;
+      return [];
     }
     const models: any[] = Array.isArray(data?.models) ? data.models : [];
     const usable = models
@@ -645,21 +705,29 @@ async function discoverVercelGeminiModel(apiKey: string): Promise<string | null>
           !name.includes('1.0') &&
           !name.includes('2.0'),
       );
-    if (usable.length === 0) return null;
+    if (usable.length === 0) return [];
     const preferredOrder = [
       'gemini-4-hydrogen',
-      'gemini-4-neon',
+      'gemini-3.5-flash-lite',
       'gemini-2.5-flash',
       'gemini-2.5-flash-lite',
+      'gemini-3-flash-preview',
       'gemini-2.5-pro',
     ];
+    const ranked: string[] = [];
     for (const pref of preferredOrder) {
-      if (usable.includes(pref)) return pref;
+      if (usable.includes(pref)) ranked.push(pref);
     }
-    return usable.find((n) => n.includes('flash')) || usable[0];
+    for (const name of usable) {
+      if (name.includes('flash') && !ranked.includes(name)) ranked.push(name);
+    }
+    for (const name of usable) {
+      if (!ranked.includes(name)) ranked.push(name);
+    }
+    return ranked.slice(0, 3);
   } catch (err) {
     if (isDefinitiveInvalidAiKey(err)) throw err;
-    return null;
+    return [];
   }
 }
 
@@ -681,10 +749,13 @@ STRICT PERSONAL DATA GROUNDING:
 - Honor the Sleep Safety Firewall whenever sleepTier === "RED" or recoveryOnly === true.
 FORMATTING: Use clean Markdown (headings, bullet lists, numbered plans, bold key figures, clear math/code blocks).`;
 
-function createVercelAiClient(apiKey: string): GoogleGenAI {
+function createVercelAiClient(apiKey: string, timeoutMs = 24000): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    httpOptions: {
+      timeout: timeoutMs,
+      headers: { 'User-Agent': 'aistudio-build' },
+    },
   });
 }
 
@@ -753,11 +824,33 @@ export default async function handler(
       if (!apiKey) {
         return sendJson(res, 400, { code: 'MISSING_KEY', error: 'Please enter a valid Gemini API key.' });
       }
+      let candidates: string[] = [...AI_PRIMARY_CHAT_MODELS];
+      try {
+        const discovered = await discoverVercelGeminiModels(apiKey);
+        if (discovered.length > 0) candidates = discovered;
+      } catch (err: any) {
+        const classified = classifyAiError(err, apiKey);
+        return sendJson(res, classified.status, {
+          code: classified.code,
+          error: classified.message,
+          details: classified.details,
+        });
+      }
       const ai = createVercelAiClient(apiKey);
+      const startedAt = Date.now();
       let lastErr: any = null;
-      for (const model of AI_PRIMARY_CHAT_MODELS) {
+      for (const model of candidates) {
+        if (Date.now() - startedAt > 20000) break;
         try {
-          await ai.models.generateContent({ model, contents: 'Reply with exactly: READY' });
+          const thinkingConfig = buildVercelFastThinkingConfig(model, 'ping');
+          await ai.models.generateContent({
+            model,
+            contents: 'Reply with exactly: READY',
+            config: {
+              abortSignal: createVercelAbortSignal(8500),
+              ...(thinkingConfig ? { thinkingConfig } : {}),
+            },
+          });
           return sendJson(res, 200, { ok: true, modelUsed: model });
         } catch (err: any) {
           lastErr = err;
@@ -771,15 +864,6 @@ export default async function handler(
           }
           continue;
         }
-      }
-      try {
-        const discovered = await discoverVercelGeminiModel(apiKey);
-        if (discovered && !AI_PRIMARY_CHAT_MODELS.includes(discovered as any)) {
-          await ai.models.generateContent({ model: discovered, contents: 'Reply with exactly: READY' });
-          return sendJson(res, 200, { ok: true, modelUsed: discovered });
-        }
-      } catch (err: any) {
-        lastErr = err;
       }
       const classified = classifyAiError(lastErr, apiKey);
       return sendJson(res, classified.status, {
@@ -825,9 +909,14 @@ export default async function handler(
       };
 
       const modelsToTry = buildVercelModelOrder(AI_PRIMARY_MENTOR_MODELS, body.preferredModel);
+      const startedAt = Date.now();
       let lastErr: any = null;
       for (const model of modelsToTry) {
+        const elapsed = Date.now() - startedAt;
+        if (elapsed > 42000) break;
+        const perAttemptMs = Math.min(22000, Math.max(8000, 45000 - elapsed));
         try {
+          const thinkingConfig = buildVercelFastThinkingConfig(model, 'standard');
           const response = await ai.models.generateContent({
             model,
             contents: userPrompt,
@@ -835,6 +924,8 @@ export default async function handler(
               systemInstruction: VERCEL_DAILY_MENTOR_SYSTEM_PROMPT,
               responseMimeType: 'application/json',
               responseSchema,
+              abortSignal: createVercelAbortSignal(perAttemptMs),
+              ...(thinkingConfig ? { thinkingConfig } : {}),
             },
           });
           const parsed = JSON.parse((response.text || '').trim());
@@ -914,13 +1005,22 @@ export default async function handler(
       const ai = createVercelAiClient(apiKey);
       const systemInstruction = `${VERCEL_CHAT_MENTOR_SYSTEM_PROMPT}\n\n=== LIVE STUDENT TELEMETRY & APP CONTEXT (REAL DATA) ===\n${studentContext}\n=== END LIVE CONTEXT ===`;
       const modelsToTry = buildVercelModelOrder(AI_PRIMARY_CHAT_MODELS, body.preferredModel);
+      const startedAt = Date.now();
       let lastErr: any = null;
       for (const model of modelsToTry) {
+        const elapsed = Date.now() - startedAt;
+        if (elapsed > 42000) break;
+        const perAttemptMs = Math.min(22000, Math.max(8000, 45000 - elapsed));
         try {
+          const thinkingConfig = buildVercelFastThinkingConfig(model, 'standard');
           const response = await ai.models.generateContent({
             model,
             contents: cleanHistory,
-            config: { systemInstruction },
+            config: {
+              systemInstruction,
+              abortSignal: createVercelAbortSignal(perAttemptMs),
+              ...(thinkingConfig ? { thinkingConfig } : {}),
+            },
           });
           const reply = (response.text || '').trim();
           if (!reply) throw new Error('Empty response returned by Gemini.');
