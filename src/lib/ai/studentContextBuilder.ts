@@ -1,0 +1,492 @@
+import { generateDeterministicCoachReport } from '../coach/engine';
+import type { DeterministicCoachReport, CoachReport } from '../coach/types';
+import {
+  computeDaysRemaining,
+  computeRequiredDailyHours,
+  MAX_ACHIEVABLE_DAILY_HOURS,
+} from '../goalPresets';
+import { getLocalDateString, getRankInfo, isCurrentDayTask } from '../utils';
+import type {
+  Chapter,
+  Habit,
+  LifeMetric,
+  MonthlyGoal,
+  PlayHistoryEntry,
+  PracticeSession,
+  SyllabusData,
+  Todo,
+  BacklogPlan,
+} from '../../context/AppContext';
+
+export interface StudentTelemetryInput {
+  playerName: string;
+  xp: number;
+  level: number;
+  streakDays: number;
+  dailyTarget: number;
+  totalXpGoal: number;
+  class11EndDate?: string;
+  appStartDate?: string;
+  hoursStudiedToday: number;
+  xpGainedToday: number;
+  questionsSolved: number;
+  accuracy: number;
+  todos: Todo[];
+  history: PlayHistoryEntry[];
+  practiceSessions: PracticeSession[];
+  syllabus: SyllabusData;
+  backlogPlan?: BacklogPlan | null;
+  lifeMetrics?: LifeMetric[];
+  habits?: Habit[];
+  monthlyGoals?: MonthlyGoal[];
+  loggedTasksToday?: any[];
+  todayDateStr?: string;
+  sleepOverride?: number | null;
+  screenOverride?: number | null;
+}
+
+export interface SubjectSyllabusSummary {
+  subject: 'Physics' | 'Chemistry' | 'Mathematics';
+  totalChapters: number;
+  completedChapters: number;
+  inProgressChapters: number;
+  notStartedChapters: number;
+  avgMastery: number;
+  avgAccuracy: number;
+  weakChapters: string[];
+  highPriorityUnfinished: string[];
+}
+
+export interface StudentContextSnapshot {
+  dateKey: string;
+  raceMetrics: {
+    daysRemaining: number;
+    targetDate: string;
+    totalXp: number;
+    totalXpGoal: number;
+    xpRemaining: number;
+    goalCompletionPct: number;
+    requiredDailyHours: number;
+    avgDailyHours7d: number;
+    paceGapHoursPerDay: number;
+    paceStatus: 'AHEAD' | 'ON_TRACK' | 'BEHIND' | 'CRITICAL_DEFICIT';
+  };
+  syllabusSummary: {
+    overallCompletionPct: number;
+    totalChapters: number;
+    completedChapters: number;
+    subjects: SubjectSyllabusSummary[];
+  };
+  tasksSummary: {
+    pendingToday: Todo[];
+    completedToday: Todo[];
+    overdue: Todo[];
+    recentlyCompleted: Todo[];
+  };
+  backlogSummary: {
+    active: boolean;
+    title: string;
+    remainingChapters: number;
+    totalChapters: number;
+    dailyHoursTarget: number;
+    backlogTasksPending: number;
+    backlogTasksCompleted: number;
+  };
+  deterministicReport: DeterministicCoachReport;
+  canonicalReport: CoachReport | undefined;
+  promptText: string;
+  quickPrompts: string[];
+}
+
+function isChapterComplete(ch: Chapter): boolean {
+  const s = (ch.status || '').toLowerCase();
+  return s === 'green' || s === 'mastered' || s === 'completed' || (ch.mastery ?? 0) >= 80;
+}
+
+function isChapterInProgress(ch: Chapter): boolean {
+  if (isChapterComplete(ch)) return false;
+  const s = (ch.status || '').toLowerCase();
+  return (
+    s === 'yellow' ||
+    s === 'amber' ||
+    s === 'orange' ||
+    s === 'in_progress' ||
+    (ch.mastery ?? 0) > 0 ||
+    (ch.lectures ?? 0) > 0 ||
+    (ch.pyq ?? 0) > 0
+  );
+}
+
+function summarizeSyllabus(syllabus?: SyllabusData): StudentContextSnapshot['syllabusSummary'] {
+  const subjects: ('Physics' | 'Chemistry' | 'Mathematics')[] = ['Physics', 'Chemistry', 'Mathematics'];
+  let totalAll = 0;
+  let completedAll = 0;
+
+  const subjectSummaries: SubjectSyllabusSummary[] = subjects.map((subject) => {
+    const list: Chapter[] = Array.isArray(syllabus?.[subject]) ? syllabus[subject] : [];
+    const totalChapters = list.length;
+    let completedChapters = 0;
+    let inProgressChapters = 0;
+    let masterySum = 0;
+    let accSum = 0;
+    let accCount = 0;
+    const weakChapters: string[] = [];
+    const highPriorityUnfinished: string[] = [];
+
+    for (const ch of list) {
+      const m = Number.isFinite(ch.mastery) ? ch.mastery : 0;
+      masterySum += m;
+      if (Number.isFinite(ch.accuracy) && ch.accuracy > 0) {
+        accSum += ch.accuracy;
+        accCount++;
+      }
+
+      if (isChapterComplete(ch)) {
+        completedChapters++;
+      } else {
+        if (isChapterInProgress(ch)) {
+          inProgressChapters++;
+          if ((ch.accuracy > 0 && ch.accuracy < 65) || (ch.backlog ?? 0) > 0 || m < 45) {
+            weakChapters.push(`${ch.name} (Tier ${ch.tier}, mastery ${Math.round(m)}%, acc ${Math.round(ch.accuracy || 0)}%)`);
+          }
+        }
+        if ((ch.tier === 'S' || ch.tier === 'A') && !isChapterComplete(ch)) {
+          highPriorityUnfinished.push(`${ch.name} (Tier ${ch.tier}, ${Math.round(m)}%)`);
+        }
+      }
+    }
+
+    totalAll += totalChapters;
+    completedAll += completedChapters;
+
+    return {
+      subject,
+      totalChapters,
+      completedChapters,
+      inProgressChapters,
+      notStartedChapters: Math.max(0, totalChapters - completedChapters - inProgressChapters),
+      avgMastery: totalChapters > 0 ? Math.round(masterySum / totalChapters) : 0,
+      avgAccuracy: accCount > 0 ? Math.round(accSum / accCount) : 0,
+      weakChapters: weakChapters.slice(0, 5),
+      highPriorityUnfinished: highPriorityUnfinished.slice(0, 5),
+    };
+  });
+
+  return {
+    overallCompletionPct: totalAll > 0 ? Math.round((completedAll / totalAll) * 100) : 0,
+    totalChapters: totalAll,
+    completedChapters: completedAll,
+    subjects: subjectSummaries,
+  };
+}
+
+export function buildStudentContextSnapshot(input: StudentTelemetryInput): StudentContextSnapshot {
+  const dateKey = input.todayDateStr || getLocalDateString();
+  const activeTodos = (input.todos || []).filter((t) => t && !t.isDeleted);
+  const history = Array.isArray(input.history) ? input.history : [];
+  const practiceSessions = Array.isArray(input.practiceSessions) ? input.practiceSessions : [];
+  const latestHistory = history.length > 0 ? history[history.length - 1] : null;
+  const latestLife =
+    Array.isArray(input.lifeMetrics) && input.lifeMetrics.length > 0
+      ? input.lifeMetrics[input.lifeMetrics.length - 1]
+      : null;
+
+  const effectiveSleep =
+    typeof input.sleepOverride === 'number'
+      ? input.sleepOverride
+      : typeof latestHistory?.sleepTime === 'number' && latestHistory.sleepTime > 0
+        ? latestHistory.sleepTime
+        : typeof latestLife?.sleep === 'number' && latestLife.sleep > 0
+          ? latestLife.sleep
+          : 7.0;
+
+  const effectiveScreen =
+    typeof input.screenOverride === 'number'
+      ? input.screenOverride
+      : typeof latestHistory?.screenTime === 'number' && latestHistory.screenTime >= 0
+        ? latestHistory.screenTime
+        : typeof latestLife?.screenTime === 'number' && latestLife.screenTime >= 0
+          ? latestLife.screenTime
+          : 2.0;
+
+  // Partition tasks cleanly
+  const todayTodos = activeTodos.filter((t) => isCurrentDayTask(t, dateKey));
+  const pendingToday = todayTodos.filter((t) => !t.completed);
+  const completedToday = todayTodos.filter((t) => t.completed);
+  const overdue = activeTodos.filter(
+    (t) => !t.completed && t.dateScheduled && t.dateScheduled < dateKey,
+  );
+  const recentlyCompleted = activeTodos
+    .filter((t) => t.completed)
+    .sort((a, b) => (b.completedAt || b.updatedAt || 0) - (a.completedAt || a.updatedAt || 0))
+    .slice(0, 12);
+
+  // 1. Run full 14-stage deterministic cognitive mentor engine (80+ metrics/signals)
+  const deterministicReport = generateDeterministicCoachReport({
+    date: dateKey,
+    today: dateKey,
+    hours: input.hoursStudiedToday || 0,
+    sleep: effectiveSleep,
+    screenTime: effectiveScreen,
+    completedTasks: completedToday,
+    plannedTasks: todayTodos,
+    practiceSessions,
+    xpEarned: input.xpGainedToday || 0,
+    targetXp: input.dailyTarget || 1000,
+    level: input.level || 1,
+    streakDays: input.streakDays || 0,
+    history,
+    syllabus: input.syllabus,
+    accuracy: input.accuracy || 0,
+    loggedTasksToday: input.loggedTasksToday || [],
+    examDate: input.class11EndDate,
+  });
+
+  const canonicalReport = deterministicReport.coachReport;
+
+  // 2. Exam Race Position & Pace Math
+  const targetDate = input.class11EndDate || `${new Date().getFullYear() + 1}-04-01`;
+  const daysRemaining = computeDaysRemaining(targetDate);
+  const totalXp = Math.max(0, Math.round(input.xp || 0));
+  const totalXpGoal = Math.max(1000, Math.round(input.totalXpGoal || 800000));
+  const xpRemaining = Math.max(0, totalXpGoal - totalXp);
+  const goalCompletionPct = Math.min(100, Math.round((totalXp / totalXpGoal) * 1000) / 10);
+  const requiredDailyHours = Math.min(
+    MAX_ACHIEVABLE_DAILY_HOURS,
+    Number(computeRequiredDailyHours(totalXpGoal, totalXp, daysRemaining).toFixed(2)),
+  );
+
+  const recent7 = history.slice(-7);
+  const recentHoursList = recent7
+    .map((h) => (typeof h.hoursStudied === 'number' && Number.isFinite(h.hoursStudied) ? h.hoursStudied : 0));
+  const avgDailyHours7d =
+    recentHoursList.length > 0
+      ? Number((recentHoursList.reduce((a, b) => a + b, 0) / recentHoursList.length).toFixed(2))
+      : Number((input.hoursStudiedToday || 0).toFixed(2));
+
+  const paceGapHoursPerDay = Number((avgDailyHours7d - requiredDailyHours).toFixed(2));
+  const paceStatus: StudentContextSnapshot['raceMetrics']['paceStatus'] =
+    paceGapHoursPerDay >= 0.5
+      ? 'AHEAD'
+      : paceGapHoursPerDay >= -0.75
+        ? 'ON_TRACK'
+        : paceGapHoursPerDay >= -2.5
+          ? 'BEHIND'
+          : 'CRITICAL_DEFICIT';
+
+  // 3. Syllabus Summary
+  const syllabusSummary = summarizeSyllabus(input.syllabus);
+
+  // 4. Tracker 360 Backlog Summary
+  const backlogTasks = activeTodos.filter((t) => t.isBacklogTask);
+  const backlogTasksPending = backlogTasks.filter((t) => !t.completed).length;
+  const backlogTasksCompleted = backlogTasks.filter((t) => t.completed).length;
+  const planChapters = Array.isArray((input.backlogPlan as any)?.chapters)
+    ? (input.backlogPlan as any).chapters
+    : [];
+  const remainingPlanChapters = planChapters.filter((c: any) => !c.completed && c.status !== 'completed').length;
+
+  const backlogSummary = {
+    active: Boolean(input.backlogPlan || backlogTasks.length > 0),
+    title: (input.backlogPlan as any)?.name || (input.backlogPlan as any)?.title || 'Tracker 360 Roadmap',
+    remainingChapters: remainingPlanChapters,
+    totalChapters: planChapters.length,
+    dailyHoursTarget: Number((input.backlogPlan as any)?.dailyHours || 0),
+    backlogTasksPending,
+    backlogTasksCompleted,
+  };
+
+  // 5. Recent Practice Sessions (latest 10)
+  const recentPractice = [...practiceSessions]
+    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
+    .slice(0, 10);
+
+  // 6. Habits & Monthly Goals
+  const activeHabits = (input.habits || []).slice(0, 10);
+  const activeGoals = (input.monthlyGoals || []).slice(0, 10);
+
+  const rankInfo = getRankInfo(input.level || 1);
+  const exp = deterministicReport.explanation;
+
+  // Build compact, high-signal structured telemetry dossier for Gemini
+  const lines: string[] = [
+    `DATE: ${dateKey} | STUDENT: ${input.playerName || 'Aspirant'} | RANK: ${rankInfo.title} (Level ${input.level || 1})`,
+    `XP: ${totalXp.toLocaleString()} / ${totalXpGoal.toLocaleString()} (${goalCompletionPct}%) | XP TODAY: +${Math.round(input.xpGainedToday || 0)} | DAILY TARGET: ${input.dailyTarget} | STREAK: ${input.streakDays} days`,
+    `TODAY: Study ${Number(input.hoursStudiedToday || 0).toFixed(2)}h | Sleep ${effectiveSleep}h | Screen ${effectiveScreen}h | Total Questions Solved: ${input.questionsSolved} | Overall Accuracy: ${Math.round(input.accuracy || 0)}%`,
+    '',
+    '--- RACE POSITION & EXAM COUNTDOWN ---',
+    `Target Exam Date: ${targetDate} (${daysRemaining} days left) | Journey Start: ${input.appStartDate || 'Unset'}`,
+    `Required Daily Study Pace: ${requiredDailyHours}h/day | Actual 7-Day Avg Pace: ${avgDailyHours7d}h/day | Pace Gap: ${paceGapHoursPerDay >= 0 ? '+' : ''}${paceGapHoursPerDay}h/day (${paceStatus})`,
+    `XP Remaining to Goal: ${xpRemaining.toLocaleString()} XP`,
+    '',
+    '--- 14-STAGE DETERMINISTIC COGNITIVE ENGINE TELEMETRY (80+ SIGNALS) ---',
+    `Multi-State Classification: Performance=${exp.states.performance}, Trend=${exp.states.trend}, Planning=${exp.states.planning}, Practice=${exp.states.practice}, Recovery=${exp.states.recovery}, Screen=${exp.states.screen}, StreakJustBroke=${exp.states.streakContext.justBroke}`,
+    `Severity Axes (0-100): Overall=${exp.severity.overall}, Perf=${exp.severity.axes.performance}, Trend=${exp.severity.axes.trend}, Recovery=${exp.severity.axes.recovery}, Screen=${exp.severity.axes.screen}, Planning=${exp.severity.axes.planning}, Practice=${exp.severity.axes.practice} | HealthCritical=${exp.severity.isHealthCritical}`,
+    `Priority Resolution: Primary=${exp.priority.primaryFocus}, Secondary=${exp.priority.secondaryFocus || 'none'} | Reason: ${exp.priority.reason}`,
+    `Baseline (dataPoints=${exp.baseline.dataPoints}, conf=${exp.baseline.confidence}): AvgHours=${exp.baseline.avgHours}h, AvgSleep=${exp.baseline.avgSleep}h, AvgScreen=${exp.baseline.avgScreen}h, AvgCompletion=${exp.baseline.avgCompletionRate}%`,
+    `Derived Today: Questions=${exp.derivedMetrics.totalQuestions}, Correct=${exp.derivedMetrics.totalCorrect}, Acc=${exp.derivedMetrics.accuracyOverall}%, Output/hr=${exp.derivedMetrics.outputPerHour}, LectureRatio=${exp.derivedMetrics.lectureRatio}%, PracticeRatio=${exp.derivedMetrics.practiceRatio}%, TaskCompletion=${exp.derivedMetrics.taskCompletionRate}%, HighPriorityCompletion=${exp.derivedMetrics.highPriorityCompletionRate}%, WeakestSubject=${exp.derivedMetrics.weakestSubject || 'none'}, NeglectedSubjects=${exp.derivedMetrics.neglectedSubjects.join(', ') || 'none'}`,
+    `Temporal Trends: HoursSlope=${exp.trends.hoursSlope} (${exp.trends.hoursDirection}, ${exp.trends.consecutiveTrendDays}d), SleepDebt7d=${exp.trends.sleepDebt7d}h, ScreenEscalating=${exp.trends.screenEscalating}, Volatility=${exp.trends.hoursVolatility}`,
+  ];
+
+  if (canonicalReport) {
+    lines.push(
+      `Canonical Sleep Safety Firewall: Tier=${canonicalReport.telemetry.sleepTier} | RecoveryOnly=${canonicalReport.meta.recoveryOnly} | SleepDebt7d=${canonicalReport.telemetry.sleepDebt7d}h | CognitiveYieldToday=${canonicalReport.telemetry.cognitiveYieldToday}h | 7dCoverage=${Math.round(canonicalReport.telemetry.coverageRatio7d * 100)}% | Disengaged=${canonicalReport.telemetry.disengaged}`,
+      `Canonical Trajectory: ${canonicalReport.pattern.trajectory} (slope=${canonicalReport.pattern.slope7d}, conf=${canonicalReport.pattern.confidence}) — ${canonicalReport.pattern.summary}`,
+      `Primary Diagnostic Hypothesis: [${canonicalReport.hypothesis.id}] (conf=${canonicalReport.hypothesis.confidence}, sev=${canonicalReport.hypothesis.severity}) — ${canonicalReport.hypothesis.claim}`,
+      `Supporting Evidence: ${canonicalReport.hypothesis.supporting.map((e) => `${e.label}=${e.value}`).join(' | ') || 'none'}`,
+      `Contradicting Evidence: ${canonicalReport.hypothesis.contradicting.map((e) => `${e.label}=${e.value}`).join(' | ') || 'none'}`,
+      `Deterministic Mission Assigned: [${canonicalReport.mission.id}] ${canonicalReport.mission.title} (${canonicalReport.mission.kind}) — ${canonicalReport.mission.ifThen}`,
+    );
+  }
+
+  lines.push(
+    `Offline Mentor Raw Verdict: ${deterministicReport.verdict}`,
+    `Offline Mentor Diagnosis: ${deterministicReport.diagnosis}`,
+    '',
+    '--- SYLLABUS COMPLETION STATUS ---',
+    `Overall Syllabus: ${syllabusSummary.completedChapters}/${syllabusSummary.totalChapters} chapters mastered (${syllabusSummary.overallCompletionPct}%)`,
+  );
+
+  for (const s of syllabusSummary.subjects) {
+    lines.push(
+      `${s.subject}: ${s.completedChapters}/${s.totalChapters} done, ${s.inProgressChapters} in progress, ${s.notStartedChapters} not started | Avg Mastery ${s.avgMastery}% | Avg Acc ${s.avgAccuracy}%`,
+    );
+    if (s.weakChapters.length > 0) {
+      lines.push(`  Weak ${s.subject} chapters: ${s.weakChapters.join('; ')}`);
+    }
+    if (s.highPriorityUnfinished.length > 0) {
+      lines.push(`  High-yield unfinished ${s.subject}: ${s.highPriorityUnfinished.join('; ')}`);
+    }
+  }
+
+  lines.push('', '--- TASKS: PENDING, OVERDUE & RECENTLY COMPLETED ---');
+  lines.push(
+    `Pending Today (${pendingToday.length}): ${
+      pendingToday.length > 0
+        ? pendingToday
+            .slice(0, 12)
+            .map((t) => `[${t.priority || 'Med'}${t.subject ? `/${t.subject}` : ''}${t.startTime ? ` @${t.startTime}` : ''}] ${t.text}`)
+            .join(' | ')
+        : 'None'
+    }`,
+  );
+  lines.push(
+    `Completed Today (${completedToday.length}): ${
+      completedToday.length > 0
+        ? completedToday.slice(0, 10).map((t) => `${t.text} (+${t.xpReward} XP)`).join(' | ')
+        : 'None yet'
+    }`,
+  );
+  if (overdue.length > 0) {
+    lines.push(
+      `Overdue Tasks (${overdue.length}): ${overdue
+        .slice(0, 8)
+        .map((t) => `[due ${t.dateScheduled}] ${t.text}`)
+        .join(' | ')}`,
+    );
+  }
+  if (recentlyCompleted.length > 0) {
+    lines.push(
+      `Recently Completed (${recentlyCompleted.length}): ${recentlyCompleted
+        .slice(0, 8)
+        .map((t) => `${t.text}${t.completedDate ? ` (${t.completedDate})` : ''}`)
+        .join(' | ')}`,
+    );
+  }
+
+  lines.push('', '--- TRACKER 360 BACKLOG ROADMAP ---');
+  if (backlogSummary.active) {
+    lines.push(
+      `Roadmap "${backlogSummary.title}": ${backlogSummary.backlogTasksCompleted} done / ${backlogSummary.backlogTasksPending} pending tasks | ${backlogSummary.remainingChapters}/${backlogSummary.totalChapters} chapters remaining | Target ${backlogSummary.dailyHoursTarget || 'unset'}h/day`,
+    );
+  } else {
+    lines.push('No active Tracker 360 backlog roadmap configured.');
+  }
+
+  if (recent7.length > 0) {
+    lines.push('', '--- RECENT 7-DAY HISTORY ---');
+    for (const h of recent7) {
+      const d = String(h.date || '').split('T')[0];
+      const done = Array.isArray(h.completedTasks) ? h.completedTasks.length : 0;
+      const planned = Array.isArray(h.plannedTasks) ? h.plannedTasks.length : done;
+      lines.push(
+        `${d}: ${h.hoursStudied || 0}h study, +${h.xpEarned || 0} XP, ${h.sleepTime ?? '?'}h sleep, ${h.screenTime ?? '?'}h screen, tasks ${done}/${planned}${h.isMissed ? ` [MISSED: ${h.missedReason || 'unlogged'}]` : ''}`,
+      );
+    }
+  }
+
+  if (recentPractice.length > 0) {
+    lines.push('', '--- RECENT PRACTICE SESSIONS ---');
+    for (const p of recentPractice) {
+      const pct = p.attempted > 0 ? Math.round((p.correct / p.attempted) * 100) : 0;
+      const errs = p.errorCounts
+        ? Object.entries(p.errorCounts)
+            .filter(([, v]) => (v || 0) > 0)
+            .map(([k, v]) => `${k}:${v}`)
+            .join(',')
+        : '';
+      lines.push(
+        `${String(p.date || '').split('T')[0]} ${p.subject} - ${p.chapter}: ${p.correct}/${p.attempted} (${pct}%) in ${p.timeSpent}m${errs ? ` [Errors: ${errs}]` : ''}`,
+      );
+    }
+  }
+
+  if (activeHabits.length > 0 || activeGoals.length > 0) {
+    lines.push('', '--- HABITS & MONTHLY GOALS ---');
+    if (activeHabits.length > 0) {
+      lines.push(`Habits: ${activeHabits.map((h) => `${h.name} (${h.completedDays?.length || 0}d)`).join(' | ')}`);
+    }
+    if (activeGoals.length > 0) {
+      lines.push(`Monthly Goals: ${activeGoals.map((g) => `[${g.completed ? 'DONE' : 'OPEN'}] ${g.text}`).join(' | ')}`);
+    }
+  }
+
+  // Context-aware starter prompts for the floating chatbot
+  const quickPrompts: string[] = [
+    'Give me a brutal, honest audit of my race position and past 7 days.',
+  ];
+  if (pendingToday.length > 0 || overdue.length > 0) {
+    quickPrompts.push(`Build a focused battle plan to clear my ${pendingToday.length} pending tasks today.`);
+  } else {
+    quickPrompts.push('What high-yield chapter should I attack right now based on my syllabus?');
+  }
+  const firstWeakSubject = syllabusSummary.subjects.find((s) => s.weakChapters.length > 0 || s.highPriorityUnfinished.length > 0);
+  if (firstWeakSubject) {
+    quickPrompts.push(`Which ${firstWeakSubject.subject} weak chapters are hurting me most, and how do I fix them?`);
+  } else {
+    quickPrompts.push('Quiz me with 3 JEE-level numericals on my priority chapter.');
+  }
+  if (canonicalReport?.telemetry.sleepTier === 'RED' || effectiveScreen >= 3.5) {
+    quickPrompts.push('How do I fix my sleep/screen leaks and get back on track tomorrow?');
+  } else {
+    quickPrompts.push('Review my Tracker 360 backlog & study velocity—am I on pace to hit my goal?');
+  }
+
+  return {
+    dateKey,
+    raceMetrics: {
+      daysRemaining,
+      targetDate,
+      totalXp,
+      totalXpGoal,
+      xpRemaining,
+      goalCompletionPct,
+      requiredDailyHours,
+      avgDailyHours7d,
+      paceGapHoursPerDay,
+      paceStatus,
+    },
+    syllabusSummary,
+    tasksSummary: {
+      pendingToday,
+      completedToday,
+      overdue,
+      recentlyCompleted,
+    },
+    backlogSummary,
+    deterministicReport,
+    canonicalReport,
+    promptText: lines.join('\n'),
+    quickPrompts: quickPrompts.slice(0, 4),
+  };
+}

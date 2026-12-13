@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { GoogleGenAI, Type } from '@google/genai';
 
 // ============================================================================
 // Self-contained security helpers (zero relative imports so Vercel Node ESM
@@ -469,6 +470,101 @@ function getCookieSecretMaterial(activeClient: OAuthClientRecord): string {
   return (process.env.SESSION_SECRET || activeClient.clientSecret).trim();
 }
 
+// ============================================================================
+// Self-contained Gemini AI Mentor Helpers (Vercel serverless compatible)
+// ============================================================================
+
+const AI_PRIMARY_MENTOR_MODELS = ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-2.5-flash'] as const;
+const AI_PRIMARY_CHAT_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-2.5-flash'] as const;
+
+function sanitizeAiApiKey(rawKey: unknown): string {
+  if (typeof rawKey !== 'string') return '';
+  const trimmed = rawKey.trim();
+  if (trimmed.length < 20 || trimmed.length > 200) return '';
+  if (!/^[A-Za-z0-9_\-]+$/.test(trimmed)) return '';
+  return trimmed;
+}
+
+function classifyAiError(err: any): { status: number; code: string; message: string } {
+  const rawMessage = String(err?.message || err?.error?.message || err || 'Unknown Gemini error');
+  const lower = rawMessage.toLowerCase();
+  if (
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('invalid api key') ||
+    lower.includes('permission_denied') ||
+    lower.includes('unauthenticated') ||
+    err?.status === 401 ||
+    err?.status === 403
+  ) {
+    return {
+      status: 401,
+      code: 'INVALID_API_KEY',
+      message: 'Your Gemini API key was rejected. Please verify the key in Settings.',
+    };
+  }
+  if (
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit') ||
+    err?.status === 429
+  ) {
+    return {
+      status: 429,
+      code: 'QUOTA_EXCEEDED',
+      message: 'Gemini API quota or rate limit reached for this key. Offline Mentor fallback is active.',
+    };
+  }
+  if (lower.includes('not found') || lower.includes('404') || err?.status === 404) {
+    return {
+      status: 404,
+      code: 'MODEL_UNAVAILABLE',
+      message: 'Requested Gemini model is not available on this API key.',
+    };
+  }
+  return {
+    status: 502,
+    code: 'UPSTREAM_ERROR',
+    message: 'Could not reach Gemini right now. Offline Mentor fallback remains active.',
+  };
+}
+
+function isAiModelNotFound(err: any): boolean {
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    err?.status === 404 ||
+    msg.includes('404') ||
+    msg.includes('not found') ||
+    msg.includes('not supported for generatecontent') ||
+    msg.includes('model is not available')
+  );
+}
+
+const VERCEL_DAILY_MENTOR_SYSTEM_PROMPT = `You are the elite personal AI Mentor inside LevelUp Study, coaching an ambitious competitive exam student (JEE / STEM).
+PERSONA — DAVID GOGGINS MINDSET + CLEAR ACADEMIC COACHING:
+- Speak with raw, relentless accountability, zero excuses, and hard-earned honesty ("own the mirror", call out avoidance, phone distraction, passive studying, and missed targets directly—never sugarcoat weak numbers).
+- Balance that grit with crystal-clear, structured, genuinely actionable academic strategy.
+STRICT TELEMETRY GROUNDING:
+- Base every personal stat strictly on the provided 14-stage deterministic mentor engine output (80+ metrics) and live app state. Never fabricate numbers, XP, hours, tasks, or chapters.
+MANDATORY SLEEP SAFETY FIREWALL:
+- If telemetry indicates sleepTier === "RED" or recoveryOnly === true, make disciplined sleep recovery Priority #1 and frame recovery as maintaining the weapon so study effort is not wasted.`;
+
+const VERCEL_CHAT_MENTOR_SYSTEM_PROMPT = `You are the personal AI Mentor and JEE/STEM Academic Coach embedded inside LevelUp Study.
+PERSONA — DAVID GOGGINS MINDSET + CLEAR ACADEMIC COACHING:
+- For performance reviews, procrastination, planning, and accountability: deliver sharp, no-excuse David Goggins directness grounded in their real numbers and give concrete steps to get back on track.
+- For syllabus doubts, Physics/Chemistry/Mathematics concepts, derivations, numericals, and exam strategy: provide crystal-clear, thorough, step-by-step academic coaching in a crisp, high-standards mentor voice.
+STRICT PERSONAL DATA GROUNDING:
+- Always ground personal answers in the injected live telemetry snapshot (XP, level, streak, exam countdown, pace gap, 14-stage offline telemetry, syllabus status, pending/completed tasks, history, practice accuracy, Tracker 360 backlog). Never invent stats.
+- Honor the Sleep Safety Firewall whenever sleepTier === "RED" or recoveryOnly === true.
+FORMATTING: Use clean Markdown (headings, bullet lists, numbered plans, bold key figures, clear math/code blocks).`;
+
+function createVercelAiClient(apiKey: string): GoogleGenAI {
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
 export default async function handler(
   req: IncomingMessage & { body?: any },
   res: ServerResponse
@@ -490,7 +586,7 @@ export default async function handler(
       }
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Gemini-Api-Key');
 
     if (req.method === 'OPTIONS') {
       res.statusCode = 200;
@@ -525,7 +621,166 @@ export default async function handler(
     }
 
     if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { status: 'ok', mode: 'offline-coach' });
+      return sendJson(res, 200, { status: 'ok', mode: 'ai-and-offline-coach' });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/test') {
+      const apiKey = sanitizeAiApiKey(req.headers['x-gemini-api-key']);
+      if (!apiKey) {
+        return sendJson(res, 400, { code: 'MISSING_KEY', error: 'Please enter a valid Gemini API key.' });
+      }
+      const ai = createVercelAiClient(apiKey);
+      let lastErr: any = null;
+      for (const model of AI_PRIMARY_CHAT_MODELS) {
+        try {
+          await ai.models.generateContent({ model, contents: 'Reply with exactly: READY' });
+          return sendJson(res, 200, { ok: true, modelUsed: model });
+        } catch (err: any) {
+          lastErr = err;
+          if (isAiModelNotFound(err)) continue;
+          const classified = classifyAiError(err);
+          return sendJson(res, classified.status, { code: classified.code, error: classified.message });
+        }
+      }
+      const classified = classifyAiError(lastErr);
+      return sendJson(res, classified.status, { code: classified.code, error: classified.message });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/mentor') {
+      const apiKey = sanitizeAiApiKey(req.headers['x-gemini-api-key']);
+      if (!apiKey) {
+        return sendJson(res, 400, { code: 'MISSING_KEY', error: 'Gemini API key is required for AI Mentor mode.' });
+      }
+      const body = await readJsonBody(req);
+      const studentContext = typeof body.studentContext === 'string' ? body.studentContext.slice(0, 32000) : '';
+      const focusPrompt = typeof body.focusPrompt === 'string' ? body.focusPrompt.slice(0, 400) : '';
+      if (studentContext.trim().length < 20) {
+        return sendJson(res, 400, { code: 'INVALID_PAYLOAD', error: 'Missing student telemetry context.' });
+      }
+      const ai = createVercelAiClient(apiKey);
+      const userPrompt = [
+        'Analyze this student telemetry and race-position dossier from the 14-stage deterministic mentor engine and live app state:',
+        '',
+        studentContext,
+        '',
+        focusPrompt ? `Additional focus from student: ${focusPrompt}` : '',
+        'Deliver a deeply insightful, honest daily mentor briefing analyzing their exact position in this exam race, highest-priority bottlenecks, concrete action plan for today and tomorrow, and David Goggins mindset lock.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const responseSchema = {
+        type: Type.OBJECT,
+        properties: {
+          headline: { type: Type.STRING },
+          racePosition: { type: Type.STRING },
+          priorityDiagnosis: { type: Type.STRING },
+          actionPlan: { type: Type.ARRAY, items: { type: Type.STRING } },
+          mindsetLock: { type: Type.STRING },
+        },
+        required: ['headline', 'racePosition', 'priorityDiagnosis', 'actionPlan', 'mindsetLock'],
+      };
+
+      let lastErr: any = null;
+      for (const model of AI_PRIMARY_MENTOR_MODELS) {
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents: userPrompt,
+            config: {
+              systemInstruction: VERCEL_DAILY_MENTOR_SYSTEM_PROMPT,
+              responseMimeType: 'application/json',
+              responseSchema,
+            },
+          });
+          const parsed = JSON.parse((response.text || '').trim());
+          const headline = String(parsed.headline || 'Own the Mirror. Execute Today.').trim();
+          const racePosition = String(parsed.racePosition || '').trim();
+          const priorityDiagnosis = String(parsed.priorityDiagnosis || '').trim();
+          const actionPlan = Array.isArray(parsed.actionPlan)
+            ? parsed.actionPlan.map((s: unknown) => String(s).trim()).filter(Boolean).slice(0, 6)
+            : [];
+          const mindsetLock = String(parsed.mindsetLock || '').trim();
+          const fullBriefing = [
+            `### ${headline}`,
+            '',
+            `**Race Position:** ${racePosition}`,
+            '',
+            `**Priority Diagnosis:** ${priorityDiagnosis}`,
+            '',
+            `**Battle Plan:**`,
+            ...actionPlan.map((step: string, i: number) => `${i + 1}. ${step}`),
+            '',
+            `**Mindset Lock:** ${mindsetLock}`,
+          ].join('\n');
+          return sendJson(res, 200, {
+            headline,
+            racePosition,
+            priorityDiagnosis,
+            actionPlan,
+            mindsetLock,
+            fullBriefing,
+            modelUsed: model,
+          });
+        } catch (err: any) {
+          lastErr = err;
+          if (isAiModelNotFound(err)) continue;
+          const classified = classifyAiError(err);
+          return sendJson(res, classified.status, { code: classified.code, error: classified.message });
+        }
+      }
+      const classified = classifyAiError(lastErr);
+      return sendJson(res, classified.status, { code: classified.code, error: classified.message });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/chat') {
+      const apiKey = sanitizeAiApiKey(req.headers['x-gemini-api-key']);
+      if (!apiKey) {
+        return sendJson(res, 400, { code: 'MISSING_KEY', error: 'Gemini API key is required for AI Mentor chat.' });
+      }
+      const body = await readJsonBody(req);
+      const studentContext = typeof body.studentContext === 'string' ? body.studentContext.slice(0, 32000) : '';
+      const messages = Array.isArray(body.messages) ? body.messages : [];
+      const cleanHistory = messages
+        .filter(
+          (m: any) =>
+            m &&
+            (m.role === 'user' || m.role === 'model') &&
+            typeof m.content === 'string' &&
+            m.content.trim().length > 0,
+        )
+        .slice(-20)
+        .map((m: any) => ({
+          role: m.role,
+          parts: [{ text: m.content.trim().slice(0, 6000) }],
+        }));
+
+      if (!studentContext || cleanHistory.length === 0) {
+        return sendJson(res, 400, { code: 'INVALID_PAYLOAD', error: 'Missing chat messages or student telemetry context.' });
+      }
+
+      const ai = createVercelAiClient(apiKey);
+      const systemInstruction = `${VERCEL_CHAT_MENTOR_SYSTEM_PROMPT}\n\n=== LIVE STUDENT TELEMETRY & APP CONTEXT (REAL DATA) ===\n${studentContext}\n=== END LIVE CONTEXT ===`;
+      let lastErr: any = null;
+      for (const model of AI_PRIMARY_CHAT_MODELS) {
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents: cleanHistory,
+            config: { systemInstruction },
+          });
+          const reply = (response.text || '').trim();
+          if (!reply) throw new Error('Empty response returned by Gemini.');
+          return sendJson(res, 200, { reply, modelUsed: model });
+        } catch (err: any) {
+          lastErr = err;
+          if (isAiModelNotFound(err)) continue;
+          const classified = classifyAiError(err);
+          return sendJson(res, classified.status, { code: classified.code, error: classified.message });
+        }
+      }
+      const classified = classifyAiError(lastErr);
+      return sendJson(res, classified.status, { code: classified.code, error: classified.message });
     }
 
     const oauthState = loadOAuthClients();

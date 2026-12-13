@@ -1,0 +1,140 @@
+export const AI_CHAT_THREADS_STORAGE = 'levelup_ai_chat_threads_v1';
+
+export interface AiChatMessage {
+  id: string;
+  role: 'user' | 'model';
+  content: string;
+  createdAt: number;
+  modelUsed?: string;
+}
+
+export interface AiChatThread {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  messages: AiChatMessage[];
+}
+
+const MAX_THREADS = 35;
+const MAX_MESSAGES_PER_THREAD = 100;
+
+export function generateChatId(prefix = 'msg'): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function deriveThreadTitle(firstPrompt: string): string {
+  const cleaned = firstPrompt.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return 'Mentor Session';
+  return cleaned.length > 44 ? `${cleaned.slice(0, 44).trim()}…` : cleaned;
+}
+
+export function loadChatThreads(): AiChatThread[] {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(AI_CHAT_THREADS_STORAGE);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (t: any) =>
+          t &&
+          typeof t.id === 'string' &&
+          typeof t.title === 'string' &&
+          Array.isArray(t.messages),
+      )
+      .sort((a: AiChatThread, b: AiChatThread) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      .slice(0, MAX_THREADS);
+  } catch {
+    return [];
+  }
+}
+
+export function saveChatThreads(threads: AiChatThread[]): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const bounded = threads
+      .slice(0, MAX_THREADS)
+      .map((t) => ({
+        ...t,
+        messages: t.messages.slice(-MAX_MESSAGES_PER_THREAD),
+      }));
+    window.localStorage.setItem(AI_CHAT_THREADS_STORAGE, JSON.stringify(bounded));
+  } catch {
+    // If localStorage is tight, prune oldest threads and retry once
+    try {
+      const pruned = threads.slice(0, 10).map((t) => ({
+        ...t,
+        messages: t.messages.slice(-40),
+      }));
+      window.localStorage.setItem(AI_CHAT_THREADS_STORAGE, JSON.stringify(pruned));
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function createNewThread(initialTitle = 'New Mentor Session'): AiChatThread {
+  const now = Date.now();
+  return {
+    id: generateChatId('thread'),
+    title: initialTitle,
+    createdAt: now,
+    updatedAt: now,
+    messages: [],
+  };
+}
+
+export function appendMessageToThread(
+  threads: AiChatThread[],
+  threadId: string,
+  message: AiChatMessage,
+): AiChatThread[] {
+  const now = Date.now();
+  const exists = threads.some((t) => t.id === threadId);
+  const base = exists
+    ? threads
+    : [
+        {
+          id: threadId,
+          title: message.role === 'user' ? deriveThreadTitle(message.content) : 'Mentor Session',
+          createdAt: now,
+          updatedAt: now,
+          messages: [],
+        },
+        ...threads,
+      ];
+
+  const updated = base.map((t) => {
+    if (t.id !== threadId) return t;
+    const isFirstUserMsg = t.messages.length === 0 && message.role === 'user';
+    return {
+      ...t,
+      title: isFirstUserMsg ? deriveThreadTitle(message.content) : t.title,
+      updatedAt: now,
+      messages: [...t.messages, message].slice(-MAX_MESSAGES_PER_THREAD),
+    };
+  });
+
+  updated.sort((a, b) => b.updatedAt - a.updatedAt);
+  saveChatThreads(updated);
+  return updated;
+}
+
+export function deleteChatThread(threads: AiChatThread[], threadId: string): AiChatThread[] {
+  const next = threads.filter((t) => t.id !== threadId);
+  saveChatThreads(next);
+  return next;
+}
+
+export function clearAllChatThreads(): AiChatThread[] {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(AI_CHAT_THREADS_STORAGE);
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}

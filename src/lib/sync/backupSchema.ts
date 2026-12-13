@@ -17,6 +17,11 @@ const EXACT_SENSITIVE_KEYS = new Set([
   'access_token',
   'id_token',
   'client_secret',
+  'levelup_gemini_api_key',
+  'levelup_ai_mentor_config_v1',
+  'levelup_ai_chat_threads_v1',
+  'levelup_ai_daily_briefing_v1',
+  'levelup_ai_fab_pos_v1',
 ]);
 
 const SENSITIVE_KEY_PREFIXES = [
@@ -27,6 +32,9 @@ const SENSITIVE_KEY_PREFIXES = [
   'google_oauth_',
   'google_refresh',
   'google_access',
+  'levelup_gemini_',
+  'levelup_ai_chat_',
+  'levelup_ai_mentor_',
 ];
 
 const FORBIDDEN_PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -39,7 +47,13 @@ export function isSensitiveStorageKey(key: string): boolean {
   for (const prefix of SENSITIVE_KEY_PREFIXES) {
     if (lower.startsWith(prefix)) return true;
   }
-  if (lower.includes('refresh_token') || lower.includes('access_token') || lower.includes('client_secret')) {
+  if (
+    lower.includes('refresh_token') ||
+    lower.includes('access_token') ||
+    lower.includes('client_secret') ||
+    lower.includes('api_key') ||
+    lower.includes('apikey')
+  ) {
     return true;
   }
   return false;

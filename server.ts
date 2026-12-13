@@ -15,6 +15,13 @@ import {
   buildClearRefreshCookieHeader,
   buildOAuthCallbackHtml,
 } from './src/lib/server/authSecurity';
+import {
+  sanitizeApiKey,
+  classifyGeminiError,
+  testGeminiConnection,
+  generateDailyAiBriefing,
+  generateMentorChatReply,
+} from './src/lib/server/aiMentorServer';
 
 // Embedded Google OAuth Router for resilient serverless & Node deployment
 export const googleAuthRouter = express.Router();
@@ -371,7 +378,7 @@ app.set('trust proxy', 1);
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
 // Middleware to parse requests
-app.use(express.json());
+app.use(express.json({ limit: '512kb' }));
     
 // Security headers & CORS (FORT-006, FORT-029)
 app.use((req, res, next) => {
@@ -437,7 +444,7 @@ app.use((req, res, next) => {
   }
 
   res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Gemini-Api-Key');
   if (req.method === 'OPTIONS') return res.sendStatus(200);
   next();
 });
@@ -457,9 +464,75 @@ app.use('/api/', apiLimiter);
 app.use('/api/auth/google', googleAuthRouter);
 app.get('/api/auth/callback', googleAuthCallbackHandler);
 
+// AI Mentor & Chatbot proxy endpoints (user-supplied Gemini API key; never logged or stored server-side)
+const aiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many AI mentor requests. Please pause briefly and try again.' },
+  validate: { ip: false, xForwardedForHeader: false },
+});
+
+app.use('/api/ai/', aiLimiter);
+
+app.post('/api/ai/test', async (req: express.Request, res: express.Response) => {
+  try {
+    const apiKey = sanitizeApiKey(req.headers['x-gemini-api-key']);
+    if (!apiKey) {
+      return res.status(400).json({ code: 'MISSING_KEY', error: 'Please enter a valid Gemini API key.' });
+    }
+    const result = await testGeminiConnection(apiKey);
+    return res.json(result);
+  } catch (err: any) {
+    const classified = classifyGeminiError(err);
+    return res.status(classified.status).json({ code: classified.code, error: classified.message });
+  }
+});
+
+app.post('/api/ai/mentor', async (req: express.Request, res: express.Response) => {
+  try {
+    const apiKey = sanitizeApiKey(req.headers['x-gemini-api-key']);
+    if (!apiKey) {
+      return res.status(400).json({ code: 'MISSING_KEY', error: 'Gemini API key is required for AI Mentor mode.' });
+    }
+    const { studentContext, focusPrompt } = req.body || {};
+    if (typeof studentContext !== 'string' || studentContext.trim().length < 20) {
+      return res.status(400).json({ code: 'INVALID_PAYLOAD', error: 'Missing student telemetry context.' });
+    }
+    const briefing = await generateDailyAiBriefing(
+      apiKey,
+      studentContext,
+      typeof focusPrompt === 'string' ? focusPrompt : undefined,
+    );
+    return res.json(briefing);
+  } catch (err: any) {
+    const classified = classifyGeminiError(err);
+    return res.status(classified.status).json({ code: classified.code, error: classified.message });
+  }
+});
+
+app.post('/api/ai/chat', async (req: express.Request, res: express.Response) => {
+  try {
+    const apiKey = sanitizeApiKey(req.headers['x-gemini-api-key']);
+    if (!apiKey) {
+      return res.status(400).json({ code: 'MISSING_KEY', error: 'Gemini API key is required for AI Mentor chat.' });
+    }
+    const { studentContext, messages } = req.body || {};
+    if (typeof studentContext !== 'string' || !Array.isArray(messages) || messages.length === 0) {
+      return res.status(400).json({ code: 'INVALID_PAYLOAD', error: 'Missing chat messages or student telemetry context.' });
+    }
+    const result = await generateMentorChatReply(apiKey, studentContext, messages);
+    return res.json(result);
+  } catch (err: any) {
+    const classified = classifyGeminiError(err);
+    return res.status(classified.status).json({ code: classified.code, error: classified.message });
+  }
+});
+
 // Health check endpoint
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', mode: 'offline-coach' });
+  res.json({ status: 'ok', mode: 'ai-and-offline-coach' });
 });
 
 async function startServer() {

@@ -77,6 +77,7 @@ import {
   MAX_ACHIEVABLE_DAILY_HOURS,
   GoalTierTone,
 } from "../lib/goalPresets";
+import { AiMentorSettingsCard } from "../components/ai/AiMentorSettingsCard";
 
 const Settings = React.memo(function Settings() {
   const {
@@ -903,11 +904,14 @@ const Settings = React.memo(function Settings() {
         </Card>
       </div>
 
-      {/* SECTION 3: Smart Notification System (Full Width Structured Card) */}
+      {/* SECTION 3: Gemini AI Mentor & Floating Chatbot Key Configuration */}
+      <AiMentorSettingsCard />
+
+      {/* SECTION 4: Smart Notification System (Full Width Structured Card) */}
       <div>
         <div className="flex items-center gap-2 mb-3">
           <span className="text-xs font-mono font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-            03. Notification Engine
+            04. Notification Engine
           </span>
         </div>
 
@@ -1207,7 +1211,7 @@ const Settings = React.memo(function Settings() {
       <div>
         <div className="flex items-center gap-2 mb-3">
           <span className="text-xs font-mono font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-            04. Persistence & Storage Maintenance
+            05. Persistence & Storage Maintenance
           </span>
         </div>
 

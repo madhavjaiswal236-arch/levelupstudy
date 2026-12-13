@@ -71,6 +71,7 @@ import { runSyncSimulations } from "./lib/sync/syncTestRunner";
 import { useNotificationScheduler } from "./hooks/useNotificationScheduler";
 import { NotificationToastContainer } from "./components/NotificationToastContainer";
 import { OfflineIndicator } from "./components/OfflineIndicator";
+import { FloatingAIMentor } from "./components/ai/FloatingAIMentor";
 import { googleSignIn, getAccessToken, formatAuthError } from "./lib/firebase";
 
 const LiquidButton = lazy(() =>
@@ -2980,6 +2981,10 @@ function AppContent() {
         </AnimatePresence>,
         document.body,
       )}
+      <FloatingAIMentor
+        onOpenSettings={() => handleTabChange("settings")}
+        hidden={Boolean(showWelcomeHero || morningStep !== null)}
+      />
       <OfflineIndicator />
     </div>
   );

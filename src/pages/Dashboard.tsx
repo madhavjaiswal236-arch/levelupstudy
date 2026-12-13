@@ -40,6 +40,7 @@ import {
   MousePointerClick,
   Lock as LockIcon,
   AlertCircle,
+  MessageSquare,
 } from "lucide-react";
 import { useAppContext, SyllabusData, Todo, getLogicalDate, getStandardDateKey, isSameLogicalDay } from "@/context/AppContext";
 import TimeBar from "@/components/TimeBar";
@@ -65,6 +66,7 @@ import {
   googleSignIn,
 } from "@/lib/firebase";
 import { getDynamicInsight, getStaticDynamicInsight } from "@/lib/gemini";
+import { useDailyAiMentor } from "@/hooks/useAiMentor";
 import { TourStep, useTour } from "@/components/TourGuide";
 import { LiveDayOverlay } from "@/components/LiveDayOverlay";
 import { WeeklyReview } from "@/components/coach/WeeklyReview";
@@ -562,6 +564,17 @@ const Dashboard = React.memo(function Dashboard() {
       xpEarned: yesterdayEntry?.xpEarned ?? 0,
     };
   }, [yesterdayEntry, yesterdayHours, yesterdaySleep, yesterdayScreen, yesterdayQuestionsAttempted, yesterdayAccuracy, yesterdayDateStr]);
+
+  const {
+    briefing: dailyAiBriefing,
+    status: aiMentorStatus,
+    isLoading: isAiBriefingLoading,
+    refreshBriefing: refreshAiBriefing,
+  } = useDailyAiMentor({
+    autoFetch: true,
+    sleepOverride: yesterdaySleep,
+    screenOverride: yesterdayScreen,
+  });
 
   useEffect(() => {
     let active = true;
@@ -2286,48 +2299,124 @@ const Dashboard = React.memo(function Dashboard() {
           </div>
         )}
 
-        {/* JEE Performance Insight & Pro Tip */}
+        {/* AI Mentor Daily Briefing / JEE Performance Insight */}
         <div className={`h-full ${!class11EndDate ? "xl:col-span-5" : "xl:col-span-2"}`}>
-          <Card className="h-full dark:bg-black bg-slate-50 dark:border-slate-800 border-slate-200 rounded-3xl md:rounded-2xl relative shadow-lg md:shadow-none p-4 md:p-5 flex flex-col justify-between">
-            <div className="flex flex-col justify-center flex-1">
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <div className="flex items-center gap-2">
-                  <div className="p-1.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-600 dark:text-blue-400">
+          <Card className="h-full dark:bg-black bg-slate-50 dark:border-slate-800 border-slate-200 rounded-3xl md:rounded-2xl relative shadow-lg md:shadow-none p-4 md:p-5 flex flex-col justify-between gap-3">
+            <div className="flex flex-col flex-1">
+              <div className="flex items-start justify-between gap-2 mb-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="p-1.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-600 dark:text-blue-400 shrink-0">
                     <BrainCircuit className="w-4 h-4 md:w-5 md:h-5" />
                   </div>
-                  <h2 className="dark:text-slate-200 text-slate-800 font-bold uppercase tracking-wider text-xs md:text-sm">
-                    JEE Performance Insight
-                  </h2>
+                  <div className="min-w-0">
+                    <h2 className="dark:text-slate-100 text-slate-900 font-bold tracking-tight text-xs md:text-sm truncate">
+                      {dailyAiBriefing.source === "ai" ? "AI Mentor Daily Briefing" : "JEE Performance Insight"}
+                    </h2>
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span>
+                        {dailyAiBriefing.source === "ai"
+                          ? "Gemini AI Mentor"
+                          : aiMentorStatus.isActive
+                            ? "Offline fallback"
+                            : "Offline Mentor"}
+                      </span>
+                      {yesterdayStatsPayload && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums">
+                            {yesterdayStatsPayload.hours}h{yesterdayStatsPayload.questions ? ` · ${yesterdayStatsPayload.questions} Qs` : ""}{yesterdayStatsPayload.accuracy !== undefined ? ` · ${yesterdayStatsPayload.accuracy}%` : ` · ${yesterdayStatsPayload.sleep}h rest`}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
                 </div>
-                {yesterdayStatsPayload && (
-                  <span className="text-[10px] md:text-xs font-mono font-medium px-2.5 py-0.5 rounded-full bg-slate-200/60 dark:bg-slate-800/80 dark:text-slate-300 text-slate-700 border dark:border-slate-700/60 border-slate-300 shrink-0">
-                    Yesterday: {yesterdayStatsPayload.hours}h{yesterdayStatsPayload.questions ? ` • ${yesterdayStatsPayload.questions} Qs` : ""}{yesterdayStatsPayload.accuracy !== undefined ? ` • ${yesterdayStatsPayload.accuracy}%` : ` • ${yesterdayStatsPayload.sleep}h rest`}
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {aiMentorStatus.isActive && (
+                    <button
+                      type="button"
+                      onClick={() => refreshAiBriefing()}
+                      disabled={isAiBriefingLoading}
+                      title="Refresh AI Mentor briefing"
+                      className="p-1.5 rounded-lg border dark:border-slate-800 border-slate-200 dark:bg-slate-900 bg-white dark:text-slate-300 text-slate-600 hover:border-cyan-500/50 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isAiBriefingLoading ? "animate-spin text-cyan-500" : ""}`} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      window.dispatchEvent(
+                        new CustomEvent("open-ai-mentor-chat", {
+                          detail: {
+                            prompt:
+                              "Break down my race position today, call out my biggest bottleneck, and give me a concrete execution plan.",
+                          },
+                        }),
+                      )
+                    }
+                    className="px-2.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <MessageSquare className="w-3 h-3" />
+                    Ask Mentor
+                  </button>
+                </div>
+              </div>
+
+              {dailyAiBriefing.source === "ai" ? (
+                <div className="space-y-2">
+                  <p className="text-xs md:text-sm font-bold text-slate-900 dark:text-white leading-snug">
+                    {dailyAiBriefing.headline}
+                  </p>
+                  <p className="dark:text-slate-300 text-slate-700 text-xs leading-relaxed">
+                    {dailyAiBriefing.racePosition}
+                  </p>
+                  <p className="dark:text-slate-300 text-slate-700 text-xs leading-relaxed">
+                    {dailyAiBriefing.priorityDiagnosis}
+                  </p>
+                  {dailyAiBriefing.actionPlan.length > 0 && (
+                    <ul className="pl-4 list-disc space-y-1 text-xs text-slate-700 dark:text-slate-200 marker:text-cyan-500">
+                      {dailyAiBriefing.actionPlan.slice(0, 3).map((step, idx) => (
+                        <li key={idx} className="leading-snug">
+                          {step}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ) : (
+                <p className="dark:text-slate-200 text-slate-700 text-xs md:text-sm leading-relaxed font-normal">
+                  {dynamicInsight || (
+                    yesterdayStatsPayload
+                      ? `Yesterday: ${yesterdayStatsPayload.hours}h study and ${yesterdayStatsPayload.sleep}h sleep logged. Focus on consistent DPP problem solving today without letting distractions creep in.`
+                      : hoursStudiedToday < 4 && streakDays < 14
+                        ? `Focus on building consistency first. Put your phone out of the room and win the first 30 mins with a 25-min sprint.`
+                        : `Every JEE rank starts with disciplined problem blocks. Clear distractions and win your first 45-minute focus session.`
+                  )}
+                </p>
+              )}
+            </div>
+
+            {/* Mindset Lock (AI) or Pro Tip (Offline) */}
+            <div className="pt-2.5 border-t dark:border-slate-800/80 border-slate-200 flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <div className="p-1 rounded-md bg-purple-500/10 text-purple-600 dark:text-purple-400 shrink-0">
+                    <Zap className="w-3.5 h-3.5" />
+                  </div>
+                  <span className="font-bold text-[10px] md:text-[11px] uppercase tracking-wider text-purple-600 dark:text-purple-400">
+                    {dailyAiBriefing.source === "ai" ? "Mindset Lock" : "Pro Tip"}
+                  </span>
+                </div>
+                {dailyAiBriefing.source === "offline" && !aiMentorStatus.hasKey && (
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                    Add Gemini key in Settings for AI mode
                   </span>
                 )}
               </div>
-              <p className="dark:text-slate-200 text-slate-700 text-xs md:text-sm leading-relaxed font-normal">
-                {dynamicInsight || (
-                  yesterdayStatsPayload
-                    ? `Yesterday: ${yesterdayStatsPayload.hours}h study and ${yesterdayStatsPayload.sleep}h sleep logged. Focus on consistent DPP problem solving today without letting distractions creep in.`
-                    : hoursStudiedToday < 4 && streakDays < 14
-                      ? `Focus on building consistency first. Put your phone out of the room and win the first 30 mins with a 25-min sprint.`
-                      : `Every JEE rank starts with disciplined problem blocks. Clear distractions and win your first 45-minute focus session.`
-                )}
-              </p>
-            </div>
-
-            {/* Pro Tip Section - Fully visible, never hidden or cut off */}
-            <div className="mt-3 pt-2.5 border-t dark:border-slate-800/80 border-slate-200 flex flex-col gap-1">
-              <div className="flex items-center gap-1.5">
-                <div className="p-1 rounded-md bg-purple-500/10 text-purple-600 dark:text-purple-400 shrink-0">
-                  <Zap className="w-3.5 h-3.5" />
-                </div>
-                <span className="font-bold text-[10px] md:text-[11px] uppercase tracking-wider text-purple-600 dark:text-purple-400">
-                  Pro Tip
-                </span>
-              </div>
               <p className="dark:text-slate-300 text-slate-600 text-[11px] md:text-xs leading-relaxed">
-                {currentProTip}
+                {dailyAiBriefing.source === "ai" ? dailyAiBriefing.mindsetLock : currentProTip}
               </p>
             </div>
           </Card>

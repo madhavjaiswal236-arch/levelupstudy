@@ -24,12 +24,14 @@ import {
   ChevronRight,
   Info,
   Check,
+  MessageSquare,
 } from "lucide-react";
 import { useAppContext, Todo } from "@/context/AppContext";
 import { runCoach, generateDeterministicCoachReport } from "@/lib/coach/engine";
 import { adaptAppContextToCoachInput } from "@/lib/coach/adapters/appContextAdapter";
 import { HAPTIC_PATTERNS, vibrate } from "@/lib/haptics";
 import type { CoachReport, CoachInput, DayRecord } from "@/lib/coach/types";
+import { useDailyAiMentor } from "@/hooks/useAiMentor";
 
 interface CoachAnalysisModalProps {
   isOpen: boolean;
@@ -140,6 +142,20 @@ export function CoachAnalysisModal({ isOpen, onClose }: CoachAnalysisModalProps)
 
     return runCoach(adapted, adapted.today);
   }, [hoursStudiedToday, sleepHrs, sleepMins, screenHrs, screenMins, history, practiceSessions]);
+
+  const parsedSleepOverride = Number(((parseFloat(sleepHrs) || 7) + (parseFloat(sleepMins) || 0) / 60).toFixed(2));
+  const parsedScreenOverride = Number(((parseFloat(screenHrs) || 3) + (parseFloat(screenMins) || 0) / 60).toFixed(2));
+
+  const {
+    briefing: aiBriefing,
+    status: aiStatus,
+    isLoading: isAiLoading,
+    refreshBriefing: refreshAiBriefing,
+  } = useDailyAiMentor({
+    autoFetch: isOpen && activeTab === "personal" && step === 2,
+    sleepOverride: parsedSleepOverride,
+    screenOverride: parsedScreenOverride,
+  });
 
   // Pre-configured Golden Scenarios Matrix (T01-T27)
   const scenariosList = useMemo(() => {
@@ -588,6 +604,61 @@ export function CoachAnalysisModal({ isOpen, onClose }: CoachAnalysisModalProps)
                   </span>
                 </div>
               </div>
+
+              {/* AI Mentor Synthesis Banner (Personal Tab when Gemini key active) */}
+              {activeTab === "personal" && aiStatus.isActive && (
+                <div className="mb-3.5 p-3.5 rounded-2xl dark:bg-slate-900 bg-slate-50 border dark:border-cyan-500/30 border-cyan-300 shrink-0 space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <Flame className="w-4 h-4 text-cyan-500 shrink-0" />
+                      <span className="text-xs font-bold text-slate-900 dark:text-white">
+                        AI Mentor Race-Position Analysis
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                        · {aiBriefing.source === "ai" ? aiBriefing.modelUsed : "Offline fallback"}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => refreshAiBriefing()}
+                        disabled={isAiLoading}
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-medium border dark:border-slate-700 border-slate-300 dark:text-slate-200 text-slate-700 hover:border-cyan-500 transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${isAiLoading ? "animate-spin" : ""}`} />
+                        Refresh
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          window.dispatchEvent(
+                            new CustomEvent("open-ai-mentor-chat", {
+                              detail: {
+                                prompt:
+                                  "Walk me through my latest Cognitive Mentor report and build an exact step-by-step recovery & study schedule.",
+                              },
+                            }),
+                          );
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                      >
+                        <MessageSquare className="w-3 h-3" />
+                        Open Mentor Chat
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-xs font-bold text-cyan-700 dark:text-cyan-300">
+                    {aiBriefing.headline}
+                  </p>
+                  <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                    {aiBriefing.racePosition}
+                  </p>
+                  <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                    {aiBriefing.priorityDiagnosis}
+                  </p>
+                </div>
+              )}
 
               {/* 2-Column Core Body: 7 Parts */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 overflow-y-auto custom-scrollbar pr-1 flex-1">
