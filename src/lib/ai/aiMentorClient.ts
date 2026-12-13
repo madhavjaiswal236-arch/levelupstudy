@@ -1,5 +1,7 @@
 import {
+  cleanClientApiKey,
   DailyAiBriefing,
+  getAiMentorConfig,
   getApiBaseUrl,
   getCachedDailyBriefing,
   getStoredGeminiApiKey,
@@ -107,7 +109,7 @@ export function buildOfflineFallbackBriefing(
 }
 
 export async function testGeminiApiKey(apiKey: string): Promise<{ ok: true; modelUsed: string }> {
-  const cleaned = apiKey.trim();
+  const cleaned = cleanClientApiKey(apiKey);
   if (cleaned.length < 20) {
     throw new AiMentorError('Gemini API key looks too short. Paste your full key from Google AI Studio.', 'MISSING_KEY', 400);
   }
@@ -118,13 +120,14 @@ export async function testGeminiApiKey(apiKey: string): Promise<{ ok: true; mode
       'Content-Type': 'application/json',
       'X-Gemini-Api-Key': cleaned,
     },
-    body: JSON.stringify({}),
+    body: JSON.stringify({ apiKey: cleaned }),
   });
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.ok) {
+    const detailSuffix = data.details ? ` (${data.details})` : '';
     throw new AiMentorError(
-      data.error || 'Could not validate Gemini API key.',
+      `${data.error || `Could not validate Gemini API key (HTTP ${res.status}).`}${detailSuffix}`,
       data.code || 'VALIDATION_FAILED',
       res.status,
     );
@@ -132,10 +135,10 @@ export async function testGeminiApiKey(apiKey: string): Promise<{ ok: true; mode
 
   updateAiMentorConfig({
     lastVerifiedAt: Date.now(),
-    lastModelUsed: data.modelUsed || 'gemini-4-hydrogen',
+    lastModelUsed: data.modelUsed || 'gemini-2.5-flash',
   });
 
-  return { ok: true, modelUsed: data.modelUsed || 'gemini-4-hydrogen' };
+  return { ok: true, modelUsed: data.modelUsed || 'gemini-2.5-flash' };
 }
 
 export async function fetchDailyAiMentorBriefing(
@@ -160,6 +163,7 @@ export async function fetchDailyAiMentorBriefing(
   }
 
   try {
+    const preferredModel = getAiMentorConfig().lastModelUsed || undefined;
     const res = await fetch(`${getApiBaseUrl()}/api/ai/mentor`, {
       method: 'POST',
       headers: {
@@ -167,6 +171,8 @@ export async function fetchDailyAiMentorBriefing(
         'X-Gemini-Api-Key': apiKey,
       },
       body: JSON.stringify({
+        apiKey,
+        preferredModel,
         studentContext: snapshot.promptText,
         focusPrompt: options?.focusPrompt,
       }),
@@ -187,7 +193,7 @@ export async function fetchDailyAiMentorBriefing(
       actionPlan: Array.isArray(data.actionPlan) ? data.actionPlan.map(String) : [],
       mindsetLock: String(data.mindsetLock || ''),
       fullBriefing: String(data.fullBriefing || ''),
-      modelUsed: String(data.modelUsed || 'gemini-4-neon'),
+      modelUsed: String(data.modelUsed || preferredModel || 'gemini-2.5-flash'),
       generatedAt: Date.now(),
       dateKey: snapshot.dateKey,
       source: 'ai',
@@ -232,6 +238,7 @@ export async function sendMentorChatMessage(
     );
   }
 
+  const preferredModel = getAiMentorConfig().lastModelUsed || undefined;
   const res = await fetch(`${getApiBaseUrl()}/api/ai/chat`, {
     method: 'POST',
     headers: {
@@ -239,6 +246,8 @@ export async function sendMentorChatMessage(
       'X-Gemini-Api-Key': apiKey,
     },
     body: JSON.stringify({
+      apiKey,
+      preferredModel,
       studentContext: snapshot.promptText,
       messages,
     }),
@@ -255,11 +264,11 @@ export async function sendMentorChatMessage(
 
   updateAiMentorConfig({
     lastVerifiedAt: Date.now(),
-    lastModelUsed: data.modelUsed || 'gemini-4-hydrogen',
+    lastModelUsed: data.modelUsed || preferredModel || 'gemini-2.5-flash',
   });
 
   return {
     reply: data.reply,
-    modelUsed: data.modelUsed || 'gemini-4-hydrogen',
+    modelUsed: data.modelUsed || preferredModel || 'gemini-2.5-flash',
   };
 }

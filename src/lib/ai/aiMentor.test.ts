@@ -24,7 +24,13 @@ import {
   AI_FAB_POSITION_STORAGE,
   maskApiKey,
 } from './aiConfigStore';
-import { sanitizeApiKey, classifyGeminiError } from '../server/aiMentorServer';
+import {
+  sanitizeApiKey,
+  extractApiKey,
+  classifyGeminiError,
+  shouldTryNextModel,
+  isDefinitiveInvalidApiKeyError,
+} from '../server/aiMentorServer';
 
 // Lightweight in-memory localStorage mock for Node Vitest environment
 function installLocalStorageMock() {
@@ -82,17 +88,45 @@ describe('AI Mentor privacy & sensitive storage isolation', () => {
 });
 
 describe('Server API key sanitization and Gemini error classification', () => {
-  it('accepts valid Gemini key format and rejects malformed or injected values', () => {
-    expect(sanitizeApiKey('AIzaSyA1B2C3D4E5F6G7H8I9J0_KLMN-OPQR')).toBe('AIzaSyA1B2C3D4E5F6G7H8I9J0_KLMN-OPQR');
+  it('accepts valid Gemini keys (including quoted or zero-width-space paste) and rejects malformed or injected values', () => {
+    const validKey = 'AIzaSyA1B2C3D4E5F6G7H8I9J0_KLMN-OPQR';
+    expect(sanitizeApiKey(validKey)).toBe(validKey);
+    expect(sanitizeApiKey(`  "${validKey}"  `)).toBe(validKey);
+    expect(sanitizeApiKey(`\u200B${validKey}\uFEFF\u00A0`)).toBe(validKey);
     expect(sanitizeApiKey('short')).toBe('');
     expect(sanitizeApiKey('AIzaSyInvalid\nHeaderInjection123456')).toBe('');
     expect(sanitizeApiKey('AIzaSyInvalid Space 12345678901234')).toBe('');
     expect(sanitizeApiKey(null)).toBe('');
   });
 
-  it('classifies invalid key, quota, and unavailable model errors accurately', () => {
-    expect(classifyGeminiError({ message: 'API_KEY_INVALID' }).status).toBe(401);
-    expect(classifyGeminiError({ message: 'RESOURCE_EXCEEDED: quota limit' }).status).toBe(429);
+  it('extracts API key from POST body when custom headers are stripped, or falls back to header', () => {
+    const validKey = 'AIzaSyA1B2C3D4E5F6G7H8I9J0_KLMN-OPQR';
+    expect(extractApiKey(validKey, undefined)).toBe(validKey);
+    expect(extractApiKey(undefined, validKey)).toBe(validKey);
+    expect(extractApiKey('', [validKey])).toBe(validKey);
+    expect(extractApiKey('short', 'also-short')).toBe('');
+  });
+
+  it('distinguishes definitive invalid API keys from model-level access/unavailability errors', () => {
+    expect(isDefinitiveInvalidApiKeyError({ message: 'API_KEY_INVALID: API key not valid' })).toBe(true);
+    expect(isDefinitiveInvalidApiKeyError({ status: 403, message: 'PERMISSION_DENIED for model gemini-4-neon' })).toBe(false);
+
+    expect(shouldTryNextModel({ message: 'API_KEY_INVALID' })).toBe(false);
+    expect(shouldTryNextModel({ status: 404, message: 'models/gemini-4-neon is not found' })).toBe(true);
+    expect(shouldTryNextModel({ status: 403, message: 'PERMISSION_DENIED: model does not have access' })).toBe(true);
+    expect(shouldTryNextModel({ status: 429, message: 'Quota exceeded for metric free_tier_requests, limit: 0' })).toBe(true);
+  });
+
+  it('classifies invalid key, permission, quota, and unavailable model errors accurately and redacts keys from details', () => {
+    const fakeKey = 'AIzaSySecretLeakTest1234567890ABCDE';
+    const invalidErr = classifyGeminiError({ message: `API_KEY_INVALID for key ${fakeKey}` }, fakeKey);
+    expect(invalidErr.status).toBe(401);
+    expect(invalidErr.code).toBe('INVALID_API_KEY');
+    expect(invalidErr.details).not.toContain(fakeKey);
+    expect(invalidErr.details).toContain('[REDACTED]');
+
+    expect(classifyGeminiError({ status: 403, message: 'PERMISSION_DENIED' }).status).toBe(403);
+    expect(classifyGeminiError({ message: 'RESOURCE_EXHAUSTED: quota limit' }).status).toBe(429);
     expect(classifyGeminiError({ status: 404, message: 'model not found' }).status).toBe(404);
     expect(classifyGeminiError({ message: 'ECONNRESET' }).status).toBe(502);
   });

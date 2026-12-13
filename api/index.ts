@@ -474,33 +474,94 @@ function getCookieSecretMaterial(activeClient: OAuthClientRecord): string {
 // Self-contained Gemini AI Mentor Helpers (Vercel serverless compatible)
 // ============================================================================
 
-const AI_PRIMARY_MENTOR_MODELS = ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-2.5-flash'] as const;
-const AI_PRIMARY_CHAT_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-2.5-flash'] as const;
+const AI_PRIMARY_MENTOR_MODELS = [
+  'gemini-4-neon',
+  'gemini-4-hydrogen',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+] as const;
+const AI_PRIMARY_CHAT_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+] as const;
 
 function sanitizeAiApiKey(rawKey: unknown): string {
-  if (typeof rawKey !== 'string') return '';
-  const trimmed = rawKey.trim();
-  if (trimmed.length < 20 || trimmed.length > 200) return '';
-  if (!/^[A-Za-z0-9_\-]+$/.test(trimmed)) return '';
-  return trimmed;
+  const value = Array.isArray(rawKey) ? rawKey[0] : rawKey;
+  if (typeof value !== 'string') return '';
+  if (/[\r\n\0]/.test(value)) return '';
+  const cleaned = value
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+    .trim()
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .trim();
+  if (cleaned.length < 20 || cleaned.length > 250) return '';
+  if (!/^[\x21-\x7E]+$/.test(cleaned)) return '';
+  return cleaned;
 }
 
-function classifyAiError(err: any): { status: number; code: string; message: string } {
-  const rawMessage = String(err?.message || err?.error?.message || err || 'Unknown Gemini error');
+function extractAiApiKey(bodyKey: unknown, headerKey: unknown): string {
+  return sanitizeAiApiKey(bodyKey) || sanitizeAiApiKey(headerKey);
+}
+
+function isDefinitiveInvalidAiKey(err: any): boolean {
+  const rawMessage = String(err?.message || err?.error?.message || err || '');
   const lower = rawMessage.toLowerCase();
-  if (
+  return (
     lower.includes('api_key_invalid') ||
     lower.includes('api key not valid') ||
     lower.includes('invalid api key') ||
-    lower.includes('permission_denied') ||
-    lower.includes('unauthenticated') ||
-    err?.status === 401 ||
-    err?.status === 403
-  ) {
+    lower.includes('api_key_expired') ||
+    lower.includes('api key expired') ||
+    lower.includes('api key has expired') ||
+    lower.includes('consumer_invalid') ||
+    lower.includes('api_key_service_blocked') ||
+    lower.includes('api_key_http_referrer_blocked')
+  );
+}
+
+function shouldTryNextAiModel(err: any): boolean {
+  if (isDefinitiveInvalidAiKey(err)) return false;
+  const msg = String(err?.message || err?.error?.message || err || '').toLowerCase();
+  const status = Number(err?.status || err?.code || 0);
+  return (
+    status === 404 ||
+    status === 400 ||
+    status === 403 ||
+    msg.includes('not found') ||
+    msg.includes('not supported') ||
+    msg.includes('model is not available') ||
+    msg.includes('permission_denied') ||
+    msg.includes('permission denied') ||
+    msg.includes('does not have access') ||
+    msg.includes('limit: 0') ||
+    msg.includes('free_tier')
+  );
+}
+
+function redactAiKey(msg: string, apiKey?: string): string {
+  let safe = msg;
+  if (apiKey && apiKey.length >= 8) {
+    safe = safe.split(apiKey).join('[REDACTED]');
+  }
+  return safe.replace(/AIza[A-Za-z0-9_\-]{10,}/g, '[REDACTED]').slice(0, 260);
+}
+
+function classifyAiError(
+  err: any,
+  apiKey?: string,
+): { status: number; code: string; message: string; details?: string } {
+  const rawMessage = String(err?.message || err?.error?.message || err || 'Unknown Gemini error');
+  const lower = rawMessage.toLowerCase();
+  const safeDetails = redactAiKey(rawMessage, apiKey);
+
+  if (isDefinitiveInvalidAiKey(err) || lower.includes('unauthenticated') || err?.status === 401) {
     return {
       status: 401,
       code: 'INVALID_API_KEY',
-      message: 'Your Gemini API key was rejected. Please verify the key in Settings.',
+      message: 'Your Gemini API key was rejected by Google. Check that you copied the full key and that Gemini API access is enabled for it.',
+      details: safeDetails,
     };
   }
   if (
@@ -513,31 +574,93 @@ function classifyAiError(err: any): { status: number; code: string; message: str
       status: 429,
       code: 'QUOTA_EXCEEDED',
       message: 'Gemini API quota or rate limit reached for this key. Offline Mentor fallback is active.',
+      details: safeDetails,
+    };
+  }
+  if (lower.includes('permission_denied') || lower.includes('permission denied') || err?.status === 403) {
+    return {
+      status: 403,
+      code: 'PERMISSION_DENIED',
+      message: 'This Gemini API key does not have permission for the requested model or has HTTP referrer restrictions enabled.',
+      details: safeDetails,
     };
   }
   if (lower.includes('not found') || lower.includes('404') || err?.status === 404) {
     return {
       status: 404,
       code: 'MODEL_UNAVAILABLE',
-      message: 'Requested Gemini model is not available on this API key.',
+      message: 'No compatible Gemini model was available on this API key.',
+      details: safeDetails,
     };
   }
   return {
     status: 502,
     code: 'UPSTREAM_ERROR',
     message: 'Could not reach Gemini right now. Offline Mentor fallback remains active.',
+    details: safeDetails,
   };
 }
 
-function isAiModelNotFound(err: any): boolean {
-  const msg = String(err?.message || '').toLowerCase();
-  return (
-    err?.status === 404 ||
-    msg.includes('404') ||
-    msg.includes('not found') ||
-    msg.includes('not supported for generatecontent') ||
-    msg.includes('model is not available')
-  );
+function buildVercelModelOrder(defaults: readonly string[], preferredModel?: unknown): string[] {
+  const cleanPreferred =
+    typeof preferredModel === 'string' && /^[a-z0-9._\-]{3,80}$/i.test(preferredModel.trim())
+      ? preferredModel.trim()
+      : '';
+  return Array.from(new Set(cleanPreferred ? [cleanPreferred, ...defaults] : [...defaults]));
+}
+
+async function discoverVercelGeminiModel(apiKey: string): Promise<string | null> {
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+      { method: 'GET' },
+    );
+    const data: any = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (data?.error?.message) {
+        const err: any = new Error(data.error.message);
+        err.status = res.status;
+        throw err;
+      }
+      return null;
+    }
+    const models: any[] = Array.isArray(data?.models) ? data.models : [];
+    const usable = models
+      .filter(
+        (m) =>
+          typeof m?.name === 'string' &&
+          Array.isArray(m?.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.includes('generateContent'),
+      )
+      .map((m) => String(m.name).replace(/^models\//, ''))
+      .filter(
+        (name) =>
+          name.startsWith('gemini-') &&
+          !name.includes('embedding') &&
+          !name.includes('imagen') &&
+          !name.includes('veo') &&
+          !name.includes('tts') &&
+          !name.includes('audio') &&
+          !name.includes('1.5') &&
+          !name.includes('1.0') &&
+          !name.includes('2.0'),
+      );
+    if (usable.length === 0) return null;
+    const preferredOrder = [
+      'gemini-4-hydrogen',
+      'gemini-4-neon',
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-pro',
+    ];
+    for (const pref of preferredOrder) {
+      if (usable.includes(pref)) return pref;
+    }
+    return usable.find((n) => n.includes('flash')) || usable[0];
+  } catch (err) {
+    if (isDefinitiveInvalidAiKey(err)) throw err;
+    return null;
+  }
 }
 
 const VERCEL_DAILY_MENTOR_SYSTEM_PROMPT = `You are the elite personal AI Mentor inside LevelUp Study, coaching an ambitious competitive exam student (JEE / STEM).
@@ -625,7 +748,8 @@ export default async function handler(
     }
 
     if (req.method === 'POST' && pathname === '/api/ai/test') {
-      const apiKey = sanitizeAiApiKey(req.headers['x-gemini-api-key']);
+      const body = await readJsonBody(req);
+      const apiKey = extractAiApiKey(body.apiKey, req.headers['x-gemini-api-key']);
       if (!apiKey) {
         return sendJson(res, 400, { code: 'MISSING_KEY', error: 'Please enter a valid Gemini API key.' });
       }
@@ -637,21 +761,40 @@ export default async function handler(
           return sendJson(res, 200, { ok: true, modelUsed: model });
         } catch (err: any) {
           lastErr = err;
-          if (isAiModelNotFound(err)) continue;
-          const classified = classifyAiError(err);
-          return sendJson(res, classified.status, { code: classified.code, error: classified.message });
+          if (isDefinitiveInvalidAiKey(err)) {
+            const classified = classifyAiError(err, apiKey);
+            return sendJson(res, classified.status, {
+              code: classified.code,
+              error: classified.message,
+              details: classified.details,
+            });
+          }
+          continue;
         }
       }
-      const classified = classifyAiError(lastErr);
-      return sendJson(res, classified.status, { code: classified.code, error: classified.message });
+      try {
+        const discovered = await discoverVercelGeminiModel(apiKey);
+        if (discovered && !AI_PRIMARY_CHAT_MODELS.includes(discovered as any)) {
+          await ai.models.generateContent({ model: discovered, contents: 'Reply with exactly: READY' });
+          return sendJson(res, 200, { ok: true, modelUsed: discovered });
+        }
+      } catch (err: any) {
+        lastErr = err;
+      }
+      const classified = classifyAiError(lastErr, apiKey);
+      return sendJson(res, classified.status, {
+        code: classified.code,
+        error: classified.message,
+        details: classified.details,
+      });
     }
 
     if (req.method === 'POST' && pathname === '/api/ai/mentor') {
-      const apiKey = sanitizeAiApiKey(req.headers['x-gemini-api-key']);
+      const body = await readJsonBody(req);
+      const apiKey = extractAiApiKey(body.apiKey, req.headers['x-gemini-api-key']);
       if (!apiKey) {
         return sendJson(res, 400, { code: 'MISSING_KEY', error: 'Gemini API key is required for AI Mentor mode.' });
       }
-      const body = await readJsonBody(req);
       const studentContext = typeof body.studentContext === 'string' ? body.studentContext.slice(0, 32000) : '';
       const focusPrompt = typeof body.focusPrompt === 'string' ? body.focusPrompt.slice(0, 400) : '';
       if (studentContext.trim().length < 20) {
@@ -681,8 +824,9 @@ export default async function handler(
         required: ['headline', 'racePosition', 'priorityDiagnosis', 'actionPlan', 'mindsetLock'],
       };
 
+      const modelsToTry = buildVercelModelOrder(AI_PRIMARY_MENTOR_MODELS, body.preferredModel);
       let lastErr: any = null;
-      for (const model of AI_PRIMARY_MENTOR_MODELS) {
+      for (const model of modelsToTry) {
         try {
           const response = await ai.models.generateContent({
             model,
@@ -724,21 +868,29 @@ export default async function handler(
           });
         } catch (err: any) {
           lastErr = err;
-          if (isAiModelNotFound(err)) continue;
-          const classified = classifyAiError(err);
-          return sendJson(res, classified.status, { code: classified.code, error: classified.message });
+          if (shouldTryNextAiModel(err)) continue;
+          const classified = classifyAiError(err, apiKey);
+          return sendJson(res, classified.status, {
+            code: classified.code,
+            error: classified.message,
+            details: classified.details,
+          });
         }
       }
-      const classified = classifyAiError(lastErr);
-      return sendJson(res, classified.status, { code: classified.code, error: classified.message });
+      const classified = classifyAiError(lastErr, apiKey);
+      return sendJson(res, classified.status, {
+        code: classified.code,
+        error: classified.message,
+        details: classified.details,
+      });
     }
 
     if (req.method === 'POST' && pathname === '/api/ai/chat') {
-      const apiKey = sanitizeAiApiKey(req.headers['x-gemini-api-key']);
+      const body = await readJsonBody(req);
+      const apiKey = extractAiApiKey(body.apiKey, req.headers['x-gemini-api-key']);
       if (!apiKey) {
         return sendJson(res, 400, { code: 'MISSING_KEY', error: 'Gemini API key is required for AI Mentor chat.' });
       }
-      const body = await readJsonBody(req);
       const studentContext = typeof body.studentContext === 'string' ? body.studentContext.slice(0, 32000) : '';
       const messages = Array.isArray(body.messages) ? body.messages : [];
       const cleanHistory = messages
@@ -761,8 +913,9 @@ export default async function handler(
 
       const ai = createVercelAiClient(apiKey);
       const systemInstruction = `${VERCEL_CHAT_MENTOR_SYSTEM_PROMPT}\n\n=== LIVE STUDENT TELEMETRY & APP CONTEXT (REAL DATA) ===\n${studentContext}\n=== END LIVE CONTEXT ===`;
+      const modelsToTry = buildVercelModelOrder(AI_PRIMARY_CHAT_MODELS, body.preferredModel);
       let lastErr: any = null;
-      for (const model of AI_PRIMARY_CHAT_MODELS) {
+      for (const model of modelsToTry) {
         try {
           const response = await ai.models.generateContent({
             model,
@@ -774,13 +927,21 @@ export default async function handler(
           return sendJson(res, 200, { reply, modelUsed: model });
         } catch (err: any) {
           lastErr = err;
-          if (isAiModelNotFound(err)) continue;
-          const classified = classifyAiError(err);
-          return sendJson(res, classified.status, { code: classified.code, error: classified.message });
+          if (shouldTryNextAiModel(err)) continue;
+          const classified = classifyAiError(err, apiKey);
+          return sendJson(res, classified.status, {
+            code: classified.code,
+            error: classified.message,
+            details: classified.details,
+          });
         }
       }
-      const classified = classifyAiError(lastErr);
-      return sendJson(res, classified.status, { code: classified.code, error: classified.message });
+      const classified = classifyAiError(lastErr, apiKey);
+      return sendJson(res, classified.status, {
+        code: classified.code,
+        error: classified.message,
+        details: classified.details,
+      });
     }
 
     const oauthState = loadOAuthClients();

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   AI_CONFIG_CHANGED_EVENT,
+  cleanClientApiKey,
   clearCachedDailyBriefing,
   clearGeminiApiKey,
   getAiMentorConfig,
@@ -52,23 +53,24 @@ export function AiMentorSettingsCard() {
 
   const handleSaveAndTest = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = keyInput.trim();
-    if (!trimmed) {
+    const cleaned = cleanClientApiKey(keyInput);
+    if (!cleaned) {
       setFeedback({ type: 'error', text: 'Paste your Gemini API key from Google AI Studio before saving.' });
       return;
     }
 
+    setKeyInput(cleaned);
     setIsTesting(true);
     setFeedback(null);
     try {
-      const res = await testGeminiApiKey(trimmed);
-      saveGeminiApiKey(trimmed);
+      const res = await testGeminiApiKey(cleaned);
+      saveGeminiApiKey(cleaned);
       updateAiMentorConfig({
         enabled: true,
         lastVerifiedAt: Date.now(),
         lastModelUsed: res.modelUsed,
       });
-      setSavedKey(trimmed);
+      setSavedKey(cleaned);
       setEnabled(true);
       setLastModelUsed(res.modelUsed);
       setLastVerifiedAt(Date.now());
@@ -88,19 +90,20 @@ export function AiMentorSettingsCard() {
   };
 
   const handleSaveWithoutTest = () => {
-    const trimmed = keyInput.trim();
-    if (trimmed.length < 20) {
+    const cleaned = cleanClientApiKey(keyInput);
+    if (cleaned.length < 20) {
       setFeedback({ type: 'error', text: 'API key appears incomplete. Paste the full Gemini API key.' });
       return;
     }
-    saveGeminiApiKey(trimmed);
+    setKeyInput(cleaned);
+    saveGeminiApiKey(cleaned);
     updateAiMentorConfig({ enabled: true });
-    setSavedKey(trimmed);
+    setSavedKey(cleaned);
     setEnabled(true);
     setShowKey(false);
     setFeedback({
       type: 'info',
-      text: 'Gemini API key saved locally on this device. Click Test & Connect to verify live access.',
+      text: 'Gemini API key saved locally on this device. Click Save & Test Key to verify live access.',
     });
   };
 

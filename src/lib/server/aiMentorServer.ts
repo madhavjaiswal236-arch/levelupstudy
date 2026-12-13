@@ -15,34 +15,116 @@ export interface DailyBriefingResponse {
   modelUsed: string;
 }
 
-export const PRIMARY_MENTOR_MODELS = ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-2.5-flash'] as const;
-export const PRIMARY_CHAT_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-2.5-flash'] as const;
+export const PRIMARY_MENTOR_MODELS = [
+  'gemini-4-neon',
+  'gemini-4-hydrogen',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+] as const;
 
+export const PRIMARY_CHAT_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+] as const;
+
+/**
+ * Cleans and validates a user-supplied Gemini API key.
+ * Rejects control characters / CR/LF injection while gracefully stripping
+ * accidental surrounding quotes, zero-width paste chars, and leading/trailing spaces.
+ */
 export function sanitizeApiKey(rawKey: unknown): string {
-  if (typeof rawKey !== 'string') return '';
-  const trimmed = rawKey.trim();
-  if (trimmed.length < 20 || trimmed.length > 200) return '';
-  if (!/^[A-Za-z0-9_\-]+$/.test(trimmed)) return '';
-  return trimmed;
+  const value = Array.isArray(rawKey) ? rawKey[0] : rawKey;
+  if (typeof value !== 'string') return '';
+
+  // Reject header-injection control chars explicitly
+  if (/[\r\n\0]/.test(value)) return '';
+
+  // Strip invisible Unicode paste chars and accidental surrounding quotes/whitespace
+  const cleaned = value
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+    .trim()
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .trim();
+
+  if (cleaned.length < 20 || cleaned.length > 250) return '';
+  if (!/^[\x21-\x7E]+$/.test(cleaned)) return '';
+  return cleaned;
 }
 
-export function classifyGeminiError(err: any): { status: number; code: string; message: string } {
-  const rawMessage = String(err?.message || err?.error?.message || err || 'Unknown Gemini error');
-  const lower = rawMessage.toLowerCase();
+export function extractApiKey(bodyKey: unknown, headerKey: unknown): string {
+  return sanitizeApiKey(bodyKey) || sanitizeApiKey(headerKey);
+}
 
-  if (
+export function isDefinitiveInvalidApiKeyError(err: any): boolean {
+  const rawMessage = String(err?.message || err?.error?.message || err || '');
+  const lower = rawMessage.toLowerCase();
+  return (
     lower.includes('api_key_invalid') ||
     lower.includes('api key not valid') ||
     lower.includes('invalid api key') ||
+    lower.includes('api_key_expired') ||
+    lower.includes('api key expired') ||
+    lower.includes('api key has expired') ||
+    lower.includes('consumer_invalid') ||
+    lower.includes('api_key_service_blocked') ||
+    lower.includes('api_key_http_referrer_blocked')
+  );
+}
+
+export function shouldTryNextModel(err: any): boolean {
+  if (isDefinitiveInvalidApiKeyError(err)) return false;
+
+  const rawMessage = String(err?.message || err?.error?.message || err || '');
+  const lower = rawMessage.toLowerCase();
+  const status = Number(err?.status || err?.code || 0);
+
+  if (
+    status === 404 ||
+    status === 400 ||
+    status === 403 ||
+    lower.includes('not found') ||
+    lower.includes('not supported') ||
+    lower.includes('model is not available') ||
     lower.includes('permission_denied') ||
+    lower.includes('permission denied') ||
+    lower.includes('does not have access') ||
+    lower.includes('limit: 0') ||
+    lower.includes('free_tier')
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function redactKeyFromMessage(msg: string, apiKey?: string): string {
+  let safe = msg;
+  if (apiKey && apiKey.length >= 8) {
+    safe = safe.split(apiKey).join('[REDACTED]');
+  }
+  return safe.replace(/AIza[A-Za-z0-9_\-]{10,}/g, '[REDACTED]').slice(0, 260);
+}
+
+export function classifyGeminiError(
+  err: any,
+  apiKey?: string,
+): { status: number; code: string; message: string; details?: string } {
+  const rawMessage = String(err?.message || err?.error?.message || err || 'Unknown Gemini error');
+  const lower = rawMessage.toLowerCase();
+  const safeDetails = redactKeyFromMessage(rawMessage, apiKey);
+
+  if (
+    isDefinitiveInvalidApiKeyError(err) ||
     lower.includes('unauthenticated') ||
-    err?.status === 401 ||
-    err?.status === 403
+    err?.status === 401
   ) {
     return {
       status: 401,
       code: 'INVALID_API_KEY',
-      message: 'Your Gemini API key was rejected. Please verify the key in Settings.',
+      message: 'Your Gemini API key was rejected by Google. Check that you copied the full key and that Gemini API access is enabled for it.',
+      details: safeDetails,
     };
   }
 
@@ -56,6 +138,16 @@ export function classifyGeminiError(err: any): { status: number; code: string; m
       status: 429,
       code: 'QUOTA_EXCEEDED',
       message: 'Gemini API quota or rate limit reached for this key. Offline Mentor fallback is active.',
+      details: safeDetails,
+    };
+  }
+
+  if (lower.includes('permission_denied') || lower.includes('permission denied') || err?.status === 403) {
+    return {
+      status: 403,
+      code: 'PERMISSION_DENIED',
+      message: 'This Gemini API key does not have permission for the requested model or has HTTP referrer restrictions enabled.',
+      details: safeDetails,
     };
   }
 
@@ -63,7 +155,8 @@ export function classifyGeminiError(err: any): { status: number; code: string; m
     return {
       status: 404,
       code: 'MODEL_UNAVAILABLE',
-      message: 'Requested Gemini model is not available on this API key.',
+      message: 'No compatible Gemini model was available on this API key.',
+      details: safeDetails,
     };
   }
 
@@ -71,6 +164,7 @@ export function classifyGeminiError(err: any): { status: number; code: string; m
     status: 502,
     code: 'UPSTREAM_ERROR',
     message: 'Could not reach Gemini right now. Offline Mentor fallback remains active.',
+    details: safeDetails,
   };
 }
 
@@ -85,15 +179,75 @@ function createClient(apiKey: string): GoogleGenAI {
   });
 }
 
-function isModelNotFoundError(err: any): boolean {
-  const msg = String(err?.message || '').toLowerCase();
-  return (
-    err?.status === 404 ||
-    msg.includes('404') ||
-    msg.includes('not found') ||
-    msg.includes('not supported for generatecontent') ||
-    msg.includes('model is not available')
-  );
+function buildModelOrder(defaults: readonly string[], preferredModel?: string): string[] {
+  const cleanPreferred =
+    typeof preferredModel === 'string' && /^[a-z0-9._\-]{3,80}$/i.test(preferredModel.trim())
+      ? preferredModel.trim()
+      : '';
+  const list = cleanPreferred ? [cleanPreferred, ...defaults] : [...defaults];
+  return Array.from(new Set(list));
+}
+
+/**
+ * Fallback model discovery using Google's official models.list endpoint so personal
+ * keys always find an active generateContent-capable Gemini model.
+ */
+async function discoverAvailableGeminiModel(apiKey: string): Promise<string | null> {
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+      { method: 'GET' },
+    );
+    const data: any = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (data?.error?.message) {
+        const err: any = new Error(data.error.message);
+        err.status = res.status;
+        throw err;
+      }
+      return null;
+    }
+
+    const models: any[] = Array.isArray(data?.models) ? data.models : [];
+    const usable = models
+      .filter(
+        (m) =>
+          typeof m?.name === 'string' &&
+          Array.isArray(m?.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.includes('generateContent'),
+      )
+      .map((m) => String(m.name).replace(/^models\//, ''))
+      .filter(
+        (name) =>
+          name.startsWith('gemini-') &&
+          !name.includes('embedding') &&
+          !name.includes('imagen') &&
+          !name.includes('veo') &&
+          !name.includes('tts') &&
+          !name.includes('audio') &&
+          !name.includes('1.5') &&
+          !name.includes('1.0') &&
+          !name.includes('2.0'),
+      );
+
+    if (usable.length === 0) return null;
+
+    const preferredOrder = [
+      'gemini-4-hydrogen',
+      'gemini-4-neon',
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-pro',
+    ];
+    for (const pref of preferredOrder) {
+      if (usable.includes(pref)) return pref;
+    }
+    const flash = usable.find((n) => n.includes('flash'));
+    return flash || usable[0];
+  } catch (err) {
+    if (isDefinitiveInvalidApiKeyError(err)) throw err;
+    return null;
+  }
 }
 
 const DAILY_MENTOR_SYSTEM_PROMPT = `You are the elite personal AI Mentor inside LevelUp Study, coaching an ambitious competitive exam student (JEE / STEM).
@@ -131,21 +285,31 @@ export async function testGeminiConnection(apiKey: string): Promise<{ ok: true; 
 
   for (const model of PRIMARY_CHAT_MODELS) {
     try {
-      const response = await ai.models.generateContent({
+      await ai.models.generateContent({
         model,
         contents: 'Reply with exactly: READY',
       });
-      if (response && typeof response.text === 'string' && response.text.trim().length > 0) {
-        return { ok: true, modelUsed: model };
-      }
       return { ok: true, modelUsed: model };
     } catch (err: any) {
       lastError = err;
-      if (isModelNotFoundError(err)) {
+      if (isDefinitiveInvalidApiKeyError(err)) {
+        throw err;
+      }
+      if (shouldTryNextModel(err)) {
         continue;
       }
-      throw err;
+      continue;
     }
+  }
+
+  // Final dynamic discovery fallback for personal keys with custom model entitlements
+  const discovered = await discoverAvailableGeminiModel(apiKey);
+  if (discovered && !PRIMARY_CHAT_MODELS.includes(discovered as any)) {
+    await ai.models.generateContent({
+      model: discovered,
+      contents: 'Reply with exactly: READY',
+    });
+    return { ok: true, modelUsed: discovered };
   }
 
   throw lastError || new Error('No Gemini models available for this key.');
@@ -155,6 +319,7 @@ export async function generateDailyAiBriefing(
   apiKey: string,
   studentContextText: string,
   focusPrompt?: string,
+  preferredModel?: string,
 ): Promise<DailyBriefingResponse> {
   const ai = createClient(apiKey);
   const safeContext = studentContextText.slice(0, 32000);
@@ -201,8 +366,10 @@ export async function generateDailyAiBriefing(
     required: ['headline', 'racePosition', 'priorityDiagnosis', 'actionPlan', 'mindsetLock'],
   };
 
+  const modelsToTry = buildModelOrder(PRIMARY_MENTOR_MODELS, preferredModel);
   let lastError: any = null;
-  for (const model of PRIMARY_MENTOR_MODELS) {
+
+  for (const model of modelsToTry) {
     try {
       const response = await ai.models.generateContent({
         model,
@@ -249,7 +416,10 @@ export async function generateDailyAiBriefing(
       };
     } catch (err: any) {
       lastError = err;
-      if (isModelNotFoundError(err)) {
+      if (isDefinitiveInvalidApiKeyError(err)) {
+        throw err;
+      }
+      if (shouldTryNextModel(err)) {
         continue;
       }
       throw err;
@@ -263,11 +433,11 @@ export async function generateMentorChatReply(
   apiKey: string,
   studentContextText: string,
   messages: AiChatMessagePayload[],
+  preferredModel?: string,
 ): Promise<{ reply: string; modelUsed: string }> {
   const ai = createClient(apiKey);
   const safeContext = studentContextText.slice(0, 32000);
 
-  // Sanitize & bound conversation history (latest 20 turns)
   const cleanHistory = messages
     .filter(
       (m) =>
@@ -287,9 +457,10 @@ export async function generateMentorChatReply(
   }
 
   const systemInstruction = `${CHAT_MENTOR_SYSTEM_PROMPT}\n\n=== LIVE STUDENT TELEMETRY & APP CONTEXT (REAL DATA) ===\n${safeContext}\n=== END LIVE CONTEXT ===`;
-
+  const modelsToTry = buildModelOrder(PRIMARY_CHAT_MODELS, preferredModel);
   let lastError: any = null;
-  for (const model of PRIMARY_CHAT_MODELS) {
+
+  for (const model of modelsToTry) {
     try {
       const response = await ai.models.generateContent({
         model,
@@ -305,7 +476,10 @@ export async function generateMentorChatReply(
       return { reply, modelUsed: model };
     } catch (err: any) {
       lastError = err;
-      if (isModelNotFoundError(err)) {
+      if (isDefinitiveInvalidApiKeyError(err)) {
+        throw err;
+      }
+      if (shouldTryNextModel(err)) {
         continue;
       }
       throw err;

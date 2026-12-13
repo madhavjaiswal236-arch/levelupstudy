@@ -16,7 +16,7 @@ import {
   buildOAuthCallbackHtml,
 } from './src/lib/server/authSecurity';
 import {
-  sanitizeApiKey,
+  extractApiKey,
   classifyGeminiError,
   testGeminiConnection,
   generateDailyAiBriefing,
@@ -477,26 +477,30 @@ const aiLimiter = rateLimit({
 app.use('/api/ai/', aiLimiter);
 
 app.post('/api/ai/test', async (req: express.Request, res: express.Response) => {
+  const apiKey = extractApiKey(req.body?.apiKey, req.headers['x-gemini-api-key']);
   try {
-    const apiKey = sanitizeApiKey(req.headers['x-gemini-api-key']);
     if (!apiKey) {
       return res.status(400).json({ code: 'MISSING_KEY', error: 'Please enter a valid Gemini API key.' });
     }
     const result = await testGeminiConnection(apiKey);
     return res.json(result);
   } catch (err: any) {
-    const classified = classifyGeminiError(err);
-    return res.status(classified.status).json({ code: classified.code, error: classified.message });
+    const classified = classifyGeminiError(err, apiKey);
+    return res.status(classified.status).json({
+      code: classified.code,
+      error: classified.message,
+      details: classified.details,
+    });
   }
 });
 
 app.post('/api/ai/mentor', async (req: express.Request, res: express.Response) => {
+  const apiKey = extractApiKey(req.body?.apiKey, req.headers['x-gemini-api-key']);
   try {
-    const apiKey = sanitizeApiKey(req.headers['x-gemini-api-key']);
     if (!apiKey) {
       return res.status(400).json({ code: 'MISSING_KEY', error: 'Gemini API key is required for AI Mentor mode.' });
     }
-    const { studentContext, focusPrompt } = req.body || {};
+    const { studentContext, focusPrompt, preferredModel } = req.body || {};
     if (typeof studentContext !== 'string' || studentContext.trim().length < 20) {
       return res.status(400).json({ code: 'INVALID_PAYLOAD', error: 'Missing student telemetry context.' });
     }
@@ -504,29 +508,43 @@ app.post('/api/ai/mentor', async (req: express.Request, res: express.Response) =
       apiKey,
       studentContext,
       typeof focusPrompt === 'string' ? focusPrompt : undefined,
+      typeof preferredModel === 'string' ? preferredModel : undefined,
     );
     return res.json(briefing);
   } catch (err: any) {
-    const classified = classifyGeminiError(err);
-    return res.status(classified.status).json({ code: classified.code, error: classified.message });
+    const classified = classifyGeminiError(err, apiKey);
+    return res.status(classified.status).json({
+      code: classified.code,
+      error: classified.message,
+      details: classified.details,
+    });
   }
 });
 
 app.post('/api/ai/chat', async (req: express.Request, res: express.Response) => {
+  const apiKey = extractApiKey(req.body?.apiKey, req.headers['x-gemini-api-key']);
   try {
-    const apiKey = sanitizeApiKey(req.headers['x-gemini-api-key']);
     if (!apiKey) {
       return res.status(400).json({ code: 'MISSING_KEY', error: 'Gemini API key is required for AI Mentor chat.' });
     }
-    const { studentContext, messages } = req.body || {};
+    const { studentContext, messages, preferredModel } = req.body || {};
     if (typeof studentContext !== 'string' || !Array.isArray(messages) || messages.length === 0) {
       return res.status(400).json({ code: 'INVALID_PAYLOAD', error: 'Missing chat messages or student telemetry context.' });
     }
-    const result = await generateMentorChatReply(apiKey, studentContext, messages);
+    const result = await generateMentorChatReply(
+      apiKey,
+      studentContext,
+      messages,
+      typeof preferredModel === 'string' ? preferredModel : undefined,
+    );
     return res.json(result);
   } catch (err: any) {
-    const classified = classifyGeminiError(err);
-    return res.status(classified.status).json({ code: classified.code, error: classified.message });
+    const classified = classifyGeminiError(err, apiKey);
+    return res.status(classified.status).json({
+      code: classified.code,
+      error: classified.message,
+      details: classified.details,
+    });
   }
 });
 

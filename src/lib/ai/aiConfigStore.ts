@@ -46,17 +46,25 @@ export function getApiBaseUrl(): string {
   return '';
 }
 
+export function cleanClientApiKey(rawKey: string): string {
+  return String(rawKey || '')
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+    .trim()
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .trim();
+}
+
 export function getStoredGeminiApiKey(): string {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return '';
-    return (window.localStorage.getItem(GEMINI_KEY_STORAGE) || '').trim();
+    return cleanClientApiKey(window.localStorage.getItem(GEMINI_KEY_STORAGE) || '');
   } catch {
     return '';
   }
 }
 
 export function saveGeminiApiKey(rawKey: string): string {
-  const cleaned = rawKey.trim();
+  const cleaned = cleanClientApiKey(rawKey);
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       if (cleaned) {
