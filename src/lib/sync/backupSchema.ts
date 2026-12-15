@@ -78,7 +78,8 @@ export function stripSensitiveStorageKeys(
 }
 
 export function hasPrototypePollutionKey(value: unknown, depth = 0): boolean {
-  if (depth > 25 || value === null || typeof value !== 'object') return false;
+  if (depth > 25) return true;
+  if (value === null || typeof value !== 'object') return false;
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {
       if (hasPrototypePollutionKey(value[i], depth + 1)) return true;

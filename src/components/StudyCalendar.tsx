@@ -60,6 +60,7 @@ import {
   syncScheduleWithRoadmap,
   normalizeCalendarTitle,
   getGoogleEventDateBounds,
+  mergeSyncedTodosWithLatest,
 } from "../lib/backlog/syncRoadmap";
 import { addDaysToDate } from "../lib/backlog/engine";
 
@@ -114,57 +115,7 @@ const safeFormat = (val: any, fmt: string, fallback = ""): string => {
   }
 };
 
-/**
- * Merges async calendar sync output into the latest React `todos` state (FORT-017).
- * Prevents long-running sync operations from overwriting user completions, edits,
- * deletions, or newly added tasks made while the sync was in flight.
- */
-function mergeSyncedTodosWithLatest(
-  latestTodos: Todo[],
-  syncedTodos: Todo[],
-  syncStartedAtMs: number
-): Todo[] {
-  const latestById = new Map<string, Todo>();
-  latestTodos.forEach((t) => latestById.set(String(t.id), t));
 
-  const syncedIds = new Set<string>();
-  const merged: Todo[] = syncedTodos.map((synced) => {
-    const idKey = String(synced.id);
-    syncedIds.add(idKey);
-    const live = latestById.get(idKey);
-    if (!live) return synced;
-
-    const liveUpdatedMs = Number(live.updatedAt || 0);
-    const liveMutatedDuringSync = liveUpdatedMs > syncStartedAtMs;
-    if (!liveMutatedDuringSync) return synced;
-
-    // Preserve user mutations made while sync was running, while keeping newly minted calendarEventId
-    return {
-      ...synced,
-      text: live.text,
-      completed: live.completed,
-      completedAt: live.completedAt,
-      completedDate: live.completedDate,
-      homeworkDone: live.homeworkDone,
-      dppDone: live.dppDone,
-      isDeleted: live.isDeleted,
-      deletedAt: live.deletedAt,
-      updatedAt: Math.max(liveUpdatedMs, Number(synced.updatedAt || 0)),
-      calendarEventId: synced.calendarEventId || live.calendarEventId,
-      calendarSynced: synced.calendarSynced || live.calendarSynced,
-    };
-  });
-
-  // Preserve any brand-new tasks created by the user while sync was running
-  latestTodos.forEach((live) => {
-    const idKey = String(live.id);
-    if (!syncedIds.has(idKey) && Number(live.updatedAt || 0) > syncStartedAtMs) {
-      merged.push(live);
-    }
-  });
-
-  return merged;
-}
 
 export function StudyCalendar({
   onClose,
