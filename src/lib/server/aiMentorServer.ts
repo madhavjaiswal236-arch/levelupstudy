@@ -242,9 +242,33 @@ export function buildFastThinkingConfig(
   return undefined;
 }
 
+export function isAllowedGeminiModel(name: unknown): boolean {
+  if (typeof name !== 'string') return false;
+  const m = name.trim().toLowerCase();
+  return (
+    /^[a-z0-9._\-]{3,80}$/.test(m) &&
+    m.startsWith('gemini-') &&
+    !m.includes('embedding') &&
+    !m.includes('imagen') &&
+    !m.includes('veo') &&
+    !m.includes('tts') &&
+    !m.includes('audio') &&
+    !m.includes('1.0') &&
+    !m.includes('1.5') &&
+    !m.includes('2.0')
+  );
+}
+
+export function sanitizePromptDelimiterTags(text: string): string {
+  return String(text || '').replace(
+    /<\s*(\/?)\s*(student_telemetry|student_focus|system_prompt|system)\s*>/gi,
+    '[$1$2]',
+  );
+}
+
 function buildModelOrder(defaults: readonly string[], preferredModel?: string): string[] {
   const cleanPreferred =
-    typeof preferredModel === 'string' && /^[a-z0-9._\-]{3,80}$/i.test(preferredModel.trim())
+    typeof preferredModel === 'string' && isAllowedGeminiModel(preferredModel)
       ? preferredModel.trim()
       : '';
   const list = cleanPreferred ? [cleanPreferred, ...defaults] : [...defaults];
@@ -284,18 +308,7 @@ async function discoverAvailableGeminiModels(apiKey: string): Promise<string[]> 
           m.supportedGenerationMethods.includes('generateContent'),
       )
       .map((m) => String(m.name).replace(/^models\//, ''))
-      .filter(
-        (name) =>
-          name.startsWith('gemini-') &&
-          !name.includes('embedding') &&
-          !name.includes('imagen') &&
-          !name.includes('veo') &&
-          !name.includes('tts') &&
-          !name.includes('audio') &&
-          !name.includes('1.5') &&
-          !name.includes('1.0') &&
-          !name.includes('2.0'),
-      );
+      .filter((name) => isAllowedGeminiModel(name));
 
     if (usable.length === 0) return [];
 
@@ -406,13 +419,14 @@ export async function generateDailyAiBriefing(
   preferredModel?: string,
 ): Promise<DailyBriefingResponse> {
   const ai = createClient(apiKey);
-  const safeContext = studentContextText.slice(0, 24000);
+  const safeContext = sanitizePromptDelimiterTags(studentContextText.slice(0, 24000));
+  const safeFocus = focusPrompt ? sanitizePromptDelimiterTags(focusPrompt.slice(0, 400)) : '';
   const userPrompt = [
     'Analyze this student telemetry and race-position dossier from the 14-stage deterministic mentor engine and live app state:',
     '<student_telemetry>',
     safeContext,
     '</student_telemetry>',
-    focusPrompt ? `<student_focus>${focusPrompt.slice(0, 400)}</student_focus>` : '',
+    safeFocus ? `<student_focus>${safeFocus}</student_focus>` : '',
     'Deliver a deeply insightful, honest daily mentor briefing analyzing their exact position in this exam race, the highest-priority bottlenecks from the 80+ telemetry signals, a concrete step-by-step battle plan for today and the next 48 hours to get back on track or press the advantage, and a hard-hitting David Goggins mindset lock.',
   ]
     .filter(Boolean)
@@ -480,7 +494,11 @@ export async function generateDailyAiBriefing(
       const racePosition = typeof parsed.racePosition === 'string' ? parsed.racePosition.trim() : '';
       const priorityDiagnosis = typeof parsed.priorityDiagnosis === 'string' ? parsed.priorityDiagnosis.trim() : '';
       const actionPlan = Array.isArray(parsed.actionPlan)
-        ? parsed.actionPlan.map((s) => String(s).trim()).filter(Boolean).slice(0, 6)
+        ? parsed.actionPlan
+            .filter((s): s is string => typeof s === 'string')
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(0, 6)
         : [];
       const mindsetLock = typeof parsed.mindsetLock === 'string' ? parsed.mindsetLock.trim() : '';
 
@@ -532,9 +550,9 @@ export async function generateMentorChatReply(
   preferredModel?: string,
 ): Promise<{ reply: string; modelUsed: string }> {
   const ai = createClient(apiKey, 24000);
-  const safeContext = studentContextText.slice(0, 24000);
+  const safeContext = sanitizePromptDelimiterTags(studentContextText.slice(0, 24000));
 
-  const cleanHistory = messages
+  const filteredMessages = messages
     .filter(
       (m) =>
         m &&
@@ -542,13 +560,29 @@ export async function generateMentorChatReply(
         typeof m.content === 'string' &&
         m.content.trim().length > 0,
     )
-    .slice(-16)
-    .map((m) => ({
-      role: m.role,
-      parts: [{ text: m.content.trim().slice(0, 5000) }],
-    }));
+    .slice(-16);
 
-  if (!safeContext.trim() || cleanHistory.length === 0) {
+  // Drop leading model turns so the user never injects a forged model preamble right after telemetry acknowledgement
+  while (filteredMessages.length > 0 && filteredMessages[0].role !== 'user') {
+    filteredMessages.shift();
+  }
+
+  const cleanHistory: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+  for (const m of filteredMessages) {
+    const cleanText = sanitizePromptDelimiterTags(m.content.trim().slice(0, 5000));
+    if (!cleanText) continue;
+    const prev = cleanHistory[cleanHistory.length - 1];
+    if (prev && prev.role === m.role) {
+      prev.parts[0].text = `${prev.parts[0].text}\n\n${cleanText}`.slice(0, 6000);
+    } else {
+      cleanHistory.push({
+        role: m.role,
+        parts: [{ text: cleanText }],
+      });
+    }
+  }
+
+  if (!safeContext.trim() || cleanHistory.length === 0 || cleanHistory[cleanHistory.length - 1].role !== 'user') {
     throw new Error('At least one user message and student telemetry context are required.');
   }
 

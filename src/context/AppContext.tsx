@@ -168,6 +168,7 @@ export interface Todo {
   backlogChapterId?: string;
   backlogDayIndex?: number;
   backlogTaskType?: "lecture" | "practice" | "revision" | "test";
+  backlogTaskSubtype?: string;
   isBacklogTask?: boolean;
   dateScheduled?: string;
   completedDate?: string;
@@ -1567,13 +1568,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     const loadNativeState = async () => {
       try {
-        const { value: saved } = await Preferences.get({ key: LOCAL_STORAGE_KEY });
+        const scopedKeys = getScopedStorageKeys(activeUidRef.current);
+        let { value: saved } = await Preferences.get({ key: scopedKeys.primary });
+        if (!saved && !activeUidRef.current) {
+          const legacyRes = await Preferences.get({ key: LOCAL_STORAGE_KEY });
+          saved = legacyRes.value;
+        }
         if (saved && !unmounted) {
           try {
             const parsed = JSON.parse(saved);
             const norm = normalizeParsedLocalState(parsed);
             beginRemoteSyncApply();
             applyStateSnapshot(norm);
+            latestStateRef.current = norm;
             setNeedsRolloverState(norm.needsRollover);
             if (norm.pendingMissedDays.length > 0) {
               setPendingMissedDays(norm.pendingMissedDays);
@@ -2140,24 +2147,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
   saveStateToCloudNowRef.current = saveStateToCloudNow;
 
   const updateTask = useCallback((id: number | string, updates: Partial<Todo>) => {
-    let updatedTodosList: Todo[] = [];
-    setTodos((prev) => {
-      updatedTodosList = prev.map((t) => {
-        if (String(t.id) === String(id)) {
-          const enriched = { ...t, ...updates, updatedAt: Date.now() };
-          if (updates.completed === true && !t.completed) {
-            enriched.completedAt = Date.now();
-            enriched.completedDate = getLocalDateString();
-          } else if (updates.completed === false) {
-            enriched.completedAt = undefined;
-            enriched.completedDate = undefined;
-          }
-          return enriched;
+    const now = Date.now();
+    const currentTodos = Array.isArray(latestStateRef.current?.todos)
+      ? latestStateRef.current.todos
+      : [];
+    const updatedTodosList: Todo[] = currentTodos.map((t: Todo) => {
+      if (String(t.id) === String(id)) {
+        const enriched = { ...t, ...updates, updatedAt: now };
+        if (updates.completed === true && !t.completed) {
+          enriched.completedAt = now;
+          enriched.completedDate = getLocalDateString();
+        } else if (updates.completed === false) {
+          enriched.completedAt = undefined;
+          enriched.completedDate = undefined;
         }
-        return t;
-      });
-      return updatedTodosList;
+        return enriched;
+      }
+      return t;
     });
+
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      todos: updatedTodosList,
+    };
+    setTodos(updatedTodosList);
 
     // Dispatch a custom broadcast event so independent components (like Calendar Preview) can re-sync if needed
     window.dispatchEvent(
@@ -2167,7 +2180,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     );
 
     if (updates.isDeleted === true) {
-      const targetTask = latestStateRef.current.todos.find((t) => String(t.id) === String(id));
+      const targetTask = currentTodos.find((t: Todo) => String(t.id) === String(id));
       if (targetTask?.calendarEventId && !targetTask.calendarEventId.startsWith("local-")) {
         deleteCalendarEvent(targetTask.calendarEventId).catch((err) =>
           console.warn("Failed to delete Google Calendar event on task deletion:", err),
@@ -2180,13 +2193,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     }
 
-    if (updates.completed !== undefined || updates.isDeleted !== undefined) {
-      queueMicrotask(() => {
-        saveStateToCloudNow({ todos: updatedTodosList });
-      });
-    }
-
     // Synchronize backlog lecture completion with Syllabus Tracker (BUG-06)
+    let nextSyllabusOverride: SyllabusData | undefined;
     if (updates.completed === true) {
       const targetTask = updatedTodosList.find((t) => String(t.id) === String(id));
       if (
@@ -2197,37 +2205,46 @@ export function AppProvider({ children }: { children: ReactNode }) {
         targetTask.chapter
       ) {
         const subjectKey = targetTask.subject as keyof SyllabusData;
-        setSyllabus((prevSyllabus) => {
-          const subList = prevSyllabus[subjectKey];
-          if (!subList) return prevSyllabus;
-
+        const prevSyllabus = latestStateRef.current?.syllabus;
+        const subList = prevSyllabus?.[subjectKey];
+        if (subList) {
           const chapIndex = subList.findIndex(
-            (c) =>
+            (c: any) =>
               c.name.toLowerCase() === targetTask.chapter!.toLowerCase() ||
               c.name.toLowerCase().includes(targetTask.chapter!.toLowerCase()) ||
               targetTask.chapter!.toLowerCase().includes(c.name.toLowerCase())
           );
+          if (chapIndex !== -1) {
+            const oldChap = subList[chapIndex];
+            const newLastLec = Math.max(oldChap.lastLectureNumber || 0, targetTask.lectureNumber || 1);
+            const newLecCount = Math.max(oldChap.lectures || 0, newLastLec);
 
-          if (chapIndex === -1) return prevSyllabus;
+            const updatedSubject = [...subList];
+            updatedSubject[chapIndex] = {
+              ...oldChap,
+              lastLectureNumber: newLastLec,
+              lectures: newLecCount,
+            };
 
-          const oldChap = subList[chapIndex];
-          const newLastLec = Math.max(oldChap.lastLectureNumber || 0, targetTask.lectureNumber || 1);
-          const newLecCount = Math.max(oldChap.lectures || 0, newLastLec);
-
-          const updatedSubject = [...subList];
-          updatedSubject[chapIndex] = {
-            ...oldChap,
-            lastLectureNumber: newLastLec,
-            lectures: newLecCount,
-          };
-
-          const nextSyllabus = { ...prevSyllabus, [subjectKey]: updatedSubject };
-          queueMicrotask(() => {
-            saveStateToCloudNow({ syllabus: nextSyllabus });
-          });
-          return nextSyllabus;
-        });
+            const nextSyllabus = { ...prevSyllabus, [subjectKey]: updatedSubject };
+            nextSyllabusOverride = nextSyllabus;
+            latestStateRef.current = {
+              ...latestStateRef.current,
+              syllabus: nextSyllabus,
+            };
+            setSyllabus(nextSyllabus);
+          }
+        }
       }
+    }
+
+    if (updates.completed !== undefined || updates.isDeleted !== undefined || nextSyllabusOverride) {
+      queueMicrotask(() => {
+        saveStateToCloudNow({
+          todos: updatedTodosList,
+          ...(nextSyllabusOverride ? { syllabus: nextSyllabusOverride } : {}),
+        });
+      });
     }
   }, [saveStateToCloudNow]);
 
@@ -3380,13 +3397,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
         lastSavedLocalJsonRef.current = persisted;
       }
 
-      // If user is logged into Firebase, immediately push the complete cloned state to Firestore
+      // If user is logged into Firebase, push the complete cloned state to Firestore and only mark clean on success
       if (firebaseUser?.uid && hasMeaningfulUserData(mergedState)) {
-        saveUserDataToCloud(firebaseUser.uid, mergedState, true).catch((e) => {
-          console.warn("Cloud push after import failed:", e);
-        });
-        lastSavedCloudJsonRef.current = jsonString;
-        hasUnsavedLocalChangesRef.current = false;
+        hasUnsavedLocalChangesRef.current = true;
+        saveUserDataToCloud(firebaseUser.uid, mergedState, true)
+          .then((ok) => {
+            if (ok) {
+              lastSavedCloudJsonRef.current = jsonString;
+              hasUnsavedLocalChangesRef.current = false;
+            }
+          })
+          .catch((e) => {
+            console.warn("Cloud push after import failed:", e);
+          });
       }
 
       const tasksCount = (mergedState.todos || []).length;

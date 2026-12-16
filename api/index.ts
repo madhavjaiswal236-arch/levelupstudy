@@ -438,7 +438,7 @@ function isAllowedOrigin(originUrl: string): boolean {
   } catch {
     return false;
   }
-  return process.env.NODE_ENV !== 'production';
+  return false;
 }
 
 function sendJson(res: ServerResponse, statusCode: number, data: unknown) {
@@ -457,37 +457,71 @@ class PayloadTooLargeError extends Error {
   }
 }
 
+class BadRequestError extends Error {
+  statusCode = 400;
+  code: string;
+  constructor(message = 'Invalid JSON request body', code = 'INVALID_JSON') {
+    super(message);
+    this.name = 'BadRequestError';
+    this.code = code;
+  }
+}
+
+function assertPlainJsonObject(parsed: unknown): Record<string, any> {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new BadRequestError('JSON request body must be a plain object.');
+  }
+  return parsed as Record<string, any>;
+}
+
 async function readJsonBody(req: IncomingMessage & { body?: any }): Promise<Record<string, any>> {
-  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
-    const serializedBytes = Buffer.byteLength(JSON.stringify(req.body), 'utf8');
-    if (serializedBytes > MAX_JSON_BODY_BYTES) {
-      throw new PayloadTooLargeError();
+  if (req.body !== undefined) {
+    if (typeof req.body === 'object' && req.body !== null && !Buffer.isBuffer(req.body)) {
+      if (Array.isArray(req.body)) {
+        throw new BadRequestError('JSON request body must be a plain object.');
+      }
+      const serializedBytes = Buffer.byteLength(JSON.stringify(req.body), 'utf8');
+      if (serializedBytes > MAX_JSON_BODY_BYTES) {
+        throw new PayloadTooLargeError();
+      }
+      return req.body;
     }
-    return req.body;
+    if (typeof req.body === 'string') {
+      if (Buffer.byteLength(req.body, 'utf8') > MAX_JSON_BODY_BYTES) {
+        throw new PayloadTooLargeError();
+      }
+      const trimmed = req.body.trim();
+      if (!trimmed) return {};
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        throw new BadRequestError('Invalid JSON request body.');
+      }
+      return assertPlainJsonObject(parsed);
+    }
+    if (Buffer.isBuffer(req.body)) {
+      if (req.body.length > MAX_JSON_BODY_BYTES) {
+        throw new PayloadTooLargeError();
+      }
+      const trimmed = req.body.toString('utf8').trim();
+      if (!trimmed) return {};
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        throw new BadRequestError('Invalid JSON request body.');
+      }
+      return assertPlainJsonObject(parsed);
+    }
+    // Pre-parsed primitive (null, number, boolean)
+    throw new BadRequestError('JSON request body must be a plain object.');
   }
-  if (typeof req.body === 'string') {
-    if (Buffer.byteLength(req.body, 'utf8') > MAX_JSON_BODY_BYTES) {
-      throw new PayloadTooLargeError();
-    }
-    try {
-      return JSON.parse(req.body);
-    } catch {
-      return {};
-    }
-  }
-  if (Buffer.isBuffer(req.body)) {
-    if (req.body.length > MAX_JSON_BODY_BYTES) {
-      throw new PayloadTooLargeError();
-    }
-    try {
-      return JSON.parse(req.body.toString('utf8'));
-    } catch {
-      return {};
-    }
-  }
+
   if ((req as any).readableEnded) {
     return {};
   }
+
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
@@ -500,49 +534,75 @@ async function readJsonBody(req: IncomingMessage & { body?: any }): Promise<Reco
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return {};
+
+  const contentType = String(req.headers['content-type'] || '').toLowerCase();
+  if (contentType && !contentType.includes('application/json') && !contentType.includes('+json')) {
+    throw new BadRequestError('Unsupported Content-Type; expected application/json.', 'UNSUPPORTED_CONTENT_TYPE');
   }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new BadRequestError('Invalid JSON request body.');
+  }
+  return assertPlainJsonObject(parsed);
 }
 
-const AI_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const API_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const API_GENERAL_RATE_LIMIT_MAX_REQUESTS = 100;
 const AI_RATE_LIMIT_MAX_REQUESTS = 60;
 const AI_RATE_LIMIT_MAX_KEYS = 2000;
-const aiRateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function getClientIp(req: IncomingMessage): string {
-  const xff = req.headers['x-forwarded-for'];
-  const rawXff = Array.isArray(xff) ? xff[0] : xff;
-  if (typeof rawXff === 'string' && rawXff.trim()) {
-    return rawXff.split(',')[0].trim().slice(0, 64);
+  // Prefer Vercel platform-verified forwarding headers and socket IP before client-modifiable x-forwarded-for
+  const vercelXff = req.headers['x-vercel-forwarded-for'];
+  const rawVercelXff = Array.isArray(vercelXff) ? vercelXff[0] : vercelXff;
+  if (typeof rawVercelXff === 'string' && rawVercelXff.trim()) {
+    return rawVercelXff.split(',')[0].trim().slice(0, 64);
   }
   const realIp = req.headers['x-real-ip'];
   if (typeof realIp === 'string' && realIp.trim()) {
     return realIp.trim().slice(0, 64);
   }
-  return String(req.socket?.remoteAddress || 'unknown').slice(0, 64);
-}
-
-function checkAiRateLimit(req: IncomingMessage): { allowed: boolean; retryAfterSec: number } {
-  const now = Date.now();
-  if (aiRateLimitBuckets.size > AI_RATE_LIMIT_MAX_KEYS) {
-    for (const [k, entry] of aiRateLimitBuckets.entries()) {
-      if (entry.resetAt <= now || aiRateLimitBuckets.size > AI_RATE_LIMIT_MAX_KEYS / 2) {
-        aiRateLimitBuckets.delete(k);
-      }
-      if (aiRateLimitBuckets.size <= AI_RATE_LIMIT_MAX_KEYS / 2) break;
+  const socketAddr = req.socket?.remoteAddress;
+  if (typeof socketAddr === 'string' && socketAddr.trim()) {
+    return socketAddr.trim().slice(0, 64);
+  }
+  const xff = req.headers['x-forwarded-for'];
+  const rawXff = Array.isArray(xff) ? xff[0] : xff;
+  if (typeof rawXff === 'string' && rawXff.trim()) {
+    const parts = rawXff.split(',').map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 0) {
+      return parts[parts.length - 1].slice(0, 64);
     }
   }
-  const ip = getClientIp(req);
-  const existing = aiRateLimitBuckets.get(ip);
+  return 'unknown';
+}
+
+function checkRateLimit(
+  req: IncomingMessage,
+  scope: 'api' | 'ai',
+  maxRequests: number,
+): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  if (rateLimitBuckets.size > AI_RATE_LIMIT_MAX_KEYS) {
+    for (const [k, entry] of rateLimitBuckets.entries()) {
+      if (entry.resetAt <= now || rateLimitBuckets.size > AI_RATE_LIMIT_MAX_KEYS / 2) {
+        rateLimitBuckets.delete(k);
+      }
+      if (rateLimitBuckets.size <= AI_RATE_LIMIT_MAX_KEYS / 2) break;
+    }
+  }
+  const bucketKey = `${scope}:${getClientIp(req)}`;
+  const existing = rateLimitBuckets.get(bucketKey);
   if (!existing || existing.resetAt <= now) {
-    aiRateLimitBuckets.set(ip, { count: 1, resetAt: now + AI_RATE_LIMIT_WINDOW_MS });
+    rateLimitBuckets.set(bucketKey, { count: 1, resetAt: now + API_RATE_LIMIT_WINDOW_MS });
     return { allowed: true, retryAfterSec: 0 };
   }
   existing.count += 1;
-  if (existing.count > AI_RATE_LIMIT_MAX_REQUESTS) {
+  if (existing.count > maxRequests) {
     return {
       allowed: false,
       retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
@@ -743,9 +803,33 @@ function buildVercelFastThinkingConfig(
   return undefined;
 }
 
+function isAllowedVercelGeminiModel(name: unknown): boolean {
+  if (typeof name !== 'string') return false;
+  const m = name.trim().toLowerCase();
+  return (
+    /^[a-z0-9._\-]{3,80}$/.test(m) &&
+    m.startsWith('gemini-') &&
+    !m.includes('embedding') &&
+    !m.includes('imagen') &&
+    !m.includes('veo') &&
+    !m.includes('tts') &&
+    !m.includes('audio') &&
+    !m.includes('1.0') &&
+    !m.includes('1.5') &&
+    !m.includes('2.0')
+  );
+}
+
+function sanitizeVercelPromptTags(text: string): string {
+  return String(text || '').replace(
+    /<\s*(\/?)\s*(student_telemetry|student_focus|system_prompt|system)\s*>/gi,
+    '[$1$2]',
+  );
+}
+
 function buildVercelModelOrder(defaults: readonly string[], preferredModel?: unknown): string[] {
   const cleanPreferred =
-    typeof preferredModel === 'string' && /^[a-z0-9._\-]{3,80}$/i.test(preferredModel.trim())
+    typeof preferredModel === 'string' && isAllowedVercelGeminiModel(preferredModel)
       ? preferredModel.trim()
       : '';
   return Array.from(new Set(cleanPreferred ? [cleanPreferred, ...defaults] : [...defaults]));
@@ -779,18 +863,7 @@ async function discoverVercelGeminiModels(apiKey: string): Promise<string[]> {
           m.supportedGenerationMethods.includes('generateContent'),
       )
       .map((m) => String(m.name).replace(/^models\//, ''))
-      .filter(
-        (name) =>
-          name.startsWith('gemini-') &&
-          !name.includes('embedding') &&
-          !name.includes('imagen') &&
-          !name.includes('veo') &&
-          !name.includes('tts') &&
-          !name.includes('audio') &&
-          !name.includes('1.5') &&
-          !name.includes('1.0') &&
-          !name.includes('2.0'),
-      );
+      .filter((name) => isAllowedVercelGeminiModel(name));
     if (usable.length === 0) return [];
     const preferredOrder = [
       'gemini-4-hydrogen',
@@ -908,8 +981,19 @@ export default async function handler(
       return sendJson(res, 200, { status: 'ok', mode: 'ai-and-offline-coach' });
     }
 
+    if (pathname.startsWith('/api/')) {
+      const apiRl = checkRateLimit(req, 'api', API_GENERAL_RATE_LIMIT_MAX_REQUESTS);
+      if (!apiRl.allowed) {
+        res.setHeader('Retry-After', String(apiRl.retryAfterSec));
+        return sendJson(res, 429, {
+          code: 'RATE_LIMITED',
+          error: 'Too many requests, please try again later.',
+        });
+      }
+    }
+
     if (pathname.startsWith('/api/ai/')) {
-      const rl = checkAiRateLimit(req);
+      const rl = checkRateLimit(req, 'ai', AI_RATE_LIMIT_MAX_REQUESTS);
       if (!rl.allowed) {
         res.setHeader('Retry-After', String(rl.retryAfterSec));
         return sendJson(res, 429, {
@@ -980,8 +1064,14 @@ export default async function handler(
       if (!apiKey) {
         return sendJson(res, 400, { code: 'MISSING_KEY', error: 'Gemini API key is required for AI Mentor mode.' });
       }
-      const studentContext = typeof body.studentContext === 'string' ? body.studentContext.slice(0, 24000) : '';
-      const focusPrompt = typeof body.focusPrompt === 'string' ? body.focusPrompt.slice(0, 400) : '';
+      const studentContext =
+        typeof body.studentContext === 'string'
+          ? sanitizeVercelPromptTags(body.studentContext.slice(0, 24000))
+          : '';
+      const focusPrompt =
+        typeof body.focusPrompt === 'string'
+          ? sanitizeVercelPromptTags(body.focusPrompt.slice(0, 400))
+          : '';
       if (studentContext.trim().length < 20) {
         return sendJson(res, 400, { code: 'INVALID_PAYLOAD', error: 'Missing student telemetry context.' });
       }
@@ -1034,7 +1124,11 @@ export default async function handler(
           const racePosition = typeof parsed.racePosition === 'string' ? parsed.racePosition.trim() : '';
           const priorityDiagnosis = typeof parsed.priorityDiagnosis === 'string' ? parsed.priorityDiagnosis.trim() : '';
           const actionPlan = Array.isArray(parsed.actionPlan)
-            ? parsed.actionPlan.map((s: unknown) => String(s).trim()).filter(Boolean).slice(0, 6)
+            ? parsed.actionPlan
+                .filter((s: unknown): s is string => typeof s === 'string')
+                .map((s: string) => s.trim())
+                .filter(Boolean)
+                .slice(0, 6)
             : [];
           const mindsetLock = typeof parsed.mindsetLock === 'string' ? parsed.mindsetLock.trim() : '';
           if (!headline || !racePosition || !priorityDiagnosis || actionPlan.length === 0 || !mindsetLock) {
@@ -1086,9 +1180,12 @@ export default async function handler(
       if (!apiKey) {
         return sendJson(res, 400, { code: 'MISSING_KEY', error: 'Gemini API key is required for AI Mentor chat.' });
       }
-      const studentContext = typeof body.studentContext === 'string' ? body.studentContext.slice(0, 24000) : '';
+      const studentContext =
+        typeof body.studentContext === 'string'
+          ? sanitizeVercelPromptTags(body.studentContext.slice(0, 24000))
+          : '';
       const messages = Array.isArray(body.messages) ? body.messages : [];
-      const cleanHistory = messages
+      const filteredMessages = messages
         .filter(
           (m: any) =>
             m &&
@@ -1096,13 +1193,28 @@ export default async function handler(
             typeof m.content === 'string' &&
             m.content.trim().length > 0,
         )
-        .slice(-16)
-        .map((m: any) => ({
-          role: m.role,
-          parts: [{ text: m.content.trim().slice(0, 5000) }],
-        }));
+        .slice(-16);
 
-      if (!studentContext.trim() || cleanHistory.length === 0) {
+      while (filteredMessages.length > 0 && filteredMessages[0].role !== 'user') {
+        filteredMessages.shift();
+      }
+
+      const cleanHistory: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+      for (const m of filteredMessages) {
+        const cleanText = sanitizeVercelPromptTags(m.content.trim().slice(0, 5000));
+        if (!cleanText) continue;
+        const prev = cleanHistory[cleanHistory.length - 1];
+        if (prev && prev.role === m.role) {
+          prev.parts[0].text = `${prev.parts[0].text}\n\n${cleanText}`.slice(0, 6000);
+        } else {
+          cleanHistory.push({
+            role: m.role,
+            parts: [{ text: cleanText }],
+          });
+        }
+      }
+
+      if (!studentContext.trim() || cleanHistory.length === 0 || cleanHistory[cleanHistory.length - 1].role !== 'user') {
         return sendJson(res, 400, { code: 'INVALID_PAYLOAD', error: 'Missing chat messages or student telemetry context.' });
       }
 
@@ -1238,7 +1350,7 @@ export default async function handler(
       if (!tokenRes.ok || !tokenData.access_token) {
         return sendJson(res, 400, {
           error: 'Failed to exchange authorization code with Google',
-          details: tokenData.error_description || tokenData.error || `Google token endpoint HTTP ${tokenRes.status}`,
+          details: typeof tokenData.error === 'string' ? tokenData.error : `Google token endpoint HTTP ${tokenRes.status}`,
         });
       }
 
@@ -1299,7 +1411,7 @@ export default async function handler(
         }
         return sendJson(res, 401, {
           error: 'Failed to refresh token with Google',
-          details: tokenData.error_description || tokenData.error || `Google token endpoint HTTP ${tokenRes.status}`,
+          details: typeof tokenData.error === 'string' ? tokenData.error : `Google token endpoint HTTP ${tokenRes.status}`,
         });
       }
 
@@ -1316,6 +1428,12 @@ export default async function handler(
 
     return sendJson(res, 404, { error: 'API route not found' });
   } catch (error: any) {
+    if (error instanceof BadRequestError || error?.statusCode === 400) {
+      return sendJson(res, 400, {
+        code: (error as BadRequestError)?.code || 'INVALID_JSON',
+        error: error?.message || 'Invalid JSON request body.',
+      });
+    }
     if (error instanceof PayloadTooLargeError || error?.statusCode === 413) {
       return sendJson(res, 413, {
         code: 'PAYLOAD_TOO_LARGE',
@@ -1326,7 +1444,6 @@ export default async function handler(
     console.error('Vercel API handler error:', safeMsg);
     return sendJson(res, 500, {
       error: 'Internal server error',
-      details: safeMsg,
     });
   }
 }

@@ -225,7 +225,7 @@ export async function fetchDailyAiMentorBriefing(
     let res: Response;
     try {
       res = await callMentor(undefined, 26000);
-      if (res.status === 504 || res.status === 502 || res.status === 503) {
+      if (res.status === 502 || res.status === 503) {
         res = await callMentor('gemini-2.5-flash-lite', 16000);
       }
     } catch (firstErr: any) {
@@ -249,7 +249,10 @@ export async function fetchDailyAiMentorBriefing(
     const racePosition = typeof data.racePosition === 'string' ? data.racePosition.trim() : '';
     const priorityDiagnosis = typeof data.priorityDiagnosis === 'string' ? data.priorityDiagnosis.trim() : '';
     const actionPlan = Array.isArray(data.actionPlan)
-      ? data.actionPlan.map((step: unknown) => String(step).trim()).filter(Boolean)
+      ? data.actionPlan
+          .filter((step: unknown): step is string => typeof step === 'string')
+          .map((step) => step.trim())
+          .filter(Boolean)
       : [];
     const mindsetLock = typeof data.mindsetLock === 'string' ? data.mindsetLock.trim() : '';
 
@@ -290,7 +293,9 @@ export async function fetchDailyAiMentorBriefing(
       source: 'ai',
     };
 
-    saveCachedDailyBriefing(briefing);
+    if (!options?.focusPrompt) {
+      saveCachedDailyBriefing(briefing);
+    }
     updateAiMentorConfig({
       lastVerifiedAt: Date.now(),
       lastModelUsed: briefing.modelUsed,
@@ -355,7 +360,7 @@ export async function sendMentorChatMessage(
   let res: Response;
   try {
     res = await callChat(undefined, 26000);
-    if (res.status === 504 || res.status === 502 || res.status === 503) {
+    if (res.status === 502 || res.status === 503) {
       res = await callChat('gemini-2.5-flash-lite', 16000);
     }
   } catch (firstErr: any) {

@@ -45,6 +45,8 @@ const Profile = React.memo(function Profile() {
   } = useAppContext();
   const todosRef = useRef(todos);
   todosRef.current = todos;
+  const pendingTasksRef = useRef(pendingTasks);
+  pendingTasksRef.current = pendingTasks;
   const [isEditing, setIsEditing] = useState(false);
   const [tempName, setTempName] = useState(playerName || "Player");
   const [isLoggingIn, setIsLoggingIn] = useState(false);
@@ -362,11 +364,16 @@ const Profile = React.memo(function Profile() {
           result.finalTodos,
           syncStartedAtMs,
         );
+        const mergedPendingTasks = mergeSyncedTodosWithLatest(
+          pendingTasksRef.current,
+          result.finalPendingTasks,
+          syncStartedAtMs,
+        );
         setTodos(mergedFinalTodos);
-        setPendingTasks(result.finalPendingTasks);
+        setPendingTasks(mergedPendingTasks);
         await saveStateToCloudNow({
           todos: mergedFinalTodos,
-          pendingTasks: result.finalPendingTasks,
+          pendingTasks: mergedPendingTasks,
         });
 
         if (!token) {
@@ -577,8 +584,13 @@ const Profile = React.memo(function Profile() {
         tombstonedTodos.push(t);
       });
 
-      setTodos(tombstonedTodos);
-      await saveStateToCloudNow({ todos: tombstonedTodos });
+      const mergedFallbackTodos = mergeSyncedTodosWithLatest(
+        todosRef.current,
+        tombstonedTodos,
+        syncStartedAtMs,
+      );
+      setTodos(mergedFallbackTodos);
+      await saveStateToCloudNow({ todos: mergedFallbackTodos });
 
       if (!token) {
         showToast("Schedule updated locally!", "success");

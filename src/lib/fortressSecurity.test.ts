@@ -403,5 +403,86 @@ describe('Operation Fortress security & reliability regressions', () => {
     await apiHandler(bigReq, bigRes);
     expect(status).toBe(413);
     expect(JSON.parse(respBody).code).toBe('PAYLOAD_TOO_LARGE');
+
+    // CORS rejects unknown origins even when NODE_ENV !== 'production'
+    let corsStatus = 200;
+    let corsBody = '';
+    await apiHandler(
+      {
+        method: 'GET',
+        url: '/api/health',
+        headers: { host: 'levelupstudy.vercel.app', origin: 'https://evil-attacker.example' },
+      } as any,
+      {
+        get statusCode() { return corsStatus; },
+        set statusCode(v: number) { corsStatus = v; },
+        setHeader() {},
+        end(chunk?: string) { if (chunk) corsBody += chunk; },
+      } as any,
+    );
+    expect(corsStatus).toBe(403);
+    expect(JSON.parse(corsBody).error).toContain('CORS');
+
+    // JSON primitives / arrays / malformed JSON strings must return HTTP 400 (not 500 or {})
+    for (const badBody of ['null', '123', '[]', '{malformed-json']) {
+      let bStatus = 200;
+      let bResp = '';
+      const badReq: any = {
+        method: 'POST',
+        url: '/api/ai/test',
+        headers: {
+          host: 'levelupstudy.vercel.app',
+          origin: 'https://levelupstudy.vercel.app',
+          'content-type': 'application/json',
+          'x-forwarded-for': '203.0.113.78',
+        },
+        body: badBody,
+      };
+      const badRes: any = {
+        get statusCode() { return bStatus; },
+        set statusCode(v: number) { bStatus = v; },
+        setHeader() {},
+        end(chunk?: string) { if (chunk) bResp += chunk; },
+      };
+      await apiHandler(badReq, badRes);
+      expect(bStatus).toBe(400);
+      expect(JSON.parse(bResp).code).toBe('INVALID_JSON');
+    }
+
+    // backupSchema rejects corrupt backlogPlan.subjects/roadmap entries and sanitizes lifeMetrics & history tasks
+    expect(
+      validateAndSanitizeBackupPayload({
+        xp: 100,
+        backlogPlan: { settings: {}, subjects: [{ name: 'Physics', chapters: 'bad' }] },
+      }).valid,
+    ).toBe(false);
+
+    expect(
+      validateAndSanitizeBackupPayload({
+        xp: 100,
+        backlogPlan: { settings: {}, subjects: [], roadmap: ['bad-day'] },
+      }).valid,
+    ).toBe(false);
+
+    const cleanedCollections = validateAndSanitizeBackupPayload({
+      xp: 200,
+      lifeMetrics: [{ date: '2026-12-15', sleep: 99, screenTime: -5 }, 'corrupt-metric'],
+      history: [
+        {
+          date: '2026-12-15',
+          completedTasks: [{ id: 't1', text: 'OK Task', xpReward: 99999 }, { bad: true }],
+          plannedTasks: ['legacy_id', null],
+        },
+      ],
+    });
+    expect(cleanedCollections.valid).toBe(true);
+    if (cleanedCollections.valid) {
+      expect(cleanedCollections.data.lifeMetrics).toHaveLength(1);
+      expect(cleanedCollections.data.lifeMetrics[0].sleep).toBe(24);
+      expect(cleanedCollections.data.lifeMetrics[0].screenTime).toBe(0);
+      expect(cleanedCollections.data.history[0].completedTasks).toHaveLength(1);
+      expect(cleanedCollections.data.history[0].completedTasks[0].xpReward).toBe(10000);
+      expect(cleanedCollections.data.history[0].plannedTasks).toEqual(['legacy_id']);
+    }
   });
 });

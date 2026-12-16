@@ -123,12 +123,18 @@ export function buildTodosFromRoadmapPreservingProgress(
     const hasSubtypeConflict = (cand: Todo): boolean => {
       const candNorm = normalizeCalendarTitle(cand.text);
       const candIdLower = String(cand.id || '').toLowerCase();
+      const candSubtype = String(cand.backlogTaskSubtype || '').toLowerCase();
       if (task.type === 'practice') {
-        const candMid = candNorm.includes('mid') || candIdLower.includes('practice_mid');
         const candFinal =
+          candSubtype === 'final' ||
           candNorm.includes('mastery') ||
           candNorm.includes('final') ||
           candIdLower.includes('practice_final');
+        const candMid =
+          candSubtype === 'mid' ||
+          candNorm.includes('mid') ||
+          candIdLower.includes('practice_mid') ||
+          (/\bpractice\s*\(\s*\d+\s*questions?\s*\)/i.test(candNorm) && !candFinal);
         if ((taskIsMidPractice && candFinal) || (taskIsFinalPractice && candMid)) {
           return true;
         }
@@ -222,6 +228,29 @@ export function buildTodosFromRoadmapPreservingProgress(
 
       const defaultXp = Math.max(60, Math.round(duration * 1.5));
 
+      const taskTitleLower = String(task.title || '').toLowerCase();
+      const taskIdStrLower = String(task.id || '').toLowerCase();
+      const computedSubtype =
+        task.type === 'practice'
+          ? taskTitleLower.includes('mastery') ||
+            taskTitleLower.includes('final') ||
+            taskIdStrLower.includes('practice_final')
+            ? 'final'
+            : taskTitleLower.includes('mid') ||
+                taskIdStrLower.includes('practice_mid') ||
+                /\bpractice\s*\(\s*\d+\s*questions?\s*\)/i.test(taskTitleLower)
+              ? 'mid'
+              : 'standard'
+          : task.type === 'revision'
+            ? taskTitleLower.includes('full') ||
+              taskTitleLower.includes('final') ||
+              taskIdStrLower.includes('rev_final')
+              ? 'final'
+              : taskTitleLower.match(/part\s*(\d+)/i)?.[1]
+                ? `part_${taskTitleLower.match(/part\s*(\d+)/i)![1]}`
+                : undefined
+            : undefined;
+
       const probe: Partial<Todo> = {
         id: task.id,
         text: task.title,
@@ -231,6 +260,7 @@ export function buildTodosFromRoadmapPreservingProgress(
         lectureNumber: task.lectureNumber,
         backlogChapterId: task.chapterId,
         backlogTaskType: task.type,
+        backlogTaskSubtype: computedSubtype,
       };
 
       const matched = findMatchingExistingTodo(task, probe);
@@ -262,6 +292,7 @@ export function buildTodosFromRoadmapPreservingProgress(
         backlogChapterId: task.chapterId,
         backlogDayIndex: day.dayIndex,
         backlogTaskType: task.type,
+        ...(computedSubtype ? { backlogTaskSubtype: computedSubtype } : {}),
         isBacklogTask: true,
         dateScheduled: dayDateClean,
         isDeleted: false,

@@ -954,5 +954,81 @@ describe('syncRoadmap', () => {
     expect(tNew).toBeDefined();
     expect(tNew?.text).toBe('Created While Syncing');
   });
+
+  it('does not misattribute completed Mid-Chapter Practice to Mastery Practice when chapter shrinks below 6 lectures', () => {
+    const shrunkPlan: BacklogPlan = {
+      id: 'plan_shrunk',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      settings: {
+        startDate: '2026-12-01',
+        deadlineDate: '2026-12-15',
+        capacityMode: 'hours',
+        targetDailyMinutes: 360,
+        targetDailyLectures: 3,
+        revisionEnabled: false,
+        revisionAfterEveryNLectures: 3,
+        revisionDurationMinutes: 45,
+        testEnabled: false,
+        testAfterChapterCompletion: false,
+        testDurationMinutes: 60,
+        bufferDays: 1,
+      },
+      subjects: [
+        {
+          id: 'sub_p',
+          name: 'Physics',
+          color: '#38bdf8',
+          chapters: [
+            {
+              id: 'ch_rot',
+              name: 'Rotational Motion',
+              subject: 'Physics',
+              order: 1,
+              lecturesRemaining: 3, // Shrunk below 6 lectures -> only Mastery Practice emitted!
+              lectureDurationMinutes: 90,
+              practice: {
+                enabled: true,
+                questionCount: 30,
+                estimatedMinutesPerQuestion: 2,
+              },
+            },
+          ],
+        },
+      ],
+      metrics: makePlan([]).metrics,
+      roadmap: [],
+    };
+
+    const roadmap = generateRoadmap(shrunkPlan);
+
+    // Existing completed mid-practice has bl_ ID and no "mid" in text, while Mastery Practice wasn't completed yet
+    const existingTodos: Todo[] = [
+      {
+        id: 'bl_ch_rot_mid_legacy',
+        text: 'Rotational Motion Practice (18 Questions)',
+        completed: true,
+        xpAwarded: true,
+        completedAt: 1700000100000,
+        xpReward: 120,
+        type: 'Practice',
+        subject: 'Physics',
+        chapter: 'Rotational Motion',
+        backlogChapterId: 'ch_rot',
+        backlogTaskType: 'practice',
+        isBacklogTask: true,
+      },
+    ];
+
+    const res = buildTodosFromRoadmapPreservingProgress(roadmap, 'plan_shrunk', existingTodos, {
+      todayStr: '2026-12-01',
+      nowMs: 1700050000000,
+    });
+
+    const masteryTask = res.activeRoadmapTodos.find((t) => t.text.includes('Mastery Practice'));
+    expect(masteryTask).toBeDefined();
+    expect(masteryTask?.completed).toBe(false);
+    expect(masteryTask?.backlogTaskSubtype).toBe('final');
+  });
 });
 

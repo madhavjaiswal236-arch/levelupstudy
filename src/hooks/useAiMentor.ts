@@ -194,6 +194,7 @@ export function useDailyAiMentor(options?: {
       });
     return () => {
       cancelled = true;
+      setIsLoading(false);
     };
     // Trigger daily fetch when day changes, sleep tier shifts, or AI config toggles/updates
   }, [autoFetch, status.isActive, status.tick, snapshot.dateKey, sleepTier]);

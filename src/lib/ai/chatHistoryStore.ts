@@ -135,6 +135,17 @@ export function deleteThreadPure(threads: AiChatThread[], threadId: string): AiC
   return threads.filter((t) => t.id !== threadId);
 }
 
+export function appendReplyIfThreadExistsPure(
+  threads: AiChatThread[],
+  threadId: string,
+  message: AiChatMessage,
+): AiChatThread[] {
+  if (!threads.some((t) => t.id === threadId)) {
+    return threads;
+  }
+  return appendMessagePure(threads, threadId, message);
+}
+
 export function truncateAfterLastUserPure(
   threads: AiChatThread[],
   threadId: string,

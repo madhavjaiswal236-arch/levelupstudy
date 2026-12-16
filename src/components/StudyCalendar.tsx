@@ -168,6 +168,8 @@ export function StudyCalendar({
   );
   const todosRef = useRef(todos);
   todosRef.current = todos;
+  const pendingTasksRef = useRef(pendingTasks);
+  pendingTasksRef.current = pendingTasks;
 
   const [googleEvents, setGoogleEvents] = useState<any[]>([]);
   const [isOnline, setIsOnline] = useState<boolean>(
@@ -359,7 +361,7 @@ export function StudyCalendar({
                   const mEnd = formatLocalISO(mEndDate);
                   if (t.startTime !== mStart || t.endTime !== mEnd) {
                     updated = true;
-                    return { ...t, startTime: mStart, endTime: mEnd };
+                    return { ...t, startTime: mStart, endTime: mEnd, updatedAt: Date.now() };
                   }
                 }
               }
@@ -373,7 +375,7 @@ export function StudyCalendar({
               });
               if (match && match.id) {
                 updated = true;
-                return { ...t, calendarEventId: match.id };
+                return { ...t, calendarEventId: match.id, updatedAt: Date.now() };
               }
             }
             return t;
@@ -783,11 +785,16 @@ export function StudyCalendar({
           result.finalTodos,
           syncStartedAtMs,
         );
+        const mergedPendingTasks = mergeSyncedTodosWithLatest(
+          pendingTasksRef.current,
+          result.finalPendingTasks,
+          syncStartedAtMs,
+        );
         setCalendarTodos(mergedFinalTodos);
-        setPendingTasks(result.finalPendingTasks);
+        setPendingTasks(mergedPendingTasks);
         await saveStateToCloudNow({
           todos: mergedFinalTodos,
-          pendingTasks: result.finalPendingTasks,
+          pendingTasks: mergedPendingTasks,
         });
 
         if (hasAuth) {

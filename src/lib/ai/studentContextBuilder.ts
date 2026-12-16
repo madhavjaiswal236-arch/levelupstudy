@@ -288,17 +288,33 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
   const backlogTasks = activeTodos.filter((t) => t.isBacklogTask);
   const backlogTasksPending = backlogTasks.filter((t) => !t.completed).length;
   const backlogTasksCompleted = backlogTasks.filter((t) => t.completed).length;
-  const planChapters = Array.isArray((input.backlogPlan as any)?.chapters)
-    ? (input.backlogPlan as any).chapters
-    : [];
-  const remainingPlanChapters = planChapters.filter((c: any) => !c.completed && c.status !== 'completed').length;
+  const planChapters = Array.isArray((input.backlogPlan as any)?.subjects)
+    ? (input.backlogPlan as any).subjects.flatMap((s: any) =>
+        Array.isArray(s?.chapters) ? s.chapters : [],
+      )
+    : Array.isArray((input.backlogPlan as any)?.chapters)
+      ? (input.backlogPlan as any).chapters
+      : [];
+  const remainingPlanChapters = planChapters.filter(
+    (c: any) => !c?.completed && String(c?.status || '').toUpperCase() !== 'COMPLETED',
+  ).length;
+  const targetDailyMinutes = Number(input.backlogPlan?.settings?.targetDailyMinutes || 0);
+  const dailyHoursTarget =
+    targetDailyMinutes > 0
+      ? Number((targetDailyMinutes / 60).toFixed(1))
+      : Number((input.backlogPlan as any)?.dailyHours || 0);
 
   const backlogSummary = {
     active: Boolean(input.backlogPlan || backlogTasks.length > 0),
-    title: (input.backlogPlan as any)?.name || (input.backlogPlan as any)?.title || 'Tracker 360 Roadmap',
+    title:
+      (input.backlogPlan as any)?.name ||
+      (input.backlogPlan as any)?.title ||
+      (input.backlogPlan?.settings?.deadlineDate
+        ? `Tracker 360 Roadmap (by ${input.backlogPlan.settings.deadlineDate})`
+        : 'Tracker 360 Roadmap'),
     remainingChapters: remainingPlanChapters,
     totalChapters: planChapters.length,
-    dailyHoursTarget: Number((input.backlogPlan as any)?.dailyHours || 0),
+    dailyHoursTarget,
     backlogTasksPending,
     backlogTasksCompleted,
   };

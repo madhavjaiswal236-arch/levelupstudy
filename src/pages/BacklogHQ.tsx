@@ -187,13 +187,18 @@ export default function BacklogHQ() {
           result.finalTodos,
           syncStartedAtMs,
         );
+        const mergedPending = mergeSyncedTodosWithLatest(
+          pendingTasksRef.current,
+          result.finalPendingTasks,
+          syncStartedAtMs,
+        );
         setTodos(mergedTodos);
-        setPendingTasks(result.finalPendingTasks);
+        setPendingTasks(mergedPending);
 
         await saveStateToCloudNow({
           ...(planWasUpdated ? { backlogPlan: activePlan } : {}),
           todos: mergedTodos,
-          pendingTasks: result.finalPendingTasks,
+          pendingTasks: mergedPending,
         });
 
         if (token) {
@@ -270,6 +275,7 @@ export default function BacklogHQ() {
                 endTime: calcEndISO,
                 durationMinutes: durationMins,
                 dateScheduled: dateKey,
+                updatedAt: Date.now(),
               };
             }
           }
@@ -337,8 +343,13 @@ export default function BacklogHQ() {
       }
 
       if (updated || syncedCount > 0) {
-        setTodos(currentTodos);
-        await saveStateToCloudNow({ todos: currentTodos });
+        const mergedFallbackTodos = mergeSyncedTodosWithLatest(
+          todosRef.current,
+          currentTodos,
+          syncStartedAtMs,
+        );
+        setTodos(mergedFallbackTodos);
+        await saveStateToCloudNow({ todos: mergedFallbackTodos });
       }
 
       showSyncStatus(

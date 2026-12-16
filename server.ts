@@ -286,10 +286,11 @@ googleAuthRouter.post('/exchange', async (req: express.Request, res: express.Res
       client_id: activeClient.clientId,
     });
   } catch (error: any) {
-    console.error('Google token exchange error:', error?.response?.data?.error || error?.message || 'exchange_failed');
+    const safeOAuthCode = typeof error?.response?.data?.error === 'string' ? error.response.data.error : 'oauth_exchange_failed';
+    console.error('Google token exchange error:', safeOAuthCode);
     return res.status(400).json({
       error: 'Failed to exchange authorization code with Google',
-      details: error?.response?.data?.error_description || error?.message,
+      details: safeOAuthCode,
     });
   }
 });
@@ -335,14 +336,14 @@ googleAuthRouter.post('/refresh', async (req: express.Request, res: express.Resp
       expires_in: expiresIn,
     });
   } catch (error: any) {
-    const errCode = error?.response?.data?.error || '';
+    const errCode = typeof error?.response?.data?.error === 'string' ? error.response.data.error : '';
     if (errCode === 'invalid_grant' || String(error?.message || '').includes('invalid_grant')) {
       res.setHeader('Set-Cookie', buildClearRefreshCookieHeader(getIsSecureRequest(req)));
     }
-    console.error('Google token refresh error:', errCode || error?.message || 'refresh_failed');
+    console.error('Google token refresh error:', errCode || 'oauth_refresh_failed');
     return res.status(401).json({
       error: 'Failed to refresh token with Google',
-      details: error?.response?.data?.error_description || error?.message,
+      details: errCode || 'oauth_refresh_failed',
     });
   }
 });
@@ -421,7 +422,7 @@ app.use((req, res, next) => {
     } catch (e) {
       return false;
     }
-    return process.env.NODE_ENV !== 'production';
+    return false;
   };
 
   if (origin) {
@@ -558,6 +559,12 @@ app.use((err: any, _req: express.Request, res: express.Response, next: express.N
     return res.status(413).json({
       code: 'PAYLOAD_TOO_LARGE',
       error: 'Request payload too large (max 512KB).',
+    });
+  }
+  if (err?.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+    return res.status(400).json({
+      code: 'INVALID_JSON',
+      error: 'Invalid JSON request body.',
     });
   }
   return next(err);

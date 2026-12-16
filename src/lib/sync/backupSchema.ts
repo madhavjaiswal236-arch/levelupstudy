@@ -294,10 +294,26 @@ export function validateAndSanitizeBackupPayload(raw: unknown): BackupValidation
           cleanDay.questionsSolved = Math.round(clampFiniteNumber(h.questionsSolved, 0, 100_000, 0));
         }
         if (h.completedTasks !== undefined) {
-          cleanDay.completedTasks = Array.isArray(h.completedTasks) ? h.completedTasks : [];
+          cleanDay.completedTasks = Array.isArray(h.completedTasks)
+            ? h.completedTasks
+                .slice(0, 500)
+                .map((entry: unknown) => {
+                  if (typeof entry === 'string') return entry.slice(0, 200);
+                  return sanitizeTodoEntry(entry);
+                })
+                .filter((entry: unknown) => entry !== null)
+            : [];
         }
         if (h.plannedTasks !== undefined) {
-          cleanDay.plannedTasks = Array.isArray(h.plannedTasks) ? h.plannedTasks : [];
+          cleanDay.plannedTasks = Array.isArray(h.plannedTasks)
+            ? h.plannedTasks
+                .slice(0, 500)
+                .map((entry: unknown) => {
+                  if (typeof entry === 'string') return entry.slice(0, 200);
+                  return sanitizeTodoEntry(entry);
+                })
+                .filter((entry: unknown) => entry !== null)
+            : [];
         }
         return cleanDay;
       });
@@ -334,9 +350,28 @@ export function validateAndSanitizeBackupPayload(raw: unknown): BackupValidation
     if (!Array.isArray(sanitized.lifeMetrics) || sanitized.lifeMetrics.length > 3650) {
       return { valid: false, error: 'Backup rejected: invalid lifeMetrics array.' };
     }
-    sanitized.lifeMetrics = sanitized.lifeMetrics.filter(
-      (m: unknown) => Boolean(m && typeof m === 'object' && !Array.isArray(m)),
-    );
+    sanitized.lifeMetrics = sanitized.lifeMetrics
+      .filter((m: unknown): m is Record<string, any> => Boolean(m && typeof m === 'object' && !Array.isArray(m)))
+      .map((m: Record<string, any>) => {
+        const cleanMetric: Record<string, any> = {};
+        for (const [k, v] of Object.entries(m)) {
+          if (FORBIDDEN_PROTOTYPE_KEYS.has(k) || isSensitiveStorageKey(k)) continue;
+          cleanMetric[k] = v;
+        }
+        if (m.date !== undefined) {
+          cleanMetric.date = typeof m.date === 'string' ? m.date.slice(0, 64) : '';
+        }
+        if (m.day !== undefined) {
+          cleanMetric.day = Math.round(clampFiniteNumber(m.day, 1, 31, 1));
+        }
+        if (m.sleep !== undefined) {
+          cleanMetric.sleep = clampFiniteNumber(m.sleep, 0, 24, 7);
+        }
+        if (m.screenTime !== undefined) {
+          cleanMetric.screenTime = clampFiniteNumber(m.screenTime, 0, 24, 2);
+        }
+        return cleanMetric;
+      });
   }
 
   if (sanitized.syllabus !== undefined) {
@@ -385,9 +420,90 @@ export function validateAndSanitizeBackupPayload(raw: unknown): BackupValidation
     ) {
       return { valid: false, error: 'Backup rejected: invalid backlogPlan structure.' };
     }
-    if (sanitized.backlogPlan.roadmap !== undefined && !Array.isArray(sanitized.backlogPlan.roadmap)) {
-      return { valid: false, error: 'Backup rejected: backlogPlan.roadmap must be an array.' };
+    if (sanitized.backlogPlan.subjects.length > 50) {
+      return { valid: false, error: 'Backup rejected: backlogPlan.subjects exceeds limit.' };
     }
+
+    const cleanSubjects: Record<string, any>[] = [];
+    for (const sub of sanitized.backlogPlan.subjects) {
+      if (!sub || typeof sub !== 'object' || Array.isArray(sub) || !Array.isArray(sub.chapters)) {
+        return { valid: false, error: 'Backup rejected: each backlogPlan subject must contain a chapters array.' };
+      }
+      if (sub.chapters.length > 400) {
+        return { valid: false, error: 'Backup rejected: backlogPlan subject exceeds chapter limit.' };
+      }
+      const cleanSub: Record<string, any> = {};
+      for (const [k, v] of Object.entries(sub)) {
+        if (FORBIDDEN_PROTOTYPE_KEYS.has(k) || isSensitiveStorageKey(k)) continue;
+        cleanSub[k] = v;
+      }
+      cleanSub.chapters = sub.chapters
+        .filter((ch: unknown): ch is Record<string, any> => Boolean(ch && typeof ch === 'object' && !Array.isArray(ch)))
+        .map((ch: Record<string, any>) => {
+          const cleanCh: Record<string, any> = {};
+          for (const [k, v] of Object.entries(ch)) {
+            if (FORBIDDEN_PROTOTYPE_KEYS.has(k) || isSensitiveStorageKey(k)) continue;
+            cleanCh[k] = v;
+          }
+          if (typeof cleanCh.name === 'string') cleanCh.name = cleanCh.name.slice(0, 200);
+          if (cleanCh.totalLectures !== undefined) {
+            cleanCh.totalLectures = Math.round(clampFiniteNumber(cleanCh.totalLectures, 0, 1000, 0));
+          }
+          if (cleanCh.completedLectures !== undefined) {
+            cleanCh.completedLectures = Math.round(clampFiniteNumber(cleanCh.completedLectures, 0, 1000, 0));
+          }
+          return cleanCh;
+        });
+      cleanSubjects.push(cleanSub);
+    }
+
+    const cleanPlan: Record<string, any> = {};
+    for (const [k, v] of Object.entries(sanitized.backlogPlan)) {
+      if (FORBIDDEN_PROTOTYPE_KEYS.has(k) || isSensitiveStorageKey(k)) continue;
+      cleanPlan[k] = v;
+    }
+    cleanPlan.subjects = cleanSubjects;
+
+    if (cleanPlan.roadmap !== undefined) {
+      if (!Array.isArray(cleanPlan.roadmap)) {
+        return { valid: false, error: 'Backup rejected: backlogPlan.roadmap must be an array.' };
+      }
+      if (cleanPlan.roadmap.length > 1000) {
+        return { valid: false, error: 'Backup rejected: backlogPlan.roadmap exceeds maximum days limit.' };
+      }
+      const cleanRoadmap: Record<string, any>[] = [];
+      for (const day of cleanPlan.roadmap) {
+        if (!day || typeof day !== 'object' || Array.isArray(day)) {
+          return { valid: false, error: 'Backup rejected: backlogPlan.roadmap contains an invalid day entry.' };
+        }
+        const cleanDayObj: Record<string, any> = {};
+        for (const [k, v] of Object.entries(day)) {
+          if (FORBIDDEN_PROTOTYPE_KEYS.has(k) || isSensitiveStorageKey(k)) continue;
+          cleanDayObj[k] = v;
+        }
+        if (cleanDayObj.tasks !== undefined) {
+          if (!Array.isArray(cleanDayObj.tasks)) {
+            return { valid: false, error: 'Backup rejected: backlogPlan.roadmap day tasks must be an array.' };
+          }
+          cleanDayObj.tasks = cleanDayObj.tasks
+            .filter((t: unknown): t is Record<string, any> => Boolean(t && typeof t === 'object' && !Array.isArray(t)))
+            .slice(0, 200)
+            .map((t: Record<string, any>) => {
+              const cleanTask: Record<string, any> = {};
+              for (const [k, v] of Object.entries(t)) {
+                if (FORBIDDEN_PROTOTYPE_KEYS.has(k) || isSensitiveStorageKey(k)) continue;
+                cleanTask[k] = v;
+              }
+              if (typeof cleanTask.title === 'string') cleanTask.title = cleanTask.title.slice(0, 300);
+              return cleanTask;
+            });
+        }
+        cleanRoadmap.push(cleanDayObj);
+      }
+      cleanPlan.roadmap = cleanRoadmap;
+    }
+
+    sanitized.backlogPlan = cleanPlan;
   }
 
   if (sanitized.localStorageDump !== undefined) {
