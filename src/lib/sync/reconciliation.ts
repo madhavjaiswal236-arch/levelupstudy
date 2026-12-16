@@ -139,15 +139,17 @@ export function mergeTaskArrays(
   cloudTasks: Todo[] = [],
   _localIsNewer: boolean = false
 ): Todo[] {
+  const safeLocalTasks = Array.isArray(localTasks) ? localTasks : [];
+  const safeCloudTasks = Array.isArray(cloudTasks) ? cloudTasks : [];
   const localMap = new Map<string, Todo>();
-  (localTasks || []).forEach((t) => {
+  safeLocalTasks.forEach((t) => {
     if (t && (typeof t.id === "string" || typeof t.id === "number")) {
       localMap.set(String(t.id), sanitizeTodoTimestamps(t));
     }
   });
 
   const cloudMap = new Map<string, Todo>();
-  (cloudTasks || []).forEach((t) => {
+  safeCloudTasks.forEach((t) => {
     if (t && (typeof t.id === "string" || typeof t.id === "number")) {
       cloudMap.set(String(t.id), sanitizeTodoTimestamps(t));
     }
@@ -193,15 +195,13 @@ export function mergeTaskArrays(
     }
 
     if (local && cloud) {
-      const localUpdated = (local as any).updatedAt || (local as any).completedAt || 0;
-      const cloudUpdated = (cloud as any).updatedAt || (cloud as any).completedAt || 0;
-      const localIsNewer = localUpdated >= cloudUpdated;
+      const localIsNewer = localUpdatedMs >= cloudUpdatedMs;
 
       const mergedUpdatedAt = Math.max(
         finiteNum((local as any).updatedAt, 0),
         finiteNum((cloud as any).updatedAt, 0),
-        finiteNum(localUpdated, 0),
-        finiteNum(cloudUpdated, 0)
+        localUpdatedMs,
+        cloudUpdatedMs
       );
 
       const baseTask = localIsNewer ? { ...cloud, ...local } : { ...local, ...cloud };
@@ -210,16 +210,10 @@ export function mergeTaskArrays(
         isDeleted: false,
         deletedAt: undefined,
         ...(mergedUpdatedAt > 0 ? { updatedAt: mergedUpdatedAt } : {}),
-        // Completion reversibility based on newest mutation timestamp
-        completed: (localUpdated > 0 || cloudUpdated > 0)
-          ? (localIsNewer ? Boolean(local.completed) : Boolean(cloud.completed))
-          : Boolean(local.completed || cloud.completed),
-        homeworkDone: (localUpdated > 0 || cloudUpdated > 0)
-          ? (localIsNewer ? Boolean(local.homeworkDone) : Boolean(cloud.homeworkDone))
-          : Boolean(local.homeworkDone || cloud.homeworkDone),
-        dppDone: (localUpdated > 0 || cloudUpdated > 0)
-          ? (localIsNewer ? Boolean(local.dppDone) : Boolean(cloud.dppDone))
-          : Boolean(local.dppDone || cloud.dppDone),
+        // Offline-first invariant: completion never regresses across devices
+        completed: Boolean(local.completed || cloud.completed),
+        homeworkDone: Boolean(local.homeworkDone || cloud.homeworkDone),
+        dppDone: Boolean(local.dppDone || cloud.dppDone),
         calendarSynced: Boolean(local.calendarSynced || cloud.calendarSynced),
         calendarEventId: local.calendarEventId || cloud.calendarEventId,
         calendarTaskId: local.calendarTaskId || cloud.calendarTaskId,
@@ -288,13 +282,13 @@ export function mergeHistoryEntries(
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   };
 
-  (cloudHistory || []).forEach((h) => {
+  (Array.isArray(cloudHistory) ? cloudHistory : []).forEach((h) => {
     const key = getKey(h);
     const normalizedDate = normalizeEntryDate(h?.date);
     if (key && normalizedDate) map.set(key, { ...h, date: normalizedDate });
   });
 
-  (localHistory || []).forEach((h) => {
+  (Array.isArray(localHistory) ? localHistory : []).forEach((h) => {
     const key = getKey(h);
     const normalizedDate = normalizeEntryDate(h?.date);
     if (!key || !normalizedDate) return;
@@ -304,8 +298,8 @@ export function mergeHistoryEntries(
         ...existing,
         ...h,
         date: normalizedDate,
-        hoursStudied: Math.max(existing.hoursStudied || 0, h.hoursStudied || 0),
-        xpEarned: Math.max(existing.xpEarned || 0, h.xpEarned || 0),
+        hoursStudied: Math.max(finiteNum(existing.hoursStudied, 0), finiteNum(h.hoursStudied, 0)),
+        xpEarned: Math.max(finiteNum(existing.xpEarned, 0), finiteNum(h.xpEarned, 0)),
         completedTasks: mergeTaskArrays(
           h.completedTasks || [],
           existing.completedTasks || [],
@@ -316,11 +310,11 @@ export function mergeHistoryEntries(
           existing.plannedTasks || [],
           false
         ),
-        sleepTime: (h.sleepTime || 0) > 0 ? h.sleepTime : existing.sleepTime || 0,
-        screenTime: (h.screenTime || 0) > 0 ? h.screenTime : existing.screenTime || 0,
+        sleepTime: finiteNum(h.sleepTime, 0) > 0 ? h.sleepTime : finiteNum(existing.sleepTime, 0),
+        screenTime: finiteNum(h.screenTime, 0) > 0 ? h.screenTime : finiteNum(existing.screenTime, 0),
       });
     } else {
-      map.set(key, { ...h });
+      map.set(key, { ...h, date: normalizedDate });
     }
   });
 
@@ -335,11 +329,11 @@ export function mergePracticeSessions(
 ): PracticeSession[] {
   const map = new Map<string, PracticeSession>();
 
-  (cloudSessions || []).forEach((s) => {
+  (Array.isArray(cloudSessions) ? cloudSessions : []).forEach((s) => {
     if (s && s.id) map.set(s.id, { ...s });
   });
 
-  (localSessions || []).forEach((s) => {
+  (Array.isArray(localSessions) ? localSessions : []).forEach((s) => {
     if (s && s.id) map.set(s.id, { ...s });
   });
 
@@ -413,15 +407,21 @@ export function mergeHabits(
     if (h && h.id) {
       const existing = map.get(String(h.id));
       if (existing) {
+        const sameMonth = !existing.monthKey || !h.monthKey || existing.monthKey === h.monthKey;
+        const newerDays = localHabits.indexOf(h) >= 0 && (!h.monthKey || !existing.monthKey || h.monthKey >= existing.monthKey)
+          ? (Array.isArray(h.completedDays) ? h.completedDays : [])
+          : (Array.isArray(existing.completedDays) ? existing.completedDays : []);
         map.set(String(h.id), {
           ...existing,
           ...h,
-          completedDays: Array.from(
-            new Set([
-              ...(Array.isArray(existing.completedDays) ? existing.completedDays : []),
-              ...(Array.isArray(h.completedDays) ? h.completedDays : []),
-            ]),
-          ),
+          completedDays: sameMonth
+            ? Array.from(
+                new Set([
+                  ...(Array.isArray(existing.completedDays) ? existing.completedDays : []),
+                  ...(Array.isArray(h.completedDays) ? h.completedDays : []),
+                ]),
+              )
+            : Array.from(new Set(newerDays)),
         });
       } else {
         map.set(String(h.id), {
@@ -439,10 +439,10 @@ export function mergeMonthlyGoals(
   cloudGoals: MonthlyGoal[] = []
 ): MonthlyGoal[] {
   const map = new Map<string, MonthlyGoal>();
-  (cloudGoals || []).forEach((g) => {
+  (Array.isArray(cloudGoals) ? cloudGoals : []).forEach((g) => {
     if (g && g.id) map.set(String(g.id), { ...g });
   });
-  (localGoals || []).forEach((g) => {
+  (Array.isArray(localGoals) ? localGoals : []).forEach((g) => {
     if (g && g.id) {
       const existing = map.get(String(g.id));
       if (existing) {
@@ -471,13 +471,13 @@ export function mergeLifeMetrics(
     return `unknown_${Math.random()}`;
   };
 
-  (cloudMetrics || []).forEach((m) => {
+  (Array.isArray(cloudMetrics) ? cloudMetrics : []).forEach((m) => {
     if (m && (m.day || (m as any).date)) {
       map.set(getMetricKey(m), { ...m });
     }
   });
 
-  (localMetrics || []).forEach((m) => {
+  (Array.isArray(localMetrics) ? localMetrics : []).forEach((m) => {
     if (m && (m.day || (m as any).date)) {
       const key = getMetricKey(m);
       const existing = map.get(key);
@@ -658,14 +658,33 @@ export function reconcileState(
 
   const appStartDate = localState.appStartDate || cloudState.appStartDate || null;
 
-  // Backlog plan: preserve whichever side has active enrolled chapters/roadmap
+  // Backlog plan: respect explicit deletion tombstone, otherwise prefer newer plan.updatedAt (falling back to localIsNewer)
+  const backlogPlanDeletedAt = Math.max(
+    getTimestampMs(localState.backlogPlanDeletedAt),
+    getTimestampMs(cloudState.backlogPlanDeletedAt),
+  );
   let backlogPlan = null;
-  const localHasPlan = localState.backlogPlan && (localState.backlogPlan.subjects || []).length > 0;
-  const cloudHasPlan = cloudState.backlogPlan && (cloudState.backlogPlan.subjects || []).length > 0;
+  const localHasPlan = Boolean(localState.backlogPlan && Array.isArray(localState.backlogPlan.subjects) && localState.backlogPlan.subjects.length > 0);
+  const cloudHasPlan = Boolean(cloudState.backlogPlan && Array.isArray(cloudState.backlogPlan.subjects) && cloudState.backlogPlan.subjects.length > 0);
   if (localHasPlan && cloudHasPlan) {
-    backlogPlan = localIsNewer ? localState.backlogPlan : cloudState.backlogPlan;
+    const localPlanTs = getTimestampMs(localState.backlogPlan.updatedAt);
+    const cloudPlanTs = getTimestampMs(cloudState.backlogPlan.updatedAt);
+    backlogPlan =
+      localPlanTs !== cloudPlanTs
+        ? localPlanTs > cloudPlanTs
+          ? localState.backlogPlan
+          : cloudState.backlogPlan
+        : localIsNewer
+          ? localState.backlogPlan
+          : cloudState.backlogPlan;
   } else {
     backlogPlan = localState.backlogPlan || cloudState.backlogPlan || null;
+  }
+  if (backlogPlan && backlogPlanDeletedAt > 0) {
+    const chosenPlanTs = Math.max(getTimestampMs(backlogPlan.updatedAt), getTimestampMs(backlogPlan.createdAt));
+    if (chosenPlanTs <= backlogPlanDeletedAt) {
+      backlogPlan = null;
+    }
   }
 
   // Schedule profile
@@ -684,8 +703,9 @@ export function reconcileState(
   });
 
   const mergedState = {
-    ...cloudState,
-    ...localState,
+    ...(localIsNewer ? cloudState : localState),
+    ...(localIsNewer ? localState : cloudState),
+    ...(backlogPlanDeletedAt > 0 ? { backlogPlanDeletedAt } : {}),
     // Explicitly enforce merged collections (do not let empty arrays override non-empty ones)
     todos,
     loggedTasksToday,

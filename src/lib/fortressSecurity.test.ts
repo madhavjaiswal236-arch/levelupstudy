@@ -662,4 +662,38 @@ describe('Operation Fortress security & reliability regressions', () => {
     );
     expect(reconciledSafe.mergedState.unlockedItems).toEqual(['badge_1']);
   });
+
+  it('api/index.ts rejects plaintext HTTP production origins and non-JSON Content-Type bodies', async () => {
+    const { default: handler } = await import('../../api/index');
+    const makeRes = () => {
+      const headers: Record<string, string> = {};
+      const state: { status: number; body: string } = { status: 200, body: '' };
+      return {
+        state,
+        res: {
+          setHeader: (k: string, v: string) => { headers[k.toLowerCase()] = String(v); },
+          set statusCode(code: number) { state.status = code; },
+          get statusCode() { return state.status; },
+          end: (chunk?: string) => { state.body = String(chunk || ''); },
+        },
+      };
+    };
+
+    const r1 = makeRes();
+    await handler({ method: 'GET', url: '/api/health', headers: { origin: 'http://levelupstudy.vercel.app' } } as any, r1.res as any);
+    expect(r1.state.status).toBe(403);
+
+    const r2 = makeRes();
+    await handler(
+      {
+        method: 'POST',
+        url: '/api/ai/test',
+        headers: { 'content-type': 'text/plain', 'x-real-ip': '198.51.100.77' },
+        body: '{"apiKey":"test"}',
+      } as any,
+      r2.res as any,
+    );
+    expect(r2.state.status).toBe(400);
+    expect(JSON.parse(r2.state.body).code).toBe('UNSUPPORTED_CONTENT_TYPE');
+  });
 });

@@ -193,23 +193,24 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
       ? input.lifeMetrics[input.lifeMetrics.length - 1]
       : null;
 
-  const effectiveSleep =
-    typeof input.sleepOverride === 'number'
-      ? input.sleepOverride
-      : typeof latestHistory?.sleepTime === 'number' && latestHistory.sleepTime > 0
-        ? latestHistory.sleepTime
-        : typeof latestLife?.sleep === 'number' && latestLife.sleep > 0
-          ? latestLife.sleep
-          : 7.0;
+  const isMetric = (v: unknown, min = 0, max = 24): v is number =>
+    typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
 
-  const effectiveScreen =
-    typeof input.screenOverride === 'number'
-      ? input.screenOverride
-      : typeof latestHistory?.screenTime === 'number' && latestHistory.screenTime >= 0
-        ? latestHistory.screenTime
-        : typeof latestLife?.screenTime === 'number' && latestLife.screenTime >= 0
-          ? latestLife.screenTime
-          : 2.0;
+  const effectiveSleep = isMetric(input.sleepOverride)
+    ? input.sleepOverride
+    : isMetric(latestHistory?.sleepTime) && latestHistory!.sleepTime > 0
+      ? latestHistory!.sleepTime
+      : isMetric(latestLife?.sleep) && latestLife!.sleep > 0
+        ? latestLife!.sleep
+        : 7.0;
+
+  const effectiveScreen = isMetric(input.screenOverride)
+    ? input.screenOverride
+    : isMetric(latestHistory?.screenTime)
+      ? latestHistory!.screenTime
+      : isMetric(latestLife?.screenTime)
+        ? latestLife!.screenTime
+        : 2.0;
 
   // Partition tasks cleanly
   const todayTodos = activeTodos.filter((t) => isCurrentDayTask(t, dateKey));
@@ -254,7 +255,7 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
   // 2. Exam Race Position & Pace Math (anchored deterministically to logical dateKey)
   const dateKeyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey.trim());
   const fallbackTargetYear = dateKeyMatch
-    ? Number(dateKeyMatch[1]) + 1
+    ? (Number(dateKeyMatch[2]) <= 3 ? Number(dateKeyMatch[1]) : Number(dateKeyMatch[1]) + 1)
     : new Date().getFullYear() + 1;
   const refNowMs = dateKeyMatch
     ? new Date(
@@ -267,7 +268,8 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
         0,
       ).getTime()
     : Date.now();
-  const targetDate = input.class11EndDate || `${fallbackTargetYear}-04-01`;
+  const cleanEndDate = typeof input.class11EndDate === 'string' ? input.class11EndDate.trim() : '';
+  const targetDate = cleanEndDate || `${fallbackTargetYear}-04-01`;
   const daysRemaining = computeDaysRemaining(targetDate, refNowMs);
   const totalXp = Math.max(0, Math.round(input.xp || 0));
   const totalXpGoal = Math.max(1000, Math.round(input.totalXpGoal || 800000));
@@ -281,10 +283,14 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
   const recent7 = history.slice(-7);
   const recentHoursList = recent7
     .map((h) => (typeof h.hoursStudied === 'number' && Number.isFinite(h.hoursStudied) ? h.hoursStudied : 0));
+  const safeHoursToday =
+    typeof input.hoursStudiedToday === 'number' && Number.isFinite(input.hoursStudiedToday) && input.hoursStudiedToday >= 0
+      ? input.hoursStudiedToday
+      : 0;
   const avgDailyHours7d =
     recentHoursList.length > 0
       ? Number((recentHoursList.reduce((a, b) => a + b, 0) / recentHoursList.length).toFixed(2))
-      : Number((input.hoursStudiedToday || 0).toFixed(2));
+      : Number(safeHoursToday.toFixed(2));
 
   const paceGapHoursPerDay = Number((avgDailyHours7d - requiredDailyHours).toFixed(2));
   const paceStatus: StudentContextSnapshot['raceMetrics']['paceStatus'] =

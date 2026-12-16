@@ -334,3 +334,23 @@ export function filterTodayTasks<T extends {
 ): T[] {
   return tasks.filter((t) => !t.isDeleted && isCurrentDayTask(t, todayStr));
 }
+
+export function getActiveStorageNamespace(): string {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const saved = localStorage.getItem("levelup_active_namespace");
+      if (saved && (saved === "guest" || /^[A-Za-z0-9_-]{3,128}$/.test(saved))) {
+        return saved;
+      }
+    }
+  } catch {}
+  return "guest";
+}
+
+export function getActiveBacklogPlanKey(): string {
+  return `jee_tracker_backlog_plan_${getActiveStorageNamespace()}`;
+}
+
+export function getActiveScheduleProfileKey(): string {
+  return `LEVELUP_SCHEDULE_PROFILE_${getActiveStorageNamespace()}`;
+}

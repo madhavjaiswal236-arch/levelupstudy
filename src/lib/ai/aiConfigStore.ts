@@ -207,6 +207,7 @@ export function clearCachedDailyBriefing(): void {
   } catch {
     // ignore
   }
+  dispatchConfigChanged();
 }
 
 export function maskApiKey(key: string): string {

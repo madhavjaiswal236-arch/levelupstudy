@@ -530,6 +530,12 @@ export function validateAndSanitizeBackupPayload(raw: unknown): BackupValidation
             cleanCh[k] = v;
           }
           if (typeof cleanCh.name === 'string') cleanCh.name = cleanCh.name.slice(0, 200);
+          if (cleanCh.lecturesRemaining !== undefined) {
+            cleanCh.lecturesRemaining = Math.round(clampFiniteNumber(cleanCh.lecturesRemaining, 0, 1000, 0));
+          }
+          if (cleanCh.lectureDurationMinutes !== undefined) {
+            cleanCh.lectureDurationMinutes = Math.round(clampFiniteNumber(cleanCh.lectureDurationMinutes, 1, 1440, 60));
+          }
           if (cleanCh.totalLectures !== undefined) {
             cleanCh.totalLectures = Math.round(clampFiniteNumber(cleanCh.totalLectures, 0, 1000, 0));
           }
@@ -558,6 +564,9 @@ export function validateAndSanitizeBackupPayload(raw: unknown): BackupValidation
     }
     cleanPlan.settings = cleanSettings;
     cleanPlan.subjects = cleanSubjects;
+    if (cleanPlan.metrics !== undefined && (!cleanPlan.metrics || typeof cleanPlan.metrics !== 'object' || Array.isArray(cleanPlan.metrics))) {
+      delete cleanPlan.metrics;
+    }
 
     if (cleanPlan.roadmap !== undefined) {
       if (!Array.isArray(cleanPlan.roadmap)) {
@@ -576,7 +585,9 @@ export function validateAndSanitizeBackupPayload(raw: unknown): BackupValidation
           if (FORBIDDEN_PROTOTYPE_KEYS.has(k) || isSensitiveStorageKey(k)) continue;
           cleanDayObj[k] = v;
         }
-        if (cleanDayObj.tasks !== undefined) {
+        if (cleanDayObj.tasks === undefined) {
+          cleanDayObj.tasks = [];
+        } else {
           if (!Array.isArray(cleanDayObj.tasks)) {
             return { valid: false, error: 'Backup rejected: backlogPlan.roadmap day tasks must be an array.' };
           }

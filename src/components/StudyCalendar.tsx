@@ -251,6 +251,7 @@ export function StudyCalendar({
   useEffect(() => {
     let isMounted = true;
     const sync = async () => {
+      if (isSyncingRef.current) return;
       if (typeof navigator !== "undefined" && !navigator.onLine) {
         if (isMounted) setCalendarSyncHealth("offline");
         return;
@@ -304,7 +305,8 @@ export function StudyCalendar({
 
         setTodos((prev) => {
           let updated = false;
-          // Step 1: Deduplicate active todos while ALWAYS preserving soft-delete tombstones
+          const nowMs = Date.now();
+          // Step 1: Deduplicate active todos via soft-delete tombstones (never hard-drop so Firestore won't resurrect)
           const seenIds = new Set<string | number>();
           const seenGoogleIds = new Set<string>();
           const seenContentSignatures = new Set<string>();
@@ -316,28 +318,28 @@ export function StudyCalendar({
               return;
             }
 
-            // Unique ID check
             if (seenIds.has(t.id)) {
               updated = true;
+              deduplicatedList.push({ ...t, isDeleted: true, deletedAt: nowMs, updatedAt: nowMs });
               return;
             }
             seenIds.add(t.id);
 
-            // Google Calendar Event ID check
             if (t.calendarEventId && !t.calendarEventId.startsWith("local-")) {
               if (seenGoogleIds.has(t.calendarEventId)) {
                 updated = true;
+                deduplicatedList.push({ ...t, isDeleted: true, deletedAt: nowMs, updatedAt: nowMs });
                 return;
               }
               seenGoogleIds.add(t.calendarEventId);
             }
 
-            // Content + Time check (prevent duplicate preview tasks created for same slot)
             if (t.startTime && t.text) {
               const startMs = new Date(t.startTime).getTime();
               const sig = `${(t.subject || "").trim().toLowerCase()}_${t.text.trim().toLowerCase()}_${startMs}`;
               if (seenContentSignatures.has(sig)) {
                 updated = true;
+                deduplicatedList.push({ ...t, isDeleted: true, deletedAt: nowMs, updatedAt: nowMs });
                 return;
               }
               seenContentSignatures.add(sig);
@@ -346,9 +348,10 @@ export function StudyCalendar({
             deduplicatedList.push(t);
           });
 
-          // Step 2: Keep non-backlog times aligned using local ISO (never overwrite backlog roadmap slots from GCal)
+          // Step 2: Keep non-backlog times aligned using local ISO (never overwrite backlog roadmap slots or in-flight drags)
+          const claimedGcalIds = new Set<string>(seenGoogleIds);
           const next = deduplicatedList.map((t) => {
-            if (t.isDeleted) return t;
+            if (t.isDeleted || inFlightTaskIdsRef.current.has(t.id)) return t;
             if (hasActiveRoadmap && t.isBacklogTask) return t;
 
             if (t.calendarEventId && !t.calendarEventId.startsWith("local-")) {
@@ -359,9 +362,16 @@ export function StudyCalendar({
                 if (mStartDate && mEndDate) {
                   const mStart = formatLocalISO(mStartDate);
                   const mEnd = formatLocalISO(mEndDate);
-                  if (t.startTime !== mStart || t.endTime !== mEnd || !t.calendarSynced) {
+                  const timesChanged = t.startTime !== mStart || t.endTime !== mEnd;
+                  if (timesChanged || !t.calendarSynced) {
                     updated = true;
-                    return { ...t, startTime: mStart, endTime: mEnd, calendarSynced: true, updatedAt: Date.now() };
+                    return {
+                      ...t,
+                      startTime: mStart,
+                      endTime: mEnd,
+                      calendarSynced: true,
+                      ...(timesChanged ? { dateScheduled: getLocalDateString(mStartDate), updatedAt: nowMs } : {}),
+                    };
                   }
                 }
               }
@@ -369,13 +379,14 @@ export function StudyCalendar({
               const tStartMs = new Date(t.startTime).getTime();
               const tNorm = normalizeCalendarTitle(t.text);
               const match = events.find((e: any) => {
-                if (!e.start?.dateTime || e.status === "cancelled") return false;
+                if (!e.id || claimedGcalIds.has(e.id) || !e.start?.dateTime || e.status === "cancelled") return false;
                 const eStartMs = new Date(e.start.dateTime).getTime();
                 return normalizeCalendarTitle(e.summary) === tNorm && Math.abs(eStartMs - tStartMs) <= 2 * 60 * 1000;
               });
               if (match && match.id) {
+                claimedGcalIds.add(match.id);
                 updated = true;
-                return { ...t, calendarEventId: match.id, calendarSynced: true, updatedAt: Date.now() };
+                return { ...t, calendarEventId: match.id, calendarSynced: true };
               }
             }
             return t;
@@ -785,11 +796,12 @@ export function StudyCalendar({
           result.finalTodos,
           syncStartedAtMs,
         );
+        const mergedTodoIds = new Set(mergedFinalTodos.map((t) => String(t.id)));
         const mergedPendingTasks = mergeSyncedTodosWithLatest(
           pendingTasksRef.current,
           result.finalPendingTasks,
           syncStartedAtMs,
-        );
+        ).filter((pt) => !mergedTodoIds.has(String(pt.id)));
         setCalendarTodos(mergedFinalTodos);
         setPendingTasks(mergedPendingTasks);
         await saveStateToCloudNow({
@@ -1458,6 +1470,14 @@ export function StudyCalendar({
         }
       }
 
+      const mergedWorkingTodos = mergeSyncedTodosWithLatest(
+        todosRef.current,
+        workingTodos,
+        autoScheduleStartedAtMs,
+      );
+      setCalendarTodos(mergedWorkingTodos);
+      await saveStateToCloudNow({ todos: mergedWorkingTodos });
+    } else if (scheduledIds.length > 0) {
       const mergedWorkingTodos = mergeSyncedTodosWithLatest(
         todosRef.current,
         workingTodos,

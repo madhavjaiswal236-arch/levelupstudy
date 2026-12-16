@@ -135,8 +135,8 @@ export function buildTodosFromRoadmapPreservingProgress(
           return true;
         }
         if (
-          taskRevisionSub.startsWith('part_') &&
-          candRevisionSub.startsWith('part_') &&
+          taskIsInterim &&
+          candIsInterim &&
           taskRevisionSub !== candRevisionSub
         ) {
           return true;
@@ -406,16 +406,16 @@ export function mergeSyncedTodosWithLatest(
     const key = String(st.id);
     mergedIds.add(key);
     const live = latestById.get(key);
-    if (live && (live.updatedAt || 0) > syncStartedAtMs) {
+    if (live && ((live.updatedAt || 0) > syncStartedAtMs || (live.completed && !st.completed))) {
       return {
         ...st,
         text: live.text ?? st.text,
-        completed: live.completed,
+        completed: Boolean(live.completed || st.completed),
         xpAwarded: live.xpAwarded ?? st.xpAwarded,
-        completedAt: live.completedAt,
-        completedDate: live.completedDate,
-        homeworkDone: live.homeworkDone,
-        dppDone: live.dppDone,
+        completedAt: live.completedAt ?? st.completedAt,
+        completedDate: live.completedDate ?? st.completedDate,
+        homeworkDone: Boolean(live.homeworkDone || st.homeworkDone),
+        dppDone: Boolean(live.dppDone || st.dppDone),
         startTime: live.startTime ?? st.startTime,
         endTime: live.endTime ?? st.endTime,
         dateScheduled: live.dateScheduled ?? st.dateScheduled,
@@ -427,6 +427,9 @@ export function mergeSyncedTodosWithLatest(
         updatedAt: Math.max(Number(st.updatedAt || 0), Number(live.updatedAt || 0)),
       };
     }
+    if (live && st.completed && !live.completed) {
+      return { ...st, completed: true, xpAwarded: st.xpAwarded ?? live.xpAwarded };
+    }
     return st;
   });
 
@@ -434,7 +437,7 @@ export function mergeSyncedTodosWithLatest(
   (latestTodos || []).forEach((live) => {
     if (!live || (typeof live.id !== 'string' && typeof live.id !== 'number')) return;
     const key = String(live.id);
-    if (!mergedIds.has(key) && (live.updatedAt || 0) > syncStartedAtMs) {
+    if (!mergedIds.has(key) && ((live.updatedAt || 0) > syncStartedAtMs || live.completed || live.calendarEventId)) {
       merged.push(live);
     }
   });

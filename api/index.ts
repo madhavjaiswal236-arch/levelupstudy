@@ -425,8 +425,11 @@ function isAllowedOrigin(originUrl: string): boolean {
 
   try {
     const parsed = new URL(originUrl);
-    const hostname = parsed.hostname;
-    if (hostname === 'localhost' || hostname === '127.0.0.1') return true;
+    const { protocol, hostname, port } = parsed;
+    if (hostname === 'localhost' || hostname === '127.0.0.1') {
+      return protocol === 'http:' || protocol === 'https:' || protocol === 'capacitor:';
+    }
+    if (protocol !== 'https:') return false;
     const allowedHosts = new Set([
       'levelup-study.vercel.app',
       'levelupstudy.vercel.app',
@@ -434,7 +437,12 @@ function isAllowedOrigin(originUrl: string): boolean {
       'ais-dev-2euhcrau4rvk3hkgfjrppb-413884331750.asia-southeast1.run.app',
     ]);
     if (allowedHosts.has(hostname)) return true;
-    if (process.env.APP_URL && new URL(process.env.APP_URL).hostname === hostname) return true;
+    if (process.env.APP_URL) {
+      const appUrl = new URL(process.env.APP_URL);
+      if (appUrl.protocol === protocol && appUrl.hostname === hostname && (!appUrl.port || appUrl.port === port)) {
+        return true;
+      }
+    }
   } catch {
     return false;
   }
@@ -474,12 +482,21 @@ function assertPlainJsonObject(parsed: unknown): Record<string, any> {
   return parsed as Record<string, any>;
 }
 
+function assertJsonContentType(req: IncomingMessage) {
+  const rawCt = String(req.headers['content-type'] || '');
+  const mediaType = rawCt.split(';')[0].trim().toLowerCase();
+  if (mediaType && mediaType !== 'application/json' && !mediaType.endsWith('+json')) {
+    throw new BadRequestError('Unsupported Content-Type; expected application/json.', 'UNSUPPORTED_CONTENT_TYPE');
+  }
+}
+
 async function readJsonBody(req: IncomingMessage & { body?: any }): Promise<Record<string, any>> {
   if (req.body !== undefined) {
     if (typeof req.body === 'object' && req.body !== null && !Buffer.isBuffer(req.body)) {
       if (Array.isArray(req.body)) {
         throw new BadRequestError('JSON request body must be a plain object.');
       }
+      assertJsonContentType(req);
       const serializedBytes = Buffer.byteLength(JSON.stringify(req.body), 'utf8');
       if (serializedBytes > MAX_JSON_BODY_BYTES) {
         throw new PayloadTooLargeError();
@@ -492,6 +509,7 @@ async function readJsonBody(req: IncomingMessage & { body?: any }): Promise<Reco
       }
       const trimmed = req.body.trim();
       if (!trimmed) return {};
+      assertJsonContentType(req);
       let parsed: unknown;
       try {
         parsed = JSON.parse(trimmed);
@@ -506,6 +524,7 @@ async function readJsonBody(req: IncomingMessage & { body?: any }): Promise<Reco
       }
       const trimmed = req.body.toString('utf8').trim();
       if (!trimmed) return {};
+      assertJsonContentType(req);
       let parsed: unknown;
       try {
         parsed = JSON.parse(trimmed);
@@ -522,6 +541,11 @@ async function readJsonBody(req: IncomingMessage & { body?: any }): Promise<Reco
     return {};
   }
 
+  const contentLength = Number(req.headers['content-length'] || 0);
+  if (contentLength > 0 || req.headers['transfer-encoding']) {
+    assertJsonContentType(req);
+  }
+
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
@@ -535,10 +559,7 @@ async function readJsonBody(req: IncomingMessage & { body?: any }): Promise<Reco
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
 
-  const contentType = String(req.headers['content-type'] || '').toLowerCase();
-  if (contentType && !contentType.includes('application/json') && !contentType.includes('+json')) {
-    throw new BadRequestError('Unsupported Content-Type; expected application/json.', 'UNSUPPORTED_CONTENT_TYPE');
-  }
+  assertJsonContentType(req);
 
   let parsed: unknown;
   try {
@@ -556,19 +577,25 @@ const AI_RATE_LIMIT_MAX_KEYS = 2000;
 const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function getClientIp(req: IncomingMessage): string {
-  // Prefer Vercel platform-verified forwarding headers and socket IP before client-modifiable x-forwarded-for
-  const vercelXff = req.headers['x-vercel-forwarded-for'];
-  const rawVercelXff = Array.isArray(vercelXff) ? vercelXff[0] : vercelXff;
-  if (typeof rawVercelXff === 'string' && rawVercelXff.trim()) {
-    return rawVercelXff.split(',')[0].trim().slice(0, 64);
+  // Trust Vercel edge headers only on Vercel; otherwise prefer socket IP before proxy headers
+  const socketAddr = req.socket?.remoteAddress;
+  if (process.env.VERCEL) {
+    const vercelXff = req.headers['x-vercel-forwarded-for'];
+    const rawVercelXff = Array.isArray(vercelXff) ? vercelXff[0] : vercelXff;
+    if (typeof rawVercelXff === 'string' && rawVercelXff.trim()) {
+      return rawVercelXff.split(',')[0].trim().slice(0, 64);
+    }
+    const realIp = req.headers['x-real-ip'];
+    if (typeof realIp === 'string' && realIp.trim()) {
+      return realIp.trim().slice(0, 64);
+    }
+  }
+  if (typeof socketAddr === 'string' && socketAddr.trim()) {
+    return socketAddr.trim().slice(0, 64);
   }
   const realIp = req.headers['x-real-ip'];
   if (typeof realIp === 'string' && realIp.trim()) {
     return realIp.trim().slice(0, 64);
-  }
-  const socketAddr = req.socket?.remoteAddress;
-  if (typeof socketAddr === 'string' && socketAddr.trim()) {
-    return socketAddr.trim().slice(0, 64);
   }
   const xff = req.headers['x-forwarded-for'];
   const rawXff = Array.isArray(xff) ? xff[0] : xff;
@@ -817,6 +844,8 @@ function isAllowedVercelGeminiModel(name: unknown): boolean {
   return (
     /^[a-z0-9._\-]{3,80}$/.test(m) &&
     m.startsWith('gemini-') &&
+    !m.includes('..') &&
+    !m.includes('image') &&
     !m.includes('embedding') &&
     !m.includes('imagen') &&
     !m.includes('veo') &&
@@ -838,7 +867,7 @@ function sanitizeVercelPromptTags(text: string): string {
 function buildVercelModelOrder(defaults: readonly string[], preferredModel?: unknown): string[] {
   const cleanPreferred =
     typeof preferredModel === 'string' && isAllowedVercelGeminiModel(preferredModel)
-      ? preferredModel.trim()
+      ? preferredModel.trim().toLowerCase()
       : '';
   return Array.from(new Set(cleanPreferred ? [cleanPreferred, ...defaults] : [...defaults]));
 }
@@ -1360,6 +1389,7 @@ export default async function handler(
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: params.toString(),
+        signal: createVercelAbortSignal(10000),
       });
 
       const tokenData: any = await tokenRes.json().catch(() => ({}));
@@ -1412,6 +1442,7 @@ export default async function handler(
       const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        signal: createVercelAbortSignal(10000),
         body: new URLSearchParams({
           refresh_token: effectiveRefreshToken,
           client_id: activeClient.clientId,

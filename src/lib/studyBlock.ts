@@ -9,6 +9,7 @@
 import type { Todo } from "../context/AppContext";
 import type { StudentScheduleProfile } from "./coach/student-model/profile";
 import type { BacklogPlan } from "./backlog/types";
+import { getActiveBacklogPlanKey, getActiveScheduleProfileKey } from "./utils";
 
 export interface StudyBlockWindow {
   start: string; // "HH:mm" e.g. "23:00"
@@ -168,14 +169,14 @@ export function getActiveStudyBlock(
   if (!startStr || !endStr) {
     if (typeof window !== "undefined") {
       try {
-        const savedProfile = localStorage.getItem("LEVELUP_SCHEDULE_PROFILE");
+        const savedProfile = localStorage.getItem(getActiveScheduleProfileKey()) || localStorage.getItem("LEVELUP_SCHEDULE_PROFILE");
         if (savedProfile) {
           const parsed = JSON.parse(savedProfile);
           if (parsed.studyBlockStart) startStr = parsed.studyBlockStart;
           if (parsed.studyBlockEnd) endStr = parsed.studyBlockEnd;
         }
         if (!startStr || !endStr) {
-          const savedPlan = localStorage.getItem("jee_tracker_backlog_plan");
+          const savedPlan = localStorage.getItem(getActiveBacklogPlanKey());
           if (savedPlan) {
             const parsed = JSON.parse(savedPlan);
             if (parsed.settings?.studyBlockStart) startStr = parsed.settings.studyBlockStart;

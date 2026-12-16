@@ -205,6 +205,11 @@ export function useDailyAiMentor(options?: {
           setBriefing(res);
         }
       })
+      .catch(() => {
+        if (!cancelled && requestIdRef.current === reqId) {
+          setBriefing(offlineFallback);
+        }
+      })
       .finally(() => {
         if (!cancelled && requestIdRef.current === reqId) {
           setIsLoading(false);

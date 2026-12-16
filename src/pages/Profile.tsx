@@ -364,11 +364,12 @@ const Profile = React.memo(function Profile() {
           result.finalTodos,
           syncStartedAtMs,
         );
+        const mergedTodoIds = new Set(mergedFinalTodos.map((t) => String(t.id)));
         const mergedPendingTasks = mergeSyncedTodosWithLatest(
           pendingTasksRef.current,
           result.finalPendingTasks,
           syncStartedAtMs,
-        );
+        ).filter((pt) => !mergedTodoIds.has(String(pt.id)));
         setTodos(mergedFinalTodos);
         setPendingTasks(mergedPendingTasks);
         await saveStateToCloudNow({
@@ -416,6 +417,7 @@ const Profile = React.memo(function Profile() {
               startTime: nextStart,
               endTime: nextEnd,
               dateScheduled: nextDate,
+              durationMinutes: Math.max(1, Math.round((st.previewEnd.getTime() - st.previewStart.getTime()) / 60000)),
               updatedAt: nowStamp,
             };
           }
@@ -447,9 +449,10 @@ const Profile = React.memo(function Profile() {
               t.previewStart!,
               t.previewEnd!,
               t.type || 'Lecture',
-              Boolean(t.completed)
+              Boolean(t.completed),
+              t.id,
             );
-            if (result?.id) {
+            if (result?.id && !result.id.startsWith('local-')) {
               const index = newTodos.findIndex((td) => td.id === t.id);
               if (index !== -1) {
                 newTodos[index] = {
@@ -481,9 +484,10 @@ const Profile = React.memo(function Profile() {
                 t.previewStart!,
                 t.previewEnd!,
                 t.type || 'Lecture',
-                Boolean(t.completed)
+                Boolean(t.completed),
+                t.id,
               );
-              if (result?.id) {
+              if (result?.id && !result.id.startsWith('local-')) {
                 const index = newTodos.findIndex((td) => td.id === t.id);
                 if (index !== -1) {
                   newTodos[index] = {
@@ -599,6 +603,9 @@ const Profile = React.memo(function Profile() {
       } else {
         showToast("Saved locally, but some changes were rate-limited by Google Calendar. Click Sync again to retry.", "error");
       }
+    } catch (err: any) {
+      console.error("Failed to save schedule:", err);
+      showToast(err?.message || "Failed to save schedule. Please try again.", "error");
     } finally {
       setIsRescheduling(false);
     }

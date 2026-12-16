@@ -5,7 +5,7 @@ import {
   normalizeCalendarTitle,
   mergeSyncedTodosWithLatest,
 } from './syncRoadmap';
-import { classifyPracticeSubtype, getTaskSignature } from './signature';
+import { classifyPracticeSubtype, classifyRevisionSubtype, getTaskSignature } from './signature';
 import { generateRoadmap } from './engine';
 import type { BacklogPlan, RoadmapDay } from './types';
 import type { Todo } from '@/context/AppContext';
@@ -1125,6 +1125,26 @@ describe('syncRoadmap', () => {
     expect(masteryTask).toBeDefined();
     expect(masteryTask?.completed).toBe(true);
     expect(masteryTask?.backlogTaskSubtype).toBe('final');
+  });
+
+  it('classifies Part N revisions and explicit mid practice accurately even when chapter names contain Full or Final', () => {
+    expect(
+      classifyRevisionSubtype({
+        text: 'Revision — Full Wave Rectifier (Part 1)',
+      }),
+    ).toBe('part_1');
+    expect(
+      classifyRevisionSubtype({
+        text: 'Full Chapter Revision — Full Wave Rectifier',
+      }),
+    ).toBe('final');
+    expect(
+      classifyPracticeSubtype({
+        id: 'task_ch_final_vel_practice_mid',
+        text: 'Final Velocity Practice (15 Questions)',
+        backlogTaskSubtype: 'mid',
+      }),
+    ).toBe('mid');
   });
 });
 
