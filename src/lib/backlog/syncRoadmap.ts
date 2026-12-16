@@ -2,7 +2,12 @@ import { Todo, generateUniqueTaskId } from '@/context/AppContext';
 import { getLocalDateString } from '@/lib/utils';
 import { BacklogPlan, RoadmapDay } from './types';
 import { addDaysToDate } from './engine';
-import { getTaskSignature, getTaskSignaturesWithLegacy } from './signature';
+import {
+  classifyPracticeSubtype,
+  classifyRevisionSubtype,
+  getTaskSignature,
+  getTaskSignaturesWithLegacy,
+} from './signature';
 import {
   fetchGoogleCalendarEventsDetailed,
   batchDeleteCalendarEvents,
@@ -102,54 +107,40 @@ export function buildTodosFromRoadmapPreservingProgress(
   ): Todo | undefined => {
     const canonicalSig = getTaskSignature(synthesizedCandidate);
     const targetSigs = new Set(getTaskSignaturesWithLegacy(synthesizedCandidate));
-    const taskNormTitle = normalizeCalendarTitle(task.title);
-    const taskIdLower = String(task.id || '').toLowerCase();
-    const taskIsMidPractice =
-      task.type === 'practice' &&
-      (taskNormTitle.includes('mid') || taskIdLower.includes('practice_mid'));
-    const taskIsFinalPractice =
-      task.type === 'practice' &&
-      (taskNormTitle.includes('mastery') ||
-        taskNormTitle.includes('final') ||
-        taskIdLower.includes('practice_final'));
-    const taskIsFullRev =
-      task.type === 'revision' &&
-      (taskNormTitle.includes('full') ||
-        taskNormTitle.includes('final') ||
-        taskIdLower.includes('rev_final'));
-    const taskPartMatch = task.type === 'revision' ? taskNormTitle.match(/part\s*(\d+)/i) : null;
-    const taskRevIdNum = task.type === 'revision' ? taskIdLower.match(/_rev_(\d+)$/)?.[1] : undefined;
+    const taskPracticeSub =
+      task.type === 'practice' ? classifyPracticeSubtype(task) : 'standard';
+    const taskRevisionSub =
+      task.type === 'revision' ? classifyRevisionSubtype(task) : 'standard';
 
     const hasSubtypeConflict = (cand: Todo): boolean => {
-      const candNorm = normalizeCalendarTitle(cand.text);
-      const candIdLower = String(cand.id || '').toLowerCase();
-      const candSubtype = String(cand.backlogTaskSubtype || '').toLowerCase();
       if (task.type === 'practice') {
-        const candFinal =
-          candSubtype === 'final' ||
-          candNorm.includes('mastery') ||
-          candNorm.includes('final') ||
-          candIdLower.includes('practice_final');
-        const candMid =
-          candSubtype === 'mid' ||
-          candNorm.includes('mid') ||
-          candIdLower.includes('practice_mid') ||
-          (/\bpractice\s*\(\s*\d+\s*questions?\s*\)/i.test(candNorm) && !candFinal);
-        if ((taskIsMidPractice && candFinal) || (taskIsFinalPractice && candMid)) {
+        const candPracticeSub = classifyPracticeSubtype(cand);
+        if (
+          (taskPracticeSub === 'mid' && candPracticeSub === 'final') ||
+          (taskPracticeSub === 'final' && candPracticeSub === 'mid')
+        ) {
           return true;
         }
       }
       if (task.type === 'revision') {
-        const candFull =
-          candNorm.includes('full') ||
-          candNorm.includes('final') ||
-          candIdLower.includes('rev_final');
-        const candPartMatch = candNorm.match(/part\s*(\d+)/i);
-        const candRevIdNum = candIdLower.match(/_rev_(\d+)$/)?.[1];
-        const candIsInterim = Boolean(candPartMatch || candRevIdNum);
-        const taskIsInterim = Boolean(taskPartMatch || taskRevIdNum);
-        if ((taskIsFullRev && candIsInterim) || (taskIsInterim && candFull)) return true;
-        if (taskPartMatch && candPartMatch && taskPartMatch[1] !== candPartMatch[1]) return true;
+        const candRevisionSub = classifyRevisionSubtype(cand);
+        const taskIsInterim =
+          taskRevisionSub.startsWith('part_') || taskRevisionSub.startsWith('lec_');
+        const candIsInterim =
+          candRevisionSub.startsWith('part_') || candRevisionSub.startsWith('lec_');
+        if (
+          (taskRevisionSub === 'final' && candIsInterim) ||
+          (taskIsInterim && candRevisionSub === 'final')
+        ) {
+          return true;
+        }
+        if (
+          taskRevisionSub.startsWith('part_') &&
+          candRevisionSub.startsWith('part_') &&
+          taskRevisionSub !== candRevisionSub
+        ) {
+          return true;
+        }
       }
       return false;
     };
@@ -228,27 +219,14 @@ export function buildTodosFromRoadmapPreservingProgress(
 
       const defaultXp = Math.max(60, Math.round(duration * 1.5));
 
-      const taskTitleLower = String(task.title || '').toLowerCase();
-      const taskIdStrLower = String(task.id || '').toLowerCase();
       const computedSubtype =
         task.type === 'practice'
-          ? taskTitleLower.includes('mastery') ||
-            taskTitleLower.includes('final') ||
-            taskIdStrLower.includes('practice_final')
-            ? 'final'
-            : taskTitleLower.includes('mid') ||
-                taskIdStrLower.includes('practice_mid') ||
-                /\bpractice\s*\(\s*\d+\s*questions?\s*\)/i.test(taskTitleLower)
-              ? 'mid'
-              : 'standard'
+          ? classifyPracticeSubtype(task)
           : task.type === 'revision'
-            ? taskTitleLower.includes('full') ||
-              taskTitleLower.includes('final') ||
-              taskIdStrLower.includes('rev_final')
-              ? 'final'
-              : taskTitleLower.match(/part\s*(\d+)/i)?.[1]
-                ? `part_${taskTitleLower.match(/part\s*(\d+)/i)![1]}`
-                : undefined
+            ? (() => {
+                const revSub = classifyRevisionSubtype(task);
+                return revSub !== 'standard' ? revSub : undefined;
+              })()
             : undefined;
 
       const probe: Partial<Todo> = {

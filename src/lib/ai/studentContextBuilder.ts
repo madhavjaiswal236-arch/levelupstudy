@@ -251,9 +251,24 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
 
   const canonicalReport = deterministicReport.coachReport;
 
-  // 2. Exam Race Position & Pace Math
-  const targetDate = input.class11EndDate || `${new Date().getFullYear() + 1}-04-01`;
-  const daysRemaining = computeDaysRemaining(targetDate);
+  // 2. Exam Race Position & Pace Math (anchored deterministically to logical dateKey)
+  const dateKeyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey.trim());
+  const fallbackTargetYear = dateKeyMatch
+    ? Number(dateKeyMatch[1]) + 1
+    : new Date().getFullYear() + 1;
+  const refNowMs = dateKeyMatch
+    ? new Date(
+        Number(dateKeyMatch[1]),
+        Number(dateKeyMatch[2]) - 1,
+        Number(dateKeyMatch[3]),
+        12,
+        0,
+        0,
+        0,
+      ).getTime()
+    : Date.now();
+  const targetDate = input.class11EndDate || `${fallbackTargetYear}-04-01`;
+  const daysRemaining = computeDaysRemaining(targetDate, refNowMs);
   const totalXp = Math.max(0, Math.round(input.xp || 0));
   const totalXpGoal = Math.max(1000, Math.round(input.totalXpGoal || 800000));
   const xpRemaining = Math.max(0, totalXpGoal - totalXp);

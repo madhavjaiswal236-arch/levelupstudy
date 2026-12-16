@@ -5,6 +5,7 @@ import {
   normalizeCalendarTitle,
   mergeSyncedTodosWithLatest,
 } from './syncRoadmap';
+import { classifyPracticeSubtype, getTaskSignature } from './signature';
 import { generateRoadmap } from './engine';
 import type { BacklogPlan, RoadmapDay } from './types';
 import type { Todo } from '@/context/AppContext';
@@ -1028,6 +1029,101 @@ describe('syncRoadmap', () => {
     const masteryTask = res.activeRoadmapTodos.find((t) => t.text.includes('Mastery Practice'));
     expect(masteryTask).toBeDefined();
     expect(masteryTask?.completed).toBe(false);
+    expect(masteryTask?.backlogTaskSubtype).toBe('final');
+  });
+
+  it('does not misclassify chapters containing "mid" (e.g. Amides, Humidity) as mid-chapter practice or trigger subtype self-conflict', () => {
+    expect(
+      classifyPracticeSubtype({
+        text: 'Amides Mastery Practice (30 Questions)',
+      }),
+    ).toBe('final');
+
+    expect(
+      classifyPracticeSubtype({
+        text: 'Humidity Practice (15 Questions)',
+      }),
+    ).toBe('mid');
+
+    expect(
+      getTaskSignature({
+        backlogChapterId: 'ch_amides',
+        chapter: 'Amides',
+        backlogTaskType: 'practice',
+        text: 'Amides Mastery Practice (30 Questions)',
+      }),
+    ).toBe('ch_amides_practice_final');
+
+    const amidesPlan: BacklogPlan = {
+      id: 'plan_amides',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      settings: {
+        startDate: '2026-12-01',
+        deadlineDate: '2026-12-15',
+        capacityMode: 'hours',
+        targetDailyMinutes: 360,
+        targetDailyLectures: 3,
+        revisionEnabled: false,
+        revisionAfterEveryNLectures: 3,
+        revisionDurationMinutes: 45,
+        testEnabled: false,
+        testAfterChapterCompletion: false,
+        testDurationMinutes: 60,
+        bufferDays: 1,
+      },
+      subjects: [
+        {
+          id: 'sub_c',
+          name: 'Chemistry',
+          color: '#34d399',
+          chapters: [
+            {
+              id: 'ch_amides',
+              name: 'Amides',
+              subject: 'Chemistry',
+              order: 1,
+              lecturesRemaining: 3,
+              lectureDurationMinutes: 90,
+              practice: {
+                enabled: true,
+                questionCount: 30,
+                estimatedMinutesPerQuestion: 2,
+              },
+            },
+          ],
+        },
+      ],
+      metrics: makePlan([]).metrics,
+      roadmap: [],
+    };
+
+    const roadmap = generateRoadmap(amidesPlan);
+    const completedFinalTodo: Todo[] = [
+      {
+        id: 'bl_ch_amides_mastery',
+        text: 'Amides Mastery Practice (30 Questions)',
+        completed: true,
+        xpAwarded: true,
+        completedAt: 1700000100000,
+        xpReward: 150,
+        type: 'Practice',
+        subject: 'Chemistry',
+        chapter: 'Amides',
+        backlogChapterId: 'ch_amides',
+        backlogTaskType: 'practice',
+        isBacklogTask: true,
+      },
+    ];
+
+    const res = buildTodosFromRoadmapPreservingProgress(roadmap, 'plan_amides', completedFinalTodo, {
+      todayStr: '2026-12-01',
+      nowMs: 1700050000000,
+    });
+
+    const masteryTask = res.activeRoadmapTodos.find((t) => t.text.includes('Mastery Practice'));
+    expect(masteryTask).toBeDefined();
+    expect(masteryTask?.completed).toBe(true);
     expect(masteryTask?.backlogTaskSubtype).toBe('final');
   });
 });

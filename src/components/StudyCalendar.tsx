@@ -359,9 +359,9 @@ export function StudyCalendar({
                 if (mStartDate && mEndDate) {
                   const mStart = formatLocalISO(mStartDate);
                   const mEnd = formatLocalISO(mEndDate);
-                  if (t.startTime !== mStart || t.endTime !== mEnd) {
+                  if (t.startTime !== mStart || t.endTime !== mEnd || !t.calendarSynced) {
                     updated = true;
-                    return { ...t, startTime: mStart, endTime: mEnd, updatedAt: Date.now() };
+                    return { ...t, startTime: mStart, endTime: mEnd, calendarSynced: true, updatedAt: Date.now() };
                   }
                 }
               }
@@ -375,7 +375,7 @@ export function StudyCalendar({
               });
               if (match && match.id) {
                 updated = true;
-                return { ...t, calendarEventId: match.id, updatedAt: Date.now() };
+                return { ...t, calendarEventId: match.id, calendarSynced: true, updatedAt: Date.now() };
               }
             }
             return t;
@@ -775,8 +775,8 @@ export function StudyCalendar({
       if (backlogPlan && backlogPlan.roadmap && backlogPlan.roadmap.length > 0) {
         const result = await syncScheduleWithRoadmap({
           backlogPlan,
-          todos,
-          pendingTasks,
+          todos: todosRef.current,
+          pendingTasks: pendingTasksRef.current,
           hasGoogleAuth: hasAuth,
         });
 
@@ -833,7 +833,7 @@ export function StudyCalendar({
         }
       } else {
         // Legacy fallback when user has no active BacklogPlan roadmap
-        let currentTodosState = [...todos];
+        let currentTodosState = [...todosRef.current];
         let needsReschedule = false;
 
         const tasksByDate = new Map<string, typeof todos>();

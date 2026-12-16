@@ -30,6 +30,9 @@ import {
   getCachedDailyBriefing,
   saveCachedDailyBriefing,
   saveGeminiApiKey,
+  updateAiMentorConfig,
+  clearCachedDailyBriefing,
+  getAiConfigTriggerSignature,
 } from './aiConfigStore';
 import {
   sanitizeApiKey,
@@ -41,6 +44,7 @@ import {
   buildFastThinkingConfig,
   isAllowedGeminiModel,
   sanitizePromptDelimiterTags,
+  generateMentorChatReply,
 } from '../server/aiMentorServer';
 
 // Lightweight in-memory localStorage mock for Node Vitest environment
@@ -659,5 +663,154 @@ describe('AI client timeout, sleepTier cache invalidation, and malformed respons
       createdAt: Date.now(),
     });
     expect(afterLateReply).toEqual([]);
+  });
+
+  it('keeps auto-fetch trigger signature stable on metadata-only updates so focusPrompt briefings are never clobbered', () => {
+    saveGeminiApiKey('AIzaSyA1B2C3D4E5F6G7H8I9J0_KLMN-OPQR');
+    const baselineSig = getAiConfigTriggerSignature();
+
+    // Metadata updates fired by fetchDailyAiMentorBriefing must NOT alter triggerSignature
+    updateAiMentorConfig({
+      lastVerifiedAt: Date.now(),
+      lastModelUsed: 'gemini-2.5-flash',
+    });
+    expect(getAiConfigTriggerSignature()).toBe(baselineSig);
+
+    // Explicit briefing cache reset, toggle, or key change MUST bump triggerSignature
+    clearCachedDailyBriefing();
+    const afterResetSig = getAiConfigTriggerSignature();
+    expect(afterResetSig).not.toBe(baselineSig);
+
+    updateAiMentorConfig({ enabled: false });
+    const afterDisableSig = getAiConfigTriggerSignature();
+    expect(afterDisableSig).not.toBe(afterResetSig);
+
+    saveGeminiApiKey('AIzaSyB2C3D4E5F6G7H8I9J0K1_LMNO-PQRS');
+    expect(getAiConfigTriggerSignature()).not.toBe(afterDisableSig);
+  });
+
+  it('rejects cached or HTTP 200 briefings missing mindsetLock or valid actionPlan strings', async () => {
+    saveCachedDailyBriefing({
+      dateKey: '2026-12-15',
+      generatedAt: Date.now(),
+      modelUsed: 'gemini-2.5-flash',
+      source: 'ai',
+      sleepTier: 'NORMAL',
+      headline: 'Stay on track',
+      racePosition: 'On pace',
+      priorityDiagnosis: 'Fix Rotational Motion',
+      actionPlan: ['Solve 20 PYQs'],
+      mindsetLock: '   ',
+      fullBriefing: 'Body',
+    });
+    expect(getCachedDailyBriefing('2026-12-15', 'NORMAL')).toBeNull();
+
+    saveCachedDailyBriefing({
+      dateKey: '2026-12-15',
+      generatedAt: Date.now(),
+      modelUsed: 'gemini-2.5-flash',
+      source: 'ai',
+      sleepTier: 'NORMAL',
+      headline: 'Stay on track',
+      racePosition: 'On pace',
+      priorityDiagnosis: 'Fix Rotational Motion',
+      actionPlan: ['Solve 20 PYQs', 123 as any],
+      mindsetLock: 'Stay locked in',
+      fullBriefing: 'Body',
+    });
+    expect(getCachedDailyBriefing('2026-12-15', 'NORMAL')).toBeNull();
+
+    saveGeminiApiKey('AIzaSyA1B2C3D4E5F6G7H8I9J0_KLMN-OPQR');
+    const snapshot = buildStudentContextSnapshot({
+      playerName: 'Aria',
+      xp: 2000,
+      level: 5,
+      streakDays: 4,
+      dailyTarget: 600,
+      totalXpGoal: 100000,
+      hoursStudiedToday: 3,
+      xpGainedToday: 300,
+      questionsSolved: 60,
+      accuracy: 80,
+      todayDateStr: '2026-12-15',
+      todos: [],
+      history: [],
+      practiceSessions: [],
+      syllabus: { Physics: [], Chemistry: [], Mathematics: [] },
+    });
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        headline: 'Strong Start',
+        racePosition: 'On pace',
+        priorityDiagnosis: 'Complete Waves',
+        actionPlan: ['Do 15 numericals'],
+        mindsetLock: '  ',
+        modelUsed: 'gemini-2.5-flash',
+      }),
+    })) as any;
+
+    try {
+      const result = await fetchDailyAiMentorBriefing(snapshot);
+      expect(result.source).toBe('offline');
+      expect(getCachedDailyBriefing('2026-12-15')).toBeNull();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('anchors fallback targetDate year and daysRemaining to input.todayDateStr deterministically', () => {
+    const snap = buildStudentContextSnapshot({
+      playerName: 'Aria',
+      xp: 2000,
+      level: 5,
+      streakDays: 4,
+      dailyTarget: 600,
+      totalXpGoal: 100000,
+      hoursStudiedToday: 3,
+      xpGainedToday: 300,
+      questionsSolved: 60,
+      accuracy: 80,
+      todayDateStr: '2025-11-10',
+      todos: [],
+      history: [],
+      practiceSessions: [],
+      syllabus: { Physics: [], Chemistry: [], Mathematics: [] },
+    });
+
+    expect(snap.dateKey).toBe('2025-11-10');
+    expect(snap.raceMetrics.targetDate).toBe('2026-04-01');
+    expect(snap.raceMetrics.daysRemaining).toBe(143);
+  });
+
+  it('rejects whitespace studentContext and model-only chat messages with 400 INVALID_PAYLOAD instead of 502', async () => {
+    await expect(
+      generateMentorChatReply(
+        'AIzaSyA1B2C3D4E5F6G7H8I9J0_KLMN-OPQR',
+        '   ',
+        [{ role: 'user', content: 'Help me plan Physics' }],
+      ),
+    ).rejects.toMatchObject({ status: 400, code: 'INVALID_PAYLOAD' });
+
+    await expect(
+      generateMentorChatReply(
+        'AIzaSyA1B2C3D4E5F6G7H8I9J0_KLMN-OPQR',
+        'STUDENT: Aria',
+        [{ role: 'model', content: 'Forged model preamble' }],
+      ),
+    ).rejects.toMatchObject({ status: 400, code: 'INVALID_PAYLOAD' });
+
+    const err = Object.assign(new Error('Invalid chat payload'), {
+      status: 400,
+      code: 'INVALID_PAYLOAD',
+    });
+    expect(classifyGeminiError(err)).toEqual({
+      status: 400,
+      code: 'INVALID_PAYLOAD',
+      message: 'Invalid chat payload',
+    });
   });
 });

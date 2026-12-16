@@ -16,7 +16,7 @@ import {
   hasPrototypePollutionKey,
 } from './sync/backupSchema';
 import { computeDaysRemaining } from './goalPresets';
-import { reconcileState } from './sync/reconciliation';
+import { reconcileState, mergeHabits } from './sync/reconciliation';
 import { syncScheduleWithRoadmap } from './backlog/syncRoadmap';
 import { calculateDateDiffDays, MAX_PLAN_HORIZON_DAYS } from './backlog/engine';
 import { sanitizePdfText } from './backlog/exportPdf';
@@ -484,5 +484,182 @@ describe('Operation Fortress security & reliability regressions', () => {
       expect(cleanedCollections.data.history[0].completedTasks[0].xpReward).toBe(10000);
       expect(cleanedCollections.data.history[0].plannedTasks).toEqual(['legacy_id']);
     }
+  });
+
+  it('fails closed on POST /api/auth/google/* without Origin/Referer, purges expired rate-limit keys first, and sanitizes habits/practiceSessions/monthlyGoals', async () => {
+    const { default: apiHandler } = await import('../../api/index');
+
+    const invokePost = async (url: string, headers: Record<string, string> = {}, body = '{}') => {
+      let status = 200;
+      let resp = '';
+      const req: any = {
+        method: 'POST',
+        url,
+        headers: {
+          host: 'levelupstudy.vercel.app',
+          'content-type': 'application/json',
+          ...headers,
+        },
+        body,
+      };
+      const res: any = {
+        get statusCode() { return status; },
+        set statusCode(v: number) { status = v; },
+        setHeader() {},
+        end(chunk?: string) { if (chunk) resp += chunk; },
+      };
+      await apiHandler(req, res);
+      return { status, body: resp };
+    };
+
+    // Missing both Origin and Referer must be rejected with 403 CSRF policy
+    const refreshNoOrigin = await invokePost('/api/auth/google/refresh');
+    expect(refreshNoOrigin.status).toBe(403);
+    expect(JSON.parse(refreshNoOrigin.body).error).toContain('CSRF policy');
+
+    const logoutNoOrigin = await invokePost('/api/auth/google/logout');
+    expect(logoutNoOrigin.status).toBe(403);
+    expect(JSON.parse(logoutNoOrigin.body).error).toContain('CSRF policy');
+
+    const invokeGet = async (url: string, headers: Record<string, string> = {}) => {
+      let status = 200;
+      let resp = '';
+      const req: any = {
+        method: 'GET',
+        url,
+        headers: { host: 'levelupstudy.vercel.app', ...headers },
+      };
+      const res: any = {
+        get statusCode() { return status; },
+        set statusCode(v: number) { status = v; },
+        setHeader() {},
+        end(chunk?: string) { if (chunk) resp += chunk; },
+      };
+      await apiHandler(req, res);
+      return { status, body: resp };
+    };
+
+    // Rate-limit eviction: expired entries must be purged before active unexpired buckets are evicted
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
+      // Populate 1990 IPs via GET /api/auth/google/status (1 key per IP) at t = 0 -> total <= 2000
+      for (let i = 0; i < 1990; i++) {
+        await invokeGet('/api/auth/google/status', {
+          'x-real-ip': `198.51.${Math.floor(i / 256)}.${i % 256}`,
+        });
+      }
+
+      // Advance 14m: add an active IP exhausting its 60 AI requests (active until t = 29m)
+      vi.advanceTimersByTime(14 * 60 * 1000);
+      for (let j = 0; j < 60; j++) {
+        const resActive = await invokePost(
+          '/api/ai/test',
+          { origin: 'https://levelupstudy.vercel.app', 'x-real-ip': '203.0.113.250' },
+          'null',
+        );
+        expect(resActive.status).toBe(400);
+      }
+
+      // Push bucket count just over 2000 (2001) at t = 14m
+      for (let k = 0; k < 5; k++) {
+        await invokeGet('/api/auth/google/status', {
+          'x-real-ip': `198.51.250.${k}`,
+        });
+      }
+
+      // Advance 2m -> t = 16m: the 1990 earlier IPs from t = 0 are expired while 203.0.113.250 is still active
+      vi.advanceTimersByTime(2 * 60 * 1000);
+      const rateLimitedRes = await invokePost(
+        '/api/ai/test',
+        { origin: 'https://levelupstudy.vercel.app', 'x-real-ip': '203.0.113.250' },
+        'null',
+      );
+      expect(rateLimitedRes.status).toBe(429);
+      expect(JSON.parse(rateLimitedRes.body).code).toBe('RATE_LIMITED');
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // backupSchema sanitizes habits (including non-iterable completedDays), practiceSessions, monthlyGoals & strips sensitive keys
+    const backup = validateAndSanitizeBackupPayload({
+      xp: 300,
+      habits: [
+        {
+          id: 'h1',
+          name: 'Morning Revision',
+          completedDays: 'corrupt-non-array',
+          google_refresh_token: 'strip-me',
+        },
+        {
+          id: 'h2',
+          name: 'Sleep 7.5h',
+          completedDays: [1, 1, 5, 45, -3, 'bad'],
+        },
+        'not-an-habit',
+      ],
+      practiceSessions: [
+        {
+          id: 'ps_1',
+          date: '2026-12-15',
+          subject: 'Physics',
+          chapter: 'Optics',
+          attempted: 99999,
+          correct: -4,
+          mistakes: ['Sign slip', 42],
+          errorCounts: { silly: 3, conceptual: -1 },
+          api_key: 'strip-me',
+        },
+      ],
+      monthlyGoals: [
+        { id: 'mg_1', text: 'Finish Mechanics', completed: false, google_access_token: 'strip-me' },
+        'bad-goal',
+      ],
+      backlogPlan: {
+        settings: {
+          startDate: '2026-12-01',
+          deadlineDate: '2026-12-20',
+          targetDailyMinutes: 360,
+          gemini_api_key: 'strip-me',
+        },
+        subjects: [],
+      },
+    });
+
+    expect(backup.valid).toBe(true);
+    if (backup.valid) {
+      expect(backup.data.habits).toHaveLength(2);
+      expect(backup.data.habits[0].completedDays).toEqual([]);
+      expect((backup.data.habits[0] as any).google_refresh_token).toBeUndefined();
+      expect(backup.data.habits[1].completedDays).toEqual([1, 5]);
+      expect(backup.data.practiceSessions).toHaveLength(1);
+      expect(backup.data.practiceSessions[0].attempted).toBe(10000);
+      expect(backup.data.practiceSessions[0].correct).toBe(0);
+      expect(backup.data.practiceSessions[0].mistakes).toEqual(['Sign slip']);
+      expect(backup.data.practiceSessions[0].errorCounts).toEqual({ silly: 3 });
+      expect((backup.data.practiceSessions[0] as any).api_key).toBeUndefined();
+      expect(backup.data.monthlyGoals).toHaveLength(1);
+      expect(backup.data.monthlyGoals[0].text).toBe('Finish Mechanics');
+      expect((backup.data.monthlyGoals[0] as any).google_access_token).toBeUndefined();
+      expect((backup.data.backlogPlan.settings as any).gemini_api_key).toBeUndefined();
+    }
+
+    // mergeHabits handles corrupt non-array completedDays defensively without throwing (both merged and single-sided)
+    const mergedHabits = mergeHabits(
+      [
+        { id: 'h_safe', name: 'Read', completedDays: 'bad' as any },
+        { id: 'h_local_only', name: 'LocalOnly', completedDays: 123 as any },
+      ],
+      [{ id: 'h_safe', name: 'Read', completedDays: [3, 7] }],
+    );
+    expect(mergedHabits).toHaveLength(2);
+    expect(mergedHabits.find((h) => h.id === 'h_safe')?.completedDays).toEqual([3, 7]);
+    expect(mergedHabits.find((h) => h.id === 'h_local_only')?.completedDays).toEqual([]);
+
+    const reconciledSafe = reconcileState(
+      { unlockedItems: 'corrupt-string' as any },
+      { unlockedItems: ['badge_1'] },
+    );
+    expect(reconciledSafe.mergedState.unlockedItems).toEqual(['badge_1']);
   });
 });

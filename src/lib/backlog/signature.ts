@@ -4,6 +4,63 @@
  * BacklogWizard, adaptive recalculation, and BacklogHQ.
  */
 
+export function classifyPracticeSubtype(task: {
+  backlogTaskSubtype?: string;
+  text?: string;
+  title?: string;
+  id?: string | number;
+}): 'final' | 'mid' | 'standard' {
+  const explicitSub = (task.backlogTaskSubtype || '').toLowerCase().trim();
+  const taskText = (task.text || task.title || '').toLowerCase().trim();
+  const idStr = String(task.id || '').toLowerCase().trim();
+
+  const isFinal =
+    explicitSub === 'final' ||
+    /\b(mastery|final)\b/i.test(taskText) ||
+    idStr.endsWith('_practice_final') ||
+    idStr.includes('practice_final');
+  if (isFinal) return 'final';
+
+  const isMid =
+    explicitSub === 'mid' ||
+    /\bmid\b/i.test(taskText) ||
+    idStr.endsWith('_practice_mid') ||
+    idStr.includes('practice_mid') ||
+    /\bpractice\s*\(\s*\d+\s*questions?\s*\)/i.test(taskText);
+  if (isMid) return 'mid';
+
+  return 'standard';
+}
+
+export function classifyRevisionSubtype(task: {
+  backlogTaskSubtype?: string;
+  text?: string;
+  title?: string;
+  id?: string | number;
+  lectureNumber?: number;
+}): string {
+  const explicitSub = (task.backlogTaskSubtype || '').toLowerCase().trim();
+  const taskText = (task.text || task.title || '').toLowerCase().trim();
+  const idStr = String(task.id || '').toLowerCase().trim();
+  const lecNum =
+    typeof task.lectureNumber === 'number' && !isNaN(task.lectureNumber) ? task.lectureNumber : 0;
+
+  const isFinal =
+    explicitSub === 'final' ||
+    /\b(full|final)\b/i.test(taskText) ||
+    idStr.endsWith('_rev_final') ||
+    idStr.includes('rev_final');
+  if (isFinal) return 'final';
+
+  if (explicitSub.startsWith('part_')) return explicitSub;
+  const partMatch = taskText.match(/\bpart\s*(\d+)\b/i);
+  if (partMatch) return `part_${partMatch[1]}`;
+  if (lecNum > 0) return `lec_${lecNum}`;
+  const revIdMatch = idStr.match(/_rev_(\d+)$/);
+  if (revIdMatch) return `part_${revIdMatch[1]}`;
+  return 'standard';
+}
+
 export function getTaskSignature(task: {
   backlogChapterId?: string;
   chapter?: string;
@@ -18,57 +75,17 @@ export function getTaskSignature(task: {
 }): string {
   const chap = (task.backlogChapterId || task.chapter || '').toLowerCase().trim();
   const rawType = (task.backlogTaskType || task.type || '').toLowerCase().trim();
-  const explicitSub = (task.backlogTaskSubtype || '').toLowerCase().trim();
-  const taskText = (task.text || task.title || '').toLowerCase().trim();
-  const idStr = String(task.id || '').toLowerCase().trim();
   const lecNum = typeof task.lectureNumber === 'number' && !isNaN(task.lectureNumber) ? task.lectureNumber : 0;
 
-  // 1. Practice tasks: distinguish mid-practice from final/mastery practice using explicit subtype, text, and ID
+  // 1. Practice tasks: distinguish mid-practice from final/mastery practice using word-boundary subtype classification
   if (rawType.includes('practice')) {
-    let sub = 'standard';
-    const isFinalByTextOrId =
-      explicitSub === 'final' ||
-      taskText.includes('mastery') ||
-      taskText.includes('final') ||
-      idStr.endsWith('_practice_final') ||
-      idStr.includes('practice_final');
-    const isMidByTextOrId =
-      explicitSub === 'mid' ||
-      taskText.includes('mid') ||
-      idStr.endsWith('_practice_mid') ||
-      idStr.includes('practice_mid') ||
-      (/\bpractice\s*\(\s*\d+\s*questions?\s*\)/i.test(taskText) && !isFinalByTextOrId);
-
-    if (isFinalByTextOrId) {
-      sub = 'final';
-    } else if (isMidByTextOrId) {
-      sub = 'mid';
-    }
+    const sub = classifyPracticeSubtype(task);
     return `${chap}_practice_${sub}`;
   }
 
   // 2. Revision tasks: distinguish interim part revisions from full chapter revisions
   if (rawType.includes('revision')) {
-    let sub = 'standard';
-    const partMatch = taskText.match(/part\s*(\d+)/i);
-    const revIdMatch = idStr.match(/_rev_(\d+)$/);
-    if (
-      explicitSub === 'final' ||
-      taskText.includes('full') ||
-      taskText.includes('final') ||
-      idStr.endsWith('_rev_final') ||
-      idStr.includes('rev_final')
-    ) {
-      sub = 'final';
-    } else if (explicitSub.startsWith('part_')) {
-      sub = explicitSub;
-    } else if (partMatch) {
-      sub = `part_${partMatch[1]}`;
-    } else if (lecNum > 0) {
-      sub = `lec_${lecNum}`;
-    } else if (revIdMatch) {
-      sub = `part_${revIdMatch[1]}`;
-    }
+    const sub = classifyRevisionSubtype(task);
     return `${chap}_revision_${sub}`;
   }
 

@@ -256,7 +256,7 @@ export async function fetchDailyAiMentorBriefing(
       : [];
     const mindsetLock = typeof data.mindsetLock === 'string' ? data.mindsetLock.trim() : '';
 
-    if (!headline || !racePosition || !priorityDiagnosis || actionPlan.length === 0) {
+    if (!headline || !racePosition || !priorityDiagnosis || actionPlan.length === 0 || !mindsetLock) {
       return buildOfflineFallbackBriefing(
         snapshot,
         'AI Mentor returned an incomplete briefing — Offline Mentor fallback active',

@@ -588,16 +588,24 @@ function checkRateLimit(
 ): { allowed: boolean; retryAfterSec: number } {
   const now = Date.now();
   if (rateLimitBuckets.size > AI_RATE_LIMIT_MAX_KEYS) {
+    // Pass 1: Purge only expired buckets first so active callers keep accurate counters
     for (const [k, entry] of rateLimitBuckets.entries()) {
-      if (entry.resetAt <= now || rateLimitBuckets.size > AI_RATE_LIMIT_MAX_KEYS / 2) {
+      if (entry.resetAt <= now) {
         rateLimitBuckets.delete(k);
       }
-      if (rateLimitBuckets.size <= AI_RATE_LIMIT_MAX_KEYS / 2) break;
+    }
+    // Pass 2: Only if still over capacity with active entries, evict oldest entries
+    if (rateLimitBuckets.size > AI_RATE_LIMIT_MAX_KEYS) {
+      for (const k of rateLimitBuckets.keys()) {
+        rateLimitBuckets.delete(k);
+        if (rateLimitBuckets.size <= AI_RATE_LIMIT_MAX_KEYS / 2) break;
+      }
     }
   }
   const bucketKey = `${scope}:${getClientIp(req)}`;
   const existing = rateLimitBuckets.get(bucketKey);
   if (!existing || existing.resetAt <= now) {
+    if (existing) rateLimitBuckets.delete(bucketKey);
     rateLimitBuckets.set(bucketKey, { count: 1, resetAt: now + API_RATE_LIMIT_WINDOW_MS });
     return { allowed: true, retryAfterSec: 0 };
   }
@@ -966,9 +974,13 @@ export default async function handler(
     const parsedUrl = new URL(req.url || '/', `${proto}://${host}`);
     const pathname = parsedUrl.pathname.replace(/\/+$/, '') || '/';
 
-    if (!originHeader && req.method === 'POST' && pathname.startsWith('/api/auth/google/') && typeof req.headers.referer === 'string') {
+    if (!originHeader && req.method === 'POST' && pathname.startsWith('/api/auth/google/')) {
+      const refererHeader = req.headers.referer;
+      if (typeof refererHeader !== 'string' || !refererHeader.trim()) {
+        return sendJson(res, 403, { error: 'CSRF policy: Missing Origin or Referer header' });
+      }
       try {
-        const refererOrigin = new URL(req.headers.referer).origin;
+        const refererOrigin = new URL(refererHeader).origin;
         if (!isAllowedOrigin(refererOrigin)) {
           return sendJson(res, 403, { error: 'CSRF policy: Referer origin forbidden' });
         }
@@ -1119,7 +1131,11 @@ export default async function handler(
               ...(thinkingConfig ? { thinkingConfig } : {}),
             },
           });
-          const parsed = JSON.parse((response.text || '').trim());
+          const rawMentorText = (response.text || '')
+            .trim()
+            .replace(/^```(?:json)?\s*/i, '')
+            .replace(/\s*```$/, '');
+          const parsed = JSON.parse(rawMentorText);
           const headline = typeof parsed.headline === 'string' ? parsed.headline.trim() : '';
           const racePosition = typeof parsed.racePosition === 'string' ? parsed.racePosition.trim() : '';
           const priorityDiagnosis = typeof parsed.priorityDiagnosis === 'string' ? parsed.priorityDiagnosis.trim() : '';
@@ -1184,7 +1200,7 @@ export default async function handler(
         typeof body.studentContext === 'string'
           ? sanitizeVercelPromptTags(body.studentContext.slice(0, 24000))
           : '';
-      const messages = Array.isArray(body.messages) ? body.messages : [];
+      const messages = Array.isArray(body.messages) ? body.messages.slice(-100) : [];
       const filteredMessages = messages
         .filter(
           (m: any) =>

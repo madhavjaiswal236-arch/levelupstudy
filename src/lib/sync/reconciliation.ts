@@ -401,20 +401,33 @@ export function mergeHabits(
   cloudHabits: Habit[] = []
 ): Habit[] {
   const map = new Map<string, Habit>();
-  (cloudHabits || []).forEach((h) => {
-    if (h && h.id) map.set(String(h.id), { ...h });
+  (Array.isArray(cloudHabits) ? cloudHabits : []).forEach((h) => {
+    if (h && h.id) {
+      map.set(String(h.id), {
+        ...h,
+        completedDays: Array.isArray(h.completedDays) ? Array.from(new Set(h.completedDays)) : [],
+      });
+    }
   });
-  (localHabits || []).forEach((h) => {
+  (Array.isArray(localHabits) ? localHabits : []).forEach((h) => {
     if (h && h.id) {
       const existing = map.get(String(h.id));
       if (existing) {
         map.set(String(h.id), {
           ...existing,
           ...h,
-          completedDays: Array.from(new Set([...(existing.completedDays || []), ...(h.completedDays || [])])),
+          completedDays: Array.from(
+            new Set([
+              ...(Array.isArray(existing.completedDays) ? existing.completedDays : []),
+              ...(Array.isArray(h.completedDays) ? h.completedDays : []),
+            ]),
+          ),
         });
       } else {
-        map.set(String(h.id), { ...h });
+        map.set(String(h.id), {
+          ...h,
+          completedDays: Array.isArray(h.completedDays) ? Array.from(new Set(h.completedDays)) : [],
+        });
       }
     }
   });
@@ -712,8 +725,8 @@ export function reconcileState(
       ...(localState.ongoingChapters || {})
     },
     unlockedItems: Array.from(new Set([
-      ...(cloudState.unlockedItems || []),
-      ...(localState.unlockedItems || [])
+      ...(Array.isArray(cloudState.unlockedItems) ? cloudState.unlockedItems : []),
+      ...(Array.isArray(localState.unlockedItems) ? localState.unlockedItems : [])
     ])),
     equippedTitle: localState.equippedTitle || cloudState.equippedTitle || "",
     equippedAura: localState.equippedAura || cloudState.equippedAura || "",

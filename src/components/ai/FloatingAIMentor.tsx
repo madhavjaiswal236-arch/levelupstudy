@@ -127,13 +127,20 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
   });
 
   const [inputText, setInputText] = useState('');
-  const [isSending, setIsSending] = useState(false);
-  const isSendingRef = useRef(false);
-  const [chatError, setChatError] = useState<string | null>(null);
+  const [sendingThreadIds, setSendingThreadIds] = useState<Record<string, boolean>>({});
+  const sendingThreadIdsRef = useRef<Record<string, boolean>>({});
+  const [threadErrors, setThreadErrors] = useState<Record<string, string>>({});
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const mobileDrawerRef = useRef<HTMLElement | null>(null);
+  const mobileMenuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const restoreFocusOnCloseRef = useRef(true);
+  const wasOpenRef = useRef(false);
+  const wasMobileDrawerOpenRef = useRef(false);
   const suppressNextClickRef = useRef(false);
   const lastDraggedPosRef = useRef<FabPosition>(fabPos);
 
@@ -147,6 +154,15 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
 
   const activeThread = threads.find((t) => t.id === activeThreadId) || null;
   const activeMessages = activeThread?.messages || [];
+  const isActiveSending = Boolean(sendingThreadIds[activeThreadId]);
+  const activeChatError = threadErrors[activeThreadId] || null;
+
+  const closeAndOpenSettings = useCallback(() => {
+    restoreFocusOnCloseRef.current = false;
+    setIsOpen(false);
+    setMobileSidebarOpen(false);
+    onOpenSettings();
+  }, [onOpenSettings]);
 
   // Re-clamp floating icon on viewport resize
   useEffect(() => {
@@ -157,8 +173,24 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Lock background page scroll while full-page AI Mentor is open
+  // Lock background page scroll and manage focus capture/restoration for the full-page modal
   useEffect(() => {
+    if (isOpen && !wasOpenRef.current) {
+      restoreFocusOnCloseRef.current = true;
+      if (document.activeElement instanceof HTMLElement) {
+        previousFocusRef.current = document.activeElement;
+      }
+      setTimeout(() => textareaRef.current?.focus(), 60);
+    } else if (!isOpen && wasOpenRef.current) {
+      const target = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (restoreFocusOnCloseRef.current && target && target.isConnected) {
+        setTimeout(() => target.focus(), 0);
+      }
+      restoreFocusOnCloseRef.current = true;
+    }
+    wasOpenRef.current = isOpen;
+
     if (!isOpen) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -166,6 +198,29 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
       document.body.style.overflow = prevOverflow;
     };
   }, [isOpen]);
+
+  // Manage focus entry/restoration for mobile history drawer
+  useEffect(() => {
+    if (mobileSidebarOpen && !wasMobileDrawerOpenRef.current) {
+      setTimeout(() => {
+        const container = mobileDrawerRef.current;
+        if (!container) return;
+        const firstFocusable = container.querySelector<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        );
+        firstFocusable?.focus();
+      }, 20);
+    } else if (!mobileSidebarOpen && wasMobileDrawerOpenRef.current && isOpen) {
+      setTimeout(() => {
+        if (mobileMenuButtonRef.current?.isConnected && mobileMenuButtonRef.current.offsetParent !== null) {
+          mobileMenuButtonRef.current.focus();
+        } else {
+          textareaRef.current?.focus();
+        }
+      }, 0);
+    }
+    wasMobileDrawerOpenRef.current = mobileSidebarOpen;
+  }, [mobileSidebarOpen, isOpen]);
 
   // Auto-resize composer textarea cleanly
   useEffect(() => {
@@ -183,9 +238,9 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
       }, 60);
       return () => clearTimeout(timer);
     }
-  }, [isOpen, activeMessages.length, isSending]);
+  }, [isOpen, activeMessages.length, isActiveSending]);
 
-  // Close full-page workspace on Escape
+  // Close on Escape and trap Tab/Shift+Tab focus within active modal or mobile drawer
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -194,6 +249,36 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
           setMobileSidebarOpen(false);
         } else {
           setIsOpen(false);
+        }
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        const container =
+          mobileSidebarOpen && mobileDrawerRef.current ? mobileDrawerRef.current : dialogRef.current;
+        if (!container) return;
+        const focusables = Array.from(
+          container.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((el) => el.getClientRects().length > 0);
+        if (focusables.length === 0) return;
+
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const activeEl = document.activeElement as HTMLElement | null;
+
+        if (!activeEl || !container.contains(activeEl)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+          return;
+        }
+        if (e.shiftKey && activeEl === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && activeEl === last) {
+          e.preventDefault();
+          first.focus();
         }
       }
     };
@@ -206,10 +291,15 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
       threadId: string,
       turns: Array<{ role: 'user' | 'model'; content: string }>,
     ) => {
-      if (isSendingRef.current) return;
-      isSendingRef.current = true;
-      setIsSending(true);
-      setChatError(null);
+      if (sendingThreadIdsRef.current[threadId]) return;
+      sendingThreadIdsRef.current[threadId] = true;
+      setSendingThreadIds((prev) => ({ ...prev, [threadId]: true }));
+      setThreadErrors((prev) => {
+        if (!(threadId in prev)) return prev;
+        const next = { ...prev };
+        delete next[threadId];
+        return next;
+      });
       try {
         const result = await sendMentorChatMessage(snapshot, turns);
         const aiMessage: AiChatMessage = {
@@ -222,11 +312,17 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
         setThreads((prev) => appendReplyIfThreadExistsPure(prev, threadId, aiMessage));
       } catch (err: any) {
         if (threadsRef.current.some((t) => t.id === threadId)) {
-          setChatError(err?.message || 'Could not reach Gemini right now. Please try again.');
+          const msg = err?.message || 'Could not reach Gemini right now. Please try again.';
+          setThreadErrors((prev) => ({ ...prev, [threadId]: msg }));
         }
       } finally {
-        isSendingRef.current = false;
-        setIsSending(false);
+        delete sendingThreadIdsRef.current[threadId];
+        setSendingThreadIds((prev) => {
+          if (!(threadId in prev)) return prev;
+          const next = { ...prev };
+          delete next[threadId];
+          return next;
+        });
       }
     },
     [snapshot],
@@ -239,18 +335,22 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
       baseMessagesOverride?: AiChatMessage[],
     ) => {
       const trimmed = rawPrompt.trim();
-      if (!trimmed || isSendingRef.current) return;
-
       const threadId = targetThreadId || activeThreadId;
-      setChatError(null);
+      if (!trimmed || sendingThreadIdsRef.current[threadId]) return;
+
+      setThreadErrors((prev) => {
+        if (!(threadId in prev)) return prev;
+        const next = { ...prev };
+        delete next[threadId];
+        return next;
+      });
       setInputText('');
 
       if (!aiStatus.isActive) {
-        setChatError(
-          aiStatus.hasKey
-            ? 'AI Mentor is paused in Settings. Resume AI Mode in Settings to send messages.'
-            : 'Add your Gemini API key in Settings to activate live AI Mentor chat.',
-        );
+        const msg = aiStatus.hasKey
+          ? 'AI Mentor is paused in Settings. Resume AI Mode in Settings to send messages.'
+          : 'Add your Gemini API key in Settings to activate live AI Mentor chat.';
+        setThreadErrors((prev) => ({ ...prev, [threadId]: msg }));
         return;
       }
 
@@ -285,11 +385,11 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
       setMobileSidebarOpen(false);
       const prompt = custom.detail?.prompt;
       if (prompt) {
-        if (aiStatus.isActive && custom.detail?.autoSend !== false && !isSendingRef.current) {
+        if (aiStatus.isActive && custom.detail?.autoSend !== false) {
           const fresh = createNewThread();
           setActiveThreadId(fresh.id);
           setTimeout(() => {
-            if (!isSendingRef.current) {
+            if (!sendingThreadIdsRef.current[fresh.id]) {
               sendPrompt(prompt, fresh.id, []);
             } else {
               setInputText(prompt);
@@ -393,7 +493,6 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
     const fresh = createNewThread();
     setActiveThreadId(fresh.id);
     setMobileSidebarOpen(false);
-    setChatError(null);
     setTimeout(() => textareaRef.current?.focus(), 60);
   };
 
@@ -401,6 +500,19 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
     e.stopPropagation();
     const next = deleteThreadPure(threadsRef.current, threadId);
     setThreads(next);
+    delete sendingThreadIdsRef.current[threadId];
+    setSendingThreadIds((prev) => {
+      if (!(threadId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[threadId];
+      return copy;
+    });
+    setThreadErrors((prev) => {
+      if (!(threadId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[threadId];
+      return copy;
+    });
     if (activeThreadId === threadId) {
       setActiveThreadId(next[0]?.id || createNewThread().id);
     }
@@ -409,6 +521,9 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
   const handleClearAllThreads = () => {
     const next = clearAllChatThreads();
     setThreads(next);
+    sendingThreadIdsRef.current = {};
+    setSendingThreadIds({});
+    setThreadErrors({});
     setActiveThreadId(createNewThread().id);
     setMobileSidebarOpen(false);
   };
@@ -424,13 +539,12 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
   };
 
   const handleRegenerateLast = () => {
-    if (isSendingRef.current || !activeThread || activeMessages.length === 0) return;
+    if (!activeThread || sendingThreadIdsRef.current[activeThread.id] || activeMessages.length === 0) return;
     if (!aiStatus.isActive) {
-      setChatError(
-        aiStatus.hasKey
-          ? 'AI Mentor is paused in Settings. Resume AI Mode in Settings to send messages.'
-          : 'Add your Gemini API key in Settings to activate live AI Mentor chat.',
-      );
+      const msg = aiStatus.hasKey
+        ? 'AI Mentor is paused in Settings. Resume AI Mode in Settings to send messages.'
+        : 'Add your Gemini API key in Settings to activate live AI Mentor chat.';
+      setThreadErrors((prev) => ({ ...prev, [activeThread.id]: msg }));
       return;
     }
     const lastUserIdx = [...activeMessages].map((m) => m.role).lastIndexOf('user');
@@ -519,7 +633,6 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
                   onClick={() => {
                     setActiveThreadId(thread.id);
                     setMobileSidebarOpen(false);
-                    setChatError(null);
                   }}
                   aria-current={isCurrent ? 'page' : undefined}
                   className="flex-1 min-w-0 px-3 py-2.5 text-left rounded-xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
@@ -546,11 +659,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
       <div className="p-4 border-t border-slate-200 dark:border-slate-800/90 space-y-2.5">
         <button
           type="button"
-          onClick={() => {
-            setIsOpen(false);
-            setMobileSidebarOpen(false);
-            onOpenSettings();
-          }}
+          onClick={closeAndOpenSettings}
           className="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-between transition-colors cursor-pointer"
         >
           <span className="flex items-center gap-2">
@@ -600,6 +709,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
       {/* Full-Page AI Mentor Workspace */}
       {isOpen && (
         <div
+          ref={dialogRef}
           data-no-swipe="true"
           role="dialog"
           aria-modal="true"
@@ -615,10 +725,17 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
           {mobileSidebarOpen && (
             <div className="fixed inset-0 z-30 md:hidden flex">
               <div
+                aria-hidden="true"
                 onClick={() => setMobileSidebarOpen(false)}
                 className="fixed inset-0 bg-black/50 backdrop-blur-xs"
               />
-              <aside className="relative z-10 w-[280px] max-w-[85vw] h-full bg-slate-50 dark:bg-slate-950 border-r border-slate-200 dark:border-slate-800 flex flex-col">
+              <aside
+                ref={mobileDrawerRef}
+                role="dialog"
+                aria-modal="true"
+                aria-label="Chat history drawer"
+                className="relative z-10 w-[280px] max-w-[85vw] h-full bg-slate-50 dark:bg-slate-950 border-r border-slate-200 dark:border-slate-800 flex flex-col"
+              >
                 {renderSidebarContent()}
               </aside>
             </div>
@@ -639,6 +756,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
                 </button>
 
                 <button
+                  ref={mobileMenuButtonRef}
                   type="button"
                   onClick={() => setMobileSidebarOpen(true)}
                   aria-label="Open chat history"
@@ -703,10 +821,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setIsOpen(false);
-                  onOpenSettings();
-                }}
+                onClick={closeAndOpenSettings}
                 className="font-sans text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white whitespace-nowrap shrink-0 transition-colors cursor-pointer"
               >
                 API Settings
@@ -728,10 +843,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
                       <div className="pt-2">
                         <button
                           type="button"
-                          onClick={() => {
-                            setIsOpen(false);
-                            onOpenSettings();
-                          }}
+                          onClick={closeAndOpenSettings}
                           className="h-10 px-5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-slate-100 text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
                         >
                           <KeyRound className="w-4 h-4" />
@@ -856,7 +968,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
                                     </>
                                   )}
                                 </button>
-                                {isLastModel && !isSending && (
+                                {isLastModel && !isActiveSending && (
                                   <button
                                     type="button"
                                     onClick={handleRegenerateLast}
@@ -875,7 +987,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
                   </div>
                 )}
 
-                {isSending && (
+                {isActiveSending && (
                   <div className="flex items-center gap-3 pl-0.5 py-2 text-xs text-slate-500 dark:text-slate-400">
                     <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center shrink-0">
                       <Loader2 className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
@@ -884,19 +996,16 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
                   </div>
                 )}
 
-                {chatError && (
+                {activeChatError && (
                   <div className="p-4 rounded-2xl bg-rose-500/5 border border-rose-500/25 text-xs text-rose-700 dark:text-rose-300 flex items-start justify-between gap-3">
                     <div className="flex items-start gap-2.5 min-w-0">
                       <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                       <div className="space-y-1 min-w-0">
-                        <p className="leading-relaxed">{chatError}</p>
+                        <p className="leading-relaxed">{activeChatError}</p>
                         {!aiStatus.isActive && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setIsOpen(false);
-                              onOpenSettings();
-                            }}
+                            onClick={closeAndOpenSettings}
                             className="font-semibold underline cursor-pointer"
                           >
                             Go to Settings
@@ -905,7 +1014,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
                       </div>
                     </div>
                     {aiStatus.isActive &&
-                      !isSending &&
+                      !isActiveSending &&
                       activeMessages.some((m) => m.role === 'user') && (
                         <button
                           type="button"
@@ -940,16 +1049,16 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
                       ? 'Ask about your performance, plan, or any JEE syllabus question...'
                       : 'Connect your Gemini API key in Settings to start chatting...'
                   }
-                  disabled={isSending}
+                  disabled={isActiveSending}
                   className="flex-1 resize-none max-h-40 bg-transparent px-2.5 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
                 />
                 <button
                   type="submit"
-                  disabled={isSending || !inputText.trim()}
+                  disabled={isActiveSending || !inputText.trim()}
                   aria-label="Send message"
                   className="h-9 w-9 rounded-xl bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-200 disabled:opacity-30 text-white dark:text-slate-950 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                 >
-                  {isSending ? (
+                  {isActiveSending ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
                     <ArrowUp className="w-4 h-4" />

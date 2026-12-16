@@ -2518,11 +2518,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       });
 
       if (backlogCandidates.length > 0) {
+        const rolloverStamp = Date.now();
         setPendingTasks((prev) => {
           const existingIds = new Set(prev.map((p) => String(p.id)));
-          const newPendings = backlogCandidates.filter(
-            (u) => !existingIds.has(String(u.id)),
-          );
+          const newPendings = backlogCandidates
+            .filter((u) => !existingIds.has(String(u.id)))
+            .map((u) => ({ ...u, updatedAt: rolloverStamp }));
           return [...prev, ...newPendings];
         });
       }
@@ -3427,7 +3428,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const scheduleBacklogTask = useCallback(
     async (task: Todo): Promise<void> => {
-      const updatedPending = pendingTasks.filter((pt) => String(pt.id) !== String(task.id));
+      const currentPending = Array.isArray(latestStateRef.current?.pendingTasks)
+        ? latestStateRef.current.pendingTasks
+        : pendingTasks;
+      const currentTodos = Array.isArray(latestStateRef.current?.todos)
+        ? latestStateRef.current.todos
+        : todos;
+      const currentProfile = latestStateRef.current?.scheduleProfile ?? scheduleProfile;
+      const currentPlan = latestStateRef.current?.backlogPlan ?? backlogPlan;
+
+      const updatedPending = currentPending.filter((pt) => String(pt.id) !== String(task.id));
       const hasValidExistingSlot =
         Boolean(task.startTime && task.endTime) &&
         !isNaN(new Date(task.startTime!).getTime()) &&
@@ -3438,11 +3448,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       let resolvedDate = task.dateScheduled || (resolvedStart ? resolvedStart.slice(0, 10) : getLocalDateString());
 
       if (!hasValidExistingSlot) {
-        const block = getActiveStudyBlock(scheduleProfile, backlogPlan);
+        const block = getActiveStudyBlock(currentProfile, currentPlan);
         const slot = calculateNextAvailableStudySlot(
           resolvedDate,
           task.durationMinutes || 90,
-          todos,
+          currentTodos,
           block.start,
           block.end,
         );
@@ -3451,15 +3461,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
         resolvedDate = slot.dateScheduled;
       }
 
+      const scheduledAtMs = Date.now();
       const taskToMove: Todo = {
         ...task,
         completed: false,
         startTime: resolvedStart,
         endTime: resolvedEnd,
         dateScheduled: resolvedDate,
+        updatedAt: scheduledAtMs,
       };
-      const updatedTodos = [...todos.filter((t) => String(t.id) !== String(task.id)), taskToMove];
+      const updatedTodos = [...currentTodos.filter((t) => String(t.id) !== String(task.id)), taskToMove];
 
+      latestStateRef.current = {
+        ...latestStateRef.current,
+        pendingTasks: updatedPending,
+        todos: updatedTodos,
+      };
       setPendingTasks(updatedPending);
       setTodos(updatedTodos);
 

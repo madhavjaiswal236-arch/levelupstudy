@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppContext } from '../context/AppContext';
 import {
   AI_CONFIG_CHANGED_EVENT,
   DailyAiBriefing,
+  getAiConfigTriggerSignature,
   getAiMentorConfig,
   getStoredGeminiApiKey,
   isAiMentorConfiguredAndEnabled,
@@ -121,6 +122,7 @@ export function useAiMentorStatus() {
       isActive: isAiMentorConfiguredAndEnabled(),
       lastVerifiedAt: config.lastVerifiedAt,
       lastModelUsed: config.lastModelUsed,
+      triggerSignature: getAiConfigTriggerSignature(),
       tick,
     };
   }, [tick]);
@@ -149,15 +151,20 @@ export function useDailyAiMentor(options?: {
 
   const [briefing, setBriefing] = useState<DailyAiBriefing>(offlineFallback);
   const [isLoading, setIsLoading] = useState(false);
+  const requestIdRef = useRef(0);
   const sleepTier = snapshot.canonicalReport?.telemetry.sleepTier;
 
-  // Keep offline fallback immediately updated whenever snapshot changes while not using an active AI briefing
+  // Keep offline fallback immediately updated whenever snapshot or Sleep Safety Firewall tier changes
   useEffect(() => {
+    if (!status.isActive) {
+      requestIdRef.current += 1;
+      setIsLoading(false);
+    }
     setBriefing((prev) =>
       prev.source === 'ai' &&
       status.isActive &&
       prev.dateKey === snapshot.dateKey &&
-      (!sleepTier || !prev.sleepTier || prev.sleepTier === sleepTier)
+      (!sleepTier || prev.sleepTier === sleepTier)
         ? prev
         : offlineFallback,
     );
@@ -165,17 +172,23 @@ export function useDailyAiMentor(options?: {
 
   const loadBriefing = useCallback(
     async (forceRefresh = false, focusPrompt?: string) => {
+      const reqId = ++requestIdRef.current;
       if (!status.isActive) {
+        setIsLoading(false);
         setBriefing(offlineFallback);
         return offlineFallback;
       }
       setIsLoading(true);
       try {
         const result = await fetchDailyAiMentorBriefing(snapshot, { forceRefresh, focusPrompt });
-        setBriefing(result);
+        if (requestIdRef.current === reqId) {
+          setBriefing(result);
+        }
         return result;
       } finally {
-        setIsLoading(false);
+        if (requestIdRef.current === reqId) {
+          setIsLoading(false);
+        }
       }
     },
     [snapshot, status.isActive, offlineFallback],
@@ -184,20 +197,32 @@ export function useDailyAiMentor(options?: {
   useEffect(() => {
     if (!autoFetch || !status.isActive) return;
     let cancelled = false;
+    const reqId = ++requestIdRef.current;
     setIsLoading(true);
     fetchDailyAiMentorBriefing(snapshot)
       .then((res) => {
-        if (!cancelled) setBriefing(res);
+        if (!cancelled && requestIdRef.current === reqId) {
+          setBriefing(res);
+        }
       })
       .finally(() => {
-        if (!cancelled) setIsLoading(false);
+        if (!cancelled && requestIdRef.current === reqId) {
+          setIsLoading(false);
+        }
       });
     return () => {
       cancelled = true;
-      setIsLoading(false);
+      if (requestIdRef.current === reqId) {
+        setIsLoading(false);
+      }
     };
-    // Trigger daily fetch when day changes, sleep tier shifts, or AI config toggles/updates
-  }, [autoFetch, status.isActive, status.tick, snapshot.dateKey, sleepTier]);
+    // Trigger daily fetch only on key/enabled/cache-reset changes, day rollover, or sleep tier shifts (never metadata-only tick)
+  }, [autoFetch, status.isActive, status.triggerSignature, snapshot.dateKey, sleepTier]);
+
+  const refreshBriefing = useCallback(
+    (focusPrompt?: string) => loadBriefing(true, focusPrompt),
+    [loadBriefing],
+  );
 
   return {
     snapshot,
@@ -205,6 +230,6 @@ export function useDailyAiMentor(options?: {
     briefing,
     offlineFallback,
     isLoading,
-    refreshBriefing: (focusPrompt?: string) => loadBriefing(true, focusPrompt),
+    refreshBriefing,
   };
 }

@@ -355,8 +355,8 @@ const Profile = React.memo(function Profile() {
       if (backlogPlan && backlogPlan.roadmap && backlogPlan.roadmap.length > 0) {
         const result = await syncScheduleWithRoadmap({
           backlogPlan,
-          todos,
-          pendingTasks,
+          todos: todosRef.current,
+          pendingTasks: pendingTasksRef.current,
           hasGoogleAuth: Boolean(token),
         });
         const mergedFinalTodos = mergeSyncedTodosWithLatest(
@@ -393,7 +393,7 @@ const Profile = React.memo(function Profile() {
       }
 
       let allSuccess = true;
-      const newTodos = [...todos];
+      const newTodos = [...todosRef.current];
       let hasLocalReorderChanges = false;
       const nowStamp = Date.now();
 

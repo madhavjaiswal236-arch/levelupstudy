@@ -380,6 +380,16 @@ const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
 // Middleware to parse requests
 app.use(express.json({ limit: '512kb' }));
+app.use('/api', (req, res, next) => {
+  if (
+    req.method === 'POST' &&
+    req.body !== undefined &&
+    (req.body === null || typeof req.body !== 'object' || Array.isArray(req.body))
+  ) {
+    return res.status(400).json({ code: 'INVALID_JSON', error: 'JSON request body must be a plain object.' });
+  }
+  return next();
+});
     
 // Security headers & CORS (FORT-006, FORT-029)
 app.use((req, res, next) => {
@@ -433,9 +443,13 @@ app.use((req, res, next) => {
     } else {
       return res.status(403).json({ error: 'CORS policy: Origin forbidden' });
     }
-  } else if (req.method === 'POST' && req.path.startsWith('/api/auth/google/') && typeof req.headers.referer === 'string') {
+  } else if (req.method === 'POST' && req.path.startsWith('/api/auth/google/')) {
+    const refererHeader = req.headers.referer;
+    if (typeof refererHeader !== 'string' || !refererHeader.trim()) {
+      return res.status(403).json({ error: 'CSRF policy: Missing Origin or Referer header' });
+    }
     try {
-      const refererOrigin = new URL(req.headers.referer).origin;
+      const refererOrigin = new URL(refererHeader).origin;
       if (!isAllowedOrigin(refererOrigin)) {
         return res.status(403).json({ error: 'CSRF policy: Referer origin forbidden' });
       }
@@ -529,7 +543,16 @@ app.post('/api/ai/chat', async (req: express.Request, res: express.Response) => 
       return res.status(400).json({ code: 'MISSING_KEY', error: 'Gemini API key is required for AI Mentor chat.' });
     }
     const { studentContext, messages, preferredModel } = req.body || {};
-    if (typeof studentContext !== 'string' || !Array.isArray(messages) || messages.length === 0) {
+    const hasValidUserMessage =
+      Array.isArray(messages) &&
+      messages.some(
+        (m: any) =>
+          m &&
+          m.role === 'user' &&
+          typeof m.content === 'string' &&
+          m.content.trim().length > 0,
+      );
+    if (typeof studentContext !== 'string' || !studentContext.trim() || !hasValidUserMessage) {
       return res.status(400).json({ code: 'INVALID_PAYLOAD', error: 'Missing chat messages or student telemetry context.' });
     }
     const result = await generateMentorChatReply(

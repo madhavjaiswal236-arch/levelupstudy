@@ -137,6 +137,14 @@ export function classifyGeminiError(
   const lower = rawMessage.toLowerCase();
   const safeDetails = redactKeyFromMessage(rawMessage, apiKey);
 
+  if (err?.status === 400 && err?.code === 'INVALID_PAYLOAD') {
+    return {
+      status: 400,
+      code: 'INVALID_PAYLOAD',
+      message: rawMessage,
+    };
+  }
+
   if (
     isDefinitiveInvalidApiKeyError(err) ||
     lower.includes('unauthenticated') ||
@@ -487,7 +495,10 @@ export async function generateDailyAiBriefing(
         },
       });
 
-      const rawText = (response.text || '').trim();
+      const rawText = (response.text || '')
+        .trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/, '');
       const parsed = JSON.parse(rawText) as Partial<DailyBriefingResponse>;
 
       const headline = typeof parsed.headline === 'string' ? parsed.headline.trim() : '';
@@ -552,7 +563,8 @@ export async function generateMentorChatReply(
   const ai = createClient(apiKey, 24000);
   const safeContext = sanitizePromptDelimiterTags(studentContextText.slice(0, 24000));
 
-  const filteredMessages = messages
+  const boundedMessages = Array.isArray(messages) ? messages.slice(-100) : [];
+  const filteredMessages = boundedMessages
     .filter(
       (m) =>
         m &&
@@ -583,7 +595,10 @@ export async function generateMentorChatReply(
   }
 
   if (!safeContext.trim() || cleanHistory.length === 0 || cleanHistory[cleanHistory.length - 1].role !== 'user') {
-    throw new Error('At least one user message and student telemetry context are required.');
+    const err: any = new Error('At least one user message and student telemetry context are required.');
+    err.status = 400;
+    err.code = 'INVALID_PAYLOAD';
+    throw err;
   }
 
   const telemetryContents = [

@@ -323,27 +323,111 @@ export function validateAndSanitizeBackupPayload(raw: unknown): BackupValidation
     if (!Array.isArray(sanitized.practiceSessions) || sanitized.practiceSessions.length > 10000) {
       return { valid: false, error: 'Backup rejected: invalid practiceSessions array.' };
     }
-    sanitized.practiceSessions = sanitized.practiceSessions.filter(
-      (s: unknown) => Boolean(s && typeof s === 'object' && !Array.isArray(s)),
-    );
+    sanitized.practiceSessions = sanitized.practiceSessions
+      .filter((s: unknown): s is Record<string, any> => Boolean(s && typeof s === 'object' && !Array.isArray(s)))
+      .map((s: Record<string, any>, idx: number) => {
+        const cleanSession: Record<string, any> = {};
+        for (const [k, v] of Object.entries(s)) {
+          if (FORBIDDEN_PROTOTYPE_KEYS.has(k) || isSensitiveStorageKey(k)) continue;
+          cleanSession[k] = v;
+        }
+        cleanSession.id =
+          typeof s.id === 'string' && s.id.trim()
+            ? s.id.slice(0, 120)
+            : typeof s.id === 'number' && Number.isFinite(s.id)
+              ? String(s.id)
+              : `session_${idx}`;
+        cleanSession.date = typeof s.date === 'string' ? s.date.slice(0, 64) : '';
+        cleanSession.subject = typeof s.subject === 'string' ? s.subject.slice(0, 80) : '';
+        cleanSession.chapter = typeof s.chapter === 'string' ? s.chapter.slice(0, 200) : '';
+        cleanSession.attempted = Math.round(clampFiniteNumber(s.attempted, 0, 10000, 0));
+        cleanSession.correct = Math.round(
+          clampFiniteNumber(s.correct, 0, cleanSession.attempted, 0),
+        );
+        cleanSession.timeSpent = Math.round(clampFiniteNumber(s.timeSpent, 0, 1440, 0));
+        cleanSession.mistakes = Array.isArray(s.mistakes)
+          ? s.mistakes
+              .filter((m: unknown): m is string => typeof m === 'string')
+              .slice(0, 100)
+              .map((m: string) => m.slice(0, 300))
+          : [];
+        if (s.errorCounts && typeof s.errorCounts === 'object' && !Array.isArray(s.errorCounts)) {
+          const cleanErrors: Record<string, number> = {};
+          for (const [ek, ev] of Object.entries(s.errorCounts)) {
+            if (FORBIDDEN_PROTOTYPE_KEYS.has(ek) || isSensitiveStorageKey(ek)) continue;
+            if (typeof ev === 'number' && Number.isFinite(ev) && ev >= 0) {
+              cleanErrors[ek.slice(0, 64)] = Math.round(clampFiniteNumber(ev, 0, 10000, 0));
+            }
+          }
+          cleanSession.errorCounts = cleanErrors;
+        } else {
+          delete cleanSession.errorCounts;
+        }
+        return cleanSession;
+      });
   }
 
   if (sanitized.habits !== undefined) {
     if (!Array.isArray(sanitized.habits) || sanitized.habits.length > 200) {
       return { valid: false, error: 'Backup rejected: invalid habits array.' };
     }
-    sanitized.habits = sanitized.habits.filter(
-      (h: unknown) => Boolean(h && typeof h === 'object' && !Array.isArray(h) && typeof (h as any).name === 'string'),
-    );
+    sanitized.habits = sanitized.habits
+      .filter(
+        (h: unknown): h is Record<string, any> =>
+          Boolean(h && typeof h === 'object' && !Array.isArray(h) && typeof (h as any).name === 'string'),
+      )
+      .map((h: Record<string, any>, idx: number) => {
+        const cleanHabit: Record<string, any> = {};
+        for (const [k, v] of Object.entries(h)) {
+          if (FORBIDDEN_PROTOTYPE_KEYS.has(k) || isSensitiveStorageKey(k)) continue;
+          cleanHabit[k] = v;
+        }
+        cleanHabit.id =
+          typeof h.id === 'string' && h.id.trim()
+            ? h.id.slice(0, 120)
+            : typeof h.id === 'number' && Number.isFinite(h.id)
+              ? String(h.id)
+              : `habit_${idx}`;
+        cleanHabit.name = String(h.name).slice(0, 200);
+        cleanHabit.completedDays = Array.isArray(h.completedDays)
+          ? Array.from(
+              new Set(
+                h.completedDays.filter(
+                  (d: unknown): d is number =>
+                    typeof d === 'number' && Number.isInteger(d) && d >= 1 && d <= 31,
+                ),
+              ),
+            ).slice(0, 31)
+          : [];
+        if (h.monthKey !== undefined) {
+          cleanHabit.monthKey = typeof h.monthKey === 'string' ? h.monthKey.slice(0, 32) : undefined;
+        }
+        return cleanHabit;
+      });
   }
 
   if (sanitized.monthlyGoals !== undefined) {
     if (!Array.isArray(sanitized.monthlyGoals) || sanitized.monthlyGoals.length > 200) {
       return { valid: false, error: 'Backup rejected: invalid monthlyGoals array.' };
     }
-    sanitized.monthlyGoals = sanitized.monthlyGoals.filter(
-      (g: unknown) => Boolean(g && typeof g === 'object' && !Array.isArray(g)),
-    );
+    sanitized.monthlyGoals = sanitized.monthlyGoals
+      .filter((g: unknown): g is Record<string, any> => Boolean(g && typeof g === 'object' && !Array.isArray(g)))
+      .map((g: Record<string, any>, idx: number) => {
+        const cleanGoal: Record<string, any> = {};
+        for (const [k, v] of Object.entries(g)) {
+          if (FORBIDDEN_PROTOTYPE_KEYS.has(k) || isSensitiveStorageKey(k)) continue;
+          cleanGoal[k] = v;
+        }
+        cleanGoal.id =
+          typeof g.id === 'string' && g.id.trim()
+            ? g.id.slice(0, 120)
+            : typeof g.id === 'number' && Number.isFinite(g.id)
+              ? String(g.id)
+              : `goal_${idx}`;
+        cleanGoal.text = typeof g.text === 'string' ? g.text.slice(0, 300) : '';
+        cleanGoal.completed = Boolean(g.completed);
+        return cleanGoal;
+      });
   }
 
   if (sanitized.lifeMetrics !== undefined) {
@@ -462,6 +546,17 @@ export function validateAndSanitizeBackupPayload(raw: unknown): BackupValidation
       if (FORBIDDEN_PROTOTYPE_KEYS.has(k) || isSensitiveStorageKey(k)) continue;
       cleanPlan[k] = v;
     }
+    const cleanSettings: Record<string, any> = {};
+    for (const [sk, sv] of Object.entries(sanitized.backlogPlan.settings)) {
+      if (FORBIDDEN_PROTOTYPE_KEYS.has(sk) || isSensitiveStorageKey(sk)) continue;
+      cleanSettings[sk] = sv;
+    }
+    if (cleanSettings.targetDailyMinutes !== undefined) {
+      cleanSettings.targetDailyMinutes = Math.round(
+        clampFiniteNumber(cleanSettings.targetDailyMinutes, 15, 1440, 240),
+      );
+    }
+    cleanPlan.settings = cleanSettings;
     cleanPlan.subjects = cleanSubjects;
 
     if (cleanPlan.roadmap !== undefined) {

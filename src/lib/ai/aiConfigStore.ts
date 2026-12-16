@@ -33,6 +33,17 @@ const DEFAULT_CONFIG: AiMentorConfig = {
   lastModelUsed: null,
 };
 
+let briefingResetVersion = 0;
+
+function fnv1aHash(value: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i++) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
 function dispatchConfigChanged() {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(AI_CONFIG_CHANGED_EVENT));
@@ -135,6 +146,17 @@ export function isAiMentorConfiguredAndEnabled(): boolean {
   return Boolean(key.length >= 20 && cfg.enabled);
 }
 
+/**
+ * Changes only when key material, enabled toggle, or explicit briefing cache reset changes.
+ * Ignores metadata-only updates (lastVerifiedAt, lastModelUsed) so completion of a focused
+ * briefing or chat turn does not trigger an unintended daily auto-fetch.
+ */
+export function getAiConfigTriggerSignature(): string {
+  const key = getStoredGeminiApiKey();
+  const cfg = getAiMentorConfig();
+  return `${cfg.enabled ? 1 : 0}:${key.length >= 20 ? fnv1aHash(key) : 'none'}:${briefingResetVersion}`;
+}
+
 export function getCachedDailyBriefing(dateKey: string, sleepTier?: string): DailyAiBriefing | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null;
@@ -149,8 +171,11 @@ export function getCachedDailyBriefing(dateKey: string, sleepTier?: string): Dai
       !parsed.racePosition.trim() ||
       typeof parsed.priorityDiagnosis !== 'string' ||
       !parsed.priorityDiagnosis.trim() ||
+      typeof parsed.mindsetLock !== 'string' ||
+      !parsed.mindsetLock.trim() ||
       !Array.isArray(parsed.actionPlan) ||
-      parsed.actionPlan.length === 0
+      parsed.actionPlan.length === 0 ||
+      !parsed.actionPlan.every((step) => typeof step === 'string' && step.trim().length > 0)
     ) {
       return null;
     }
@@ -174,6 +199,7 @@ export function saveCachedDailyBriefing(briefing: DailyAiBriefing): void {
 }
 
 export function clearCachedDailyBriefing(): void {
+  briefingResetVersion += 1;
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.removeItem(AI_BRIEFING_CACHE_STORAGE);

@@ -176,8 +176,8 @@ export default function BacklogHQ() {
       if (activePlan && activePlan.roadmap && activePlan.roadmap.length > 0) {
         const result = await syncScheduleWithRoadmap({
           backlogPlan: activePlan,
-          todos,
-          pendingTasks,
+          todos: todosRef.current,
+          pendingTasks: pendingTasksRef.current,
           hasGoogleAuth: Boolean(token),
           todayStr: currentTodayStr,
         });
@@ -232,7 +232,7 @@ export default function BacklogHQ() {
       }
 
       // Fallback when no active roadmap exists: enforce 15-minute breaks on scheduled tasks
-      let currentTodos = [...todos];
+      let currentTodos = [...todosRef.current];
       let updated = false;
 
       const tasksByDate = new Map<string, typeof todos>();
@@ -482,7 +482,8 @@ export default function BacklogHQ() {
 
     // Collect all previous tasks scheduled between planStartDate and planEndDate
     // or any old backlog tasks so the new plan gets a 100% clean schedule
-    const tasksToClear = todos.filter((t) => {
+    const liveTodos = todosRef.current;
+    const tasksToClear = liveTodos.filter((t) => {
       if (t.isDeleted) return false;
       if (t.isBacklogTask) return true;
       const taskDate = t.dateScheduled || (t.startTime ? t.startTime.split("T")[0] : null);
@@ -504,8 +505,8 @@ export default function BacklogHQ() {
 
     const nowMs = Date.now();
     const tombstonedIds = new Set(tasksToClear.map((t) => String(t.id)));
-    const preserved = todos.filter((t) => !t.isDeleted && !tombstonedIds.has(String(t.id)));
-    const existingTombstones = todos.filter((t) => t.isDeleted);
+    const preserved = liveTodos.filter((t) => !t.isDeleted && !tombstonedIds.has(String(t.id)));
+    const existingTombstones = liveTodos.filter((t) => t.isDeleted);
     const newTombstones = tasksToClear.map((t) => ({
       ...t,
       isDeleted: true,
@@ -613,7 +614,8 @@ export default function BacklogHQ() {
   const handleDeletePlan = () => {
     if (window.confirm("Are you sure you want to reset and delete your Backlog Plan? This will remove all scheduled backlog tasks from your daily study plan.")) {
       // Clean up remote Google Calendar events so no orphaned events linger
-      const oldCalendarEventIds = todos
+      const liveTodos = todosRef.current;
+      const oldCalendarEventIds = liveTodos
         .filter(t => t.isBacklogTask && t.calendarEventId && !t.calendarEventId.startsWith("local-"))
         .map(t => t.calendarEventId);
 
@@ -623,7 +625,7 @@ export default function BacklogHQ() {
 
       setBacklogPlan(null);
       const now = Date.now();
-      const updatedTodos = todos.map(t =>
+      const updatedTodos = liveTodos.map(t =>
         t.isBacklogTask ? { ...t, isDeleted: true, deletedAt: now, updatedAt: now } : t
       );
       const updatedPending = pendingTasksRef.current.map(t =>
@@ -699,7 +701,7 @@ export default function BacklogHQ() {
     const { syncedTodos, deletedTodos, planStartDate, planEndDate } = buildTodosFromRoadmapPreservingProgress(
       newRoadmap,
       updatedPlan.id,
-      todos,
+      todosRef.current,
       { todayStr, nowMs }
     );
     const { finalPendingTasks } = prunePendingTasksForRoadmap(
@@ -1637,6 +1639,7 @@ export default function BacklogHQ() {
                                   : '#f59e0b';
 
                               const targetSig = getTaskSignature({
+                                id: t.id,
                                 backlogChapterId: t.chapterId,
                                 chapter: t.chapter,
                                 subject: t.subject,
