@@ -86,7 +86,7 @@ export function createNewThread(initialTitle = 'New Mentor Session'): AiChatThre
   };
 }
 
-export function appendMessageToThread(
+export function appendMessagePure(
   threads: AiChatThread[],
   threadId: string,
   message: AiChatMessage,
@@ -118,12 +118,42 @@ export function appendMessageToThread(
   });
 
   updated.sort((a, b) => b.updatedAt - a.updatedAt);
+  return updated.slice(0, MAX_THREADS);
+}
+
+export function appendMessageToThread(
+  threads: AiChatThread[],
+  threadId: string,
+  message: AiChatMessage,
+): AiChatThread[] {
+  const updated = appendMessagePure(threads, threadId, message);
   saveChatThreads(updated);
   return updated;
 }
 
+export function deleteThreadPure(threads: AiChatThread[], threadId: string): AiChatThread[] {
+  return threads.filter((t) => t.id !== threadId);
+}
+
+export function truncateAfterLastUserPure(
+  threads: AiChatThread[],
+  threadId: string,
+): AiChatThread[] {
+  const now = Date.now();
+  return threads.map((t) => {
+    if (t.id !== threadId) return t;
+    const lastUserIdx = [...t.messages].map((m) => m.role).lastIndexOf('user');
+    if (lastUserIdx < 0) return t;
+    return {
+      ...t,
+      updatedAt: now,
+      messages: t.messages.slice(0, lastUserIdx + 1),
+    };
+  });
+}
+
 export function deleteChatThread(threads: AiChatThread[], threadId: string): AiChatThread[] {
-  const next = threads.filter((t) => t.id !== threadId);
+  const next = deleteThreadPure(threads, threadId);
   saveChatThreads(next);
   return next;
 }

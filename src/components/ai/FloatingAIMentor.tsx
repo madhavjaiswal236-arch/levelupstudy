@@ -22,12 +22,14 @@ import { AI_FAB_POSITION_STORAGE } from '../../lib/ai/aiConfigStore';
 import {
   AiChatMessage,
   AiChatThread,
-  appendMessageToThread,
+  appendMessagePure,
   clearAllChatThreads,
   createNewThread,
-  deleteChatThread,
+  deleteThreadPure,
   generateChatId,
   loadChatThreads,
+  saveChatThreads,
+  truncateAfterLastUserPure,
 } from '../../lib/ai/chatHistoryStore';
 import {
   buildOfflineFallbackBriefing,
@@ -114,6 +116,10 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
 
   // Local-only multi-thread chat history
   const [threads, setThreads] = useState<AiChatThread[]>(() => loadChatThreads());
+  const threadsRef = useRef<AiChatThread[]>(threads);
+  threadsRef.current = threads;
+  const didMountThreadsRef = useRef(false);
+
   const [activeThreadId, setActiveThreadId] = useState<string>(() => {
     const existing = loadChatThreads();
     return existing[0]?.id || createNewThread().id;
@@ -121,11 +127,22 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
 
   const [inputText, setInputText] = useState('');
   const [isSending, setIsSending] = useState(false);
+  const isSendingRef = useRef(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const suppressNextClickRef = useRef(false);
+  const lastDraggedPosRef = useRef<FabPosition>(fabPos);
+
+  useEffect(() => {
+    if (!didMountThreadsRef.current) {
+      didMountThreadsRef.current = true;
+      return;
+    }
+    saveChatThreads(threads);
+  }, [threads]);
 
   const activeThread = threads.find((t) => t.id === activeThreadId) || null;
   const activeMessages = activeThread?.messages || [];
@@ -183,10 +200,43 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, mobileSidebarOpen]);
 
+  const runCompletionForThread = useCallback(
+    async (
+      threadId: string,
+      turns: Array<{ role: 'user' | 'model'; content: string }>,
+    ) => {
+      if (isSendingRef.current) return;
+      isSendingRef.current = true;
+      setIsSending(true);
+      setChatError(null);
+      try {
+        const result = await sendMentorChatMessage(snapshot, turns);
+        const aiMessage: AiChatMessage = {
+          id: generateChatId('ai'),
+          role: 'model',
+          content: result.reply,
+          createdAt: Date.now(),
+          modelUsed: result.modelUsed,
+        };
+        setThreads((prev) => appendMessagePure(prev, threadId, aiMessage));
+      } catch (err: any) {
+        setChatError(err?.message || 'Could not reach Gemini right now. Please try again.');
+      } finally {
+        isSendingRef.current = false;
+        setIsSending(false);
+      }
+    },
+    [snapshot],
+  );
+
   const sendPrompt = useCallback(
-    async (rawPrompt: string, targetThreadId?: string) => {
+    async (
+      rawPrompt: string,
+      targetThreadId?: string,
+      baseMessagesOverride?: AiChatMessage[],
+    ) => {
       const trimmed = rawPrompt.trim();
-      if (!trimmed || isSending) return;
+      if (!trimmed || isSendingRef.current) return;
 
       const threadId = targetThreadId || activeThreadId;
       setChatError(null);
@@ -208,33 +258,20 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
         createdAt: Date.now(),
       };
 
-      const existingMessages = threads.find((t) => t.id === threadId)?.messages || [];
-      const updatedThreads = appendMessageToThread(threads, threadId, userMessage);
-      setThreads(updatedThreads);
+      const existingMessages =
+        baseMessagesOverride ??
+        threadsRef.current.find((t) => t.id === threadId)?.messages ??
+        [];
+      setThreads((prev) => appendMessagePure(prev, threadId, userMessage));
       setActiveThreadId(threadId);
-      setIsSending(true);
 
-      try {
-        const turns = [
-          ...existingMessages.map((m) => ({ role: m.role, content: m.content })),
-          { role: 'user' as const, content: trimmed },
-        ];
-        const result = await sendMentorChatMessage(snapshot, turns);
-        const aiMessage: AiChatMessage = {
-          id: generateChatId('ai'),
-          role: 'model',
-          content: result.reply,
-          createdAt: Date.now(),
-          modelUsed: result.modelUsed,
-        };
-        setThreads((prev) => appendMessageToThread(prev, threadId, aiMessage));
-      } catch (err: any) {
-        setChatError(err?.message || 'Could not reach Gemini right now. Please try again.');
-      } finally {
-        setIsSending(false);
-      }
+      const turns = [
+        ...existingMessages.map((m) => ({ role: m.role, content: m.content })),
+        { role: 'user' as const, content: trimmed },
+      ];
+      await runCompletionForThread(threadId, turns);
     },
-    [activeThreadId, aiStatus.hasKey, aiStatus.isActive, isSending, snapshot, threads],
+    [activeThreadId, aiStatus.hasKey, aiStatus.isActive, runCompletionForThread],
   );
 
   // Listen to global deep-link event from Dashboard / CoachAnalysisModal
@@ -245,11 +282,15 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
       setMobileSidebarOpen(false);
       const prompt = custom.detail?.prompt;
       if (prompt) {
-        if (aiStatus.isActive && custom.detail?.autoSend !== false) {
+        if (aiStatus.isActive && custom.detail?.autoSend !== false && !isSendingRef.current) {
           const fresh = createNewThread();
           setActiveThreadId(fresh.id);
           setTimeout(() => {
-            sendPrompt(prompt, fresh.id);
+            if (!isSendingRef.current) {
+              sendPrompt(prompt, fresh.id, []);
+            } else {
+              setInputText(prompt);
+            }
           }, 80);
         } else {
           setInputText(prompt);
@@ -265,6 +306,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.currentTarget.setPointerCapture(e.pointerId);
+    lastDraggedPosRef.current = fabPos;
     dragStateRef.current = {
       pointerId: e.pointerId,
       startClientX: e.clientX,
@@ -292,6 +334,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
         x: drag.originX + dx,
         y: drag.originY + dy,
       });
+      lastDraggedPosRef.current = next;
       setFabPos(next);
     }
   };
@@ -312,15 +355,35 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
     setIsDragging(false);
 
     if (wasDragged) {
+      suppressNextClickRef.current = true;
       try {
-        window.localStorage.setItem(AI_FAB_POSITION_STORAGE, JSON.stringify(fabPos));
+        window.localStorage.setItem(AI_FAB_POSITION_STORAGE, JSON.stringify(lastDraggedPosRef.current));
       } catch {
         // ignore
       }
-    } else {
-      setIsOpen(true);
-      setTimeout(() => textareaRef.current?.focus(), 120);
     }
+  };
+
+  const handlePointerCancel = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = dragStateRef.current;
+    if (drag.pointerId !== e.pointerId) return;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    dragStateRef.current.pointerId = null;
+    dragStateRef.current.moved = false;
+    setIsDragging(false);
+  };
+
+  const handleFabClick = () => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
+    setIsOpen(true);
+    setTimeout(() => textareaRef.current?.focus(), 120);
   };
 
   const handleNewThread = () => {
@@ -333,7 +396,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
 
   const handleDeleteThread = (threadId: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    const next = deleteChatThread(threads, threadId);
+    const next = deleteThreadPure(threadsRef.current, threadId);
     setThreads(next);
     if (activeThreadId === threadId) {
       setActiveThreadId(next[0]?.id || createNewThread().id);
@@ -358,11 +421,21 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
   };
 
   const handleRegenerateLast = () => {
-    if (isSending || !activeThread || activeMessages.length === 0) return;
+    if (isSendingRef.current || !activeThread || activeMessages.length === 0) return;
+    if (!aiStatus.isActive) {
+      setChatError(
+        aiStatus.hasKey
+          ? 'AI Mentor is paused in Settings. Resume AI Mode in Settings to send messages.'
+          : 'Add your Gemini API key in Settings to activate live AI Mentor chat.',
+      );
+      return;
+    }
     const lastUserIdx = [...activeMessages].map((m) => m.role).lastIndexOf('user');
     if (lastUserIdx < 0) return;
-    const lastUserPrompt = activeMessages[lastUserIdx].content;
-    sendPrompt(lastUserPrompt, activeThread.id);
+    const truncatedMsgs = activeMessages.slice(0, lastUserIdx + 1);
+    setThreads((prev) => truncateAfterLastUserPure(prev, activeThread.id));
+    const turns = truncatedMsgs.map((m) => ({ role: m.role, content: m.content }));
+    void runCompletionForThread(activeThread.id, turns);
   };
 
   const handleFormSubmit = (e: React.FormEvent) => {
@@ -498,7 +571,8 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          onClick={handleFabClick}
           aria-label="Open AI Mentor (drag to reposition)"
           title="AI Mentor — Click to open full-page chat, drag to move anywhere"
           style={{
@@ -633,7 +707,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
             </div>
 
             {/* Spacious Centered Conversation Canvas */}
-            <main className="flex-1 overflow-y-auto">
+            <main className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
               <div className="max-w-3xl mx-auto px-4 md:px-8 py-6 md:py-10 space-y-6">
                 {!aiStatus.isActive && activeMessages.length === 0 ? (
                   <div className="space-y-6 pt-4">
@@ -804,23 +878,37 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
                 )}
 
                 {chatError && (
-                  <div className="p-4 rounded-2xl bg-rose-500/5 border border-rose-500/25 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2.5">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <div className="space-y-1">
-                      <p className="leading-relaxed">{chatError}</p>
-                      {!aiStatus.isActive && (
+                  <div className="p-4 rounded-2xl bg-rose-500/5 border border-rose-500/25 text-xs text-rose-700 dark:text-rose-300 flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div className="space-y-1 min-w-0">
+                        <p className="leading-relaxed">{chatError}</p>
+                        {!aiStatus.isActive && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsOpen(false);
+                              onOpenSettings();
+                            }}
+                            className="font-semibold underline cursor-pointer"
+                          >
+                            Go to Settings
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {aiStatus.isActive &&
+                      !isSending &&
+                      activeMessages.some((m) => m.role === 'user') && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setIsOpen(false);
-                            onOpenSettings();
-                          }}
-                          className="font-semibold underline cursor-pointer"
+                          onClick={handleRegenerateLast}
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-200 font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
                         >
-                          Go to Settings
+                          <RotateCcw className="w-3 h-3" />
+                          Retry
                         </button>
                       )}
-                    </div>
                   </div>
                 )}
 

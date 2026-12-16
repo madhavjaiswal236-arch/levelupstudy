@@ -149,6 +149,8 @@ function summarizeSyllabus(syllabus?: SyllabusData): StudentContextSnapshot['syl
           if ((ch.accuracy > 0 && ch.accuracy < 65) || (ch.backlog ?? 0) > 0 || m < 45) {
             weakChapters.push(`${ch.name} (Tier ${ch.tier}, mastery ${Math.round(m)}%, acc ${Math.round(ch.accuracy || 0)}%)`);
           }
+        } else if ((ch.backlog ?? 0) > 0) {
+          weakChapters.push(`${ch.name} (Tier ${ch.tier}, not started, backlog ${ch.backlog})`);
         }
         if ((ch.tier === 'S' || ch.tier === 'A') && !isChapterComplete(ch)) {
           highPriorityUnfinished.push(`${ch.name} (Tier ${ch.tier}, ${Math.round(m)}%)`);
@@ -213,8 +215,13 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
   const todayTodos = activeTodos.filter((t) => isCurrentDayTask(t, dateKey));
   const pendingToday = todayTodos.filter((t) => !t.completed);
   const completedToday = todayTodos.filter((t) => t.completed);
+  const pendingTodayIds = new Set(pendingToday.map((t) => String(t.id)));
   const overdue = activeTodos.filter(
-    (t) => !t.completed && t.dateScheduled && t.dateScheduled < dateKey,
+    (t) =>
+      !t.completed &&
+      t.dateScheduled &&
+      t.dateScheduled < dateKey &&
+      !pendingTodayIds.has(String(t.id)),
   );
   const recentlyCompleted = activeTodos
     .filter((t) => t.completed)

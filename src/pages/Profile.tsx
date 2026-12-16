@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -12,7 +12,7 @@ import { initAuth, googleSignIn, logout, getAccessToken, refreshGoogleToken, for
 import { User as FirebaseUser } from 'firebase/auth';
 import { rescheduleCalendarEvents, createCalendarEventDirect, batchDeleteCalendarEvents } from '@/lib/calendar';
 import { formatLocalISO, parseDateKeySafely } from '@/lib/studyBlock';
-import { syncScheduleWithRoadmap } from '@/lib/backlog/syncRoadmap';
+import { syncScheduleWithRoadmap, mergeSyncedTodosWithLatest } from '@/lib/backlog/syncRoadmap';
 import { Todo } from '@/context/AppContext';
 import { format } from 'date-fns';
 
@@ -43,6 +43,8 @@ const Profile = React.memo(function Profile() {
     resetApp, logoutUser, equippedTitle = "", setEquippedTitle, equippedAura = "", setEquippedAura, history = [], questionsSolved = 0,
     notificationSettings, setNotificationSettings, forceFetchAndRestoreFromCloud, saveStateToCloudNow, backlogPlan
   } = useAppContext();
+  const todosRef = useRef(todos);
+  todosRef.current = todos;
   const [isEditing, setIsEditing] = useState(false);
   const [tempName, setTempName] = useState(playerName || "Player");
   const [isLoggingIn, setIsLoggingIn] = useState(false);
@@ -335,6 +337,7 @@ const Profile = React.memo(function Profile() {
  const handleSaveSchedule = async () => {
     vibrate(HAPTIC_PATTERNS.TAP);
     setIsRescheduling(true);
+    const syncStartedAtMs = Date.now();
 
     try {
       let token = await getAccessToken();
@@ -354,10 +357,15 @@ const Profile = React.memo(function Profile() {
           pendingTasks,
           hasGoogleAuth: Boolean(token),
         });
-        setTodos(result.finalTodos);
+        const mergedFinalTodos = mergeSyncedTodosWithLatest(
+          todosRef.current,
+          result.finalTodos,
+          syncStartedAtMs,
+        );
+        setTodos(mergedFinalTodos);
         setPendingTasks(result.finalPendingTasks);
         await saveStateToCloudNow({
-          todos: result.finalTodos,
+          todos: mergedFinalTodos,
           pendingTasks: result.finalPendingTasks,
         });
 
@@ -378,6 +386,35 @@ const Profile = React.memo(function Profile() {
       }
 
       let allSuccess = true;
+      const newTodos = [...todos];
+      let hasLocalReorderChanges = false;
+      const nowStamp = Date.now();
+
+      for (const st of syncedTasks) {
+        if (st.isDeleted || !st.previewStart || !st.previewEnd) continue;
+        const nextStart = formatLocalISO(st.previewStart);
+        const nextEnd = formatLocalISO(st.previewEnd);
+        const nextDate = getLocalDateString(st.previewStart);
+        const index = newTodos.findIndex((td) => td.id === st.id);
+        if (index !== -1) {
+          const existing = newTodos[index];
+          if (
+            existing.startTime !== nextStart ||
+            existing.endTime !== nextEnd ||
+            existing.dateScheduled !== nextDate
+          ) {
+            hasLocalReorderChanges = true;
+            newTodos[index] = {
+              ...existing,
+              startTime: nextStart,
+              endTime: nextEnd,
+              dateScheduled: nextDate,
+              updatedAt: nowStamp,
+            };
+          }
+        }
+      }
+
       const eventsToUpdate = syncedTasks
         .filter((t) => !t.isDeleted && t.calendarEventId && !t.calendarEventId.startsWith('local-') && t.previewStart && t.previewEnd)
         .map((t) => ({
@@ -393,7 +430,6 @@ const Profile = React.memo(function Profile() {
       const eventsToCreate = syncedTasks.filter(
         (t) => !t.isDeleted && (!t.calendarEventId || t.calendarEventId.startsWith('local-')) && t.previewStart && t.previewEnd
       );
-      const newTodos = [...todos];
 
       if (token && eventsToCreate.length > 0) {
         const retryQueue: typeof eventsToCreate = [];
@@ -416,6 +452,7 @@ const Profile = React.memo(function Profile() {
                   startTime: formatLocalISO(t.previewStart!),
                   endTime: formatLocalISO(t.previewEnd!),
                   dateScheduled: getLocalDateString(t.previewStart!),
+                  updatedAt: Date.now(),
                 };
               }
             } else {
@@ -449,6 +486,7 @@ const Profile = React.memo(function Profile() {
                     startTime: formatLocalISO(t.previewStart!),
                     endTime: formatLocalISO(t.previewEnd!),
                     dateScheduled: getLocalDateString(t.previewStart!),
+                    updatedAt: Date.now(),
                   };
                 }
               } else {
@@ -463,24 +501,14 @@ const Profile = React.memo(function Profile() {
         }
       }
 
-      if (allSuccess && eventsToUpdate.length === 0 && eventsToCreate.length === 0) {
+      if (
+        allSuccess &&
+        !hasLocalReorderChanges &&
+        (!token || (eventsToUpdate.length === 0 && eventsToCreate.length === 0))
+      ) {
         showToast("No changes to apply.", "success");
         setIsRescheduling(false);
         return;
-      }
-
-      if (eventsToUpdate.length > 0) {
-        for (const t of eventsToUpdate) {
-          const index = newTodos.findIndex((td) => td.calendarEventId === t.eventId);
-          if (index !== -1) {
-            newTodos[index] = {
-              ...newTodos[index],
-              startTime: formatLocalISO(t.startTime),
-              endTime: formatLocalISO(t.endTime),
-              dateScheduled: getLocalDateString(t.startTime),
-            };
-          }
-        }
       }
 
       // Clear conflicting tasks during scheduled lectures with tombstones so cloud sync preserves deletions
@@ -500,13 +528,17 @@ const Profile = React.memo(function Profile() {
       const conflictingIdsToDelete = new Set<string | number>();
       const gcalIdsToDelete: string[] = [];
       for (const l of scheduledLectures) {
+        if (conflictingIdsToDelete.has(l.id)) continue;
         const lStart = new Date(l.startTime!).getTime();
         const lEnd = new Date(l.endTime!).getTime();
         newTodos.forEach((t) => {
-          if (t.id === l.id || t.isDeleted || !t.startTime || !t.endTime) return;
+          if (t.id === l.id || t.isDeleted || conflictingIdsToDelete.has(t.id) || !t.startTime || !t.endTime) return;
           const tStart = new Date(t.startTime).getTime();
           const tEnd = new Date(t.endTime).getTime();
           if (tStart < lEnd && tEnd > lStart) {
+            if (isLecture(t) && (Math.abs(tStart - lStart) > 60_000 || Math.abs(tEnd - lEnd) > 60_000)) {
+              return;
+            }
             conflictingIdsToDelete.add(t.id);
             if (t.calendarEventId && !t.calendarEventId.startsWith("local-")) {
               gcalIdsToDelete.push(t.calendarEventId);

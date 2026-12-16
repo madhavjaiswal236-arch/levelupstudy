@@ -3,6 +3,7 @@ import {
   buildTodosFromRoadmapPreservingProgress,
   syncScheduleWithRoadmap,
   normalizeCalendarTitle,
+  mergeSyncedTodosWithLatest,
 } from './syncRoadmap';
 import { generateRoadmap } from './engine';
 import type { BacklogPlan, RoadmapDay } from './types';
@@ -771,6 +772,187 @@ describe('syncRoadmap', () => {
     expect(res.roadmapTaskCount).toBe(totalTasks);
     expect(res.createdGoogleCount).toBe(totalTasks);
     expect(res.failedGoogleCount).toBe(0);
+  });
+
+  it('prevents Mid-Chapter Practice / Mastery Practice and Part Revision / Full Revision signature collisions across resyncs', () => {
+    const splitPlan: BacklogPlan = {
+      id: 'plan_split',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      settings: {
+        startDate: '2026-12-01',
+        deadlineDate: '2026-12-15',
+        capacityMode: 'hours',
+        targetDailyMinutes: 360,
+        targetDailyLectures: 3,
+        revisionEnabled: true,
+        revisionAfterEveryNLectures: 3,
+        revisionDurationMinutes: 45,
+        testEnabled: false,
+        testAfterChapterCompletion: false,
+        testDurationMinutes: 60,
+        bufferDays: 1,
+      },
+      subjects: [
+        {
+          id: 'sub_p',
+          name: 'Physics',
+          color: '#38bdf8',
+          chapters: [
+            {
+              id: 'ch_rot',
+              name: 'Rotational Motion',
+              subject: 'Physics',
+              order: 1,
+              lecturesRemaining: 6,
+              lectureDurationMinutes: 90,
+              practice: {
+                enabled: true,
+                questionCount: 40,
+                estimatedMinutesPerQuestion: 2,
+              },
+            },
+          ],
+        },
+      ],
+      metrics: makePlan([]).metrics,
+      roadmap: [],
+    };
+
+    const roadmap = generateRoadmap(splitPlan);
+
+    // Simulate Todos after a previous sync (IDs are bl_..., NOT task_..._practice_mid)
+    // User completed ONLY Mastery Practice and Full Chapter Revision
+    const existingTodos: Todo[] = [
+      {
+        id: 'bl_ch_rot_mid',
+        text: 'Rotational Motion Practice (18 Questions)',
+        completed: false,
+        xpReward: 120,
+        type: 'Practice',
+        subject: 'Physics',
+        chapter: 'Rotational Motion',
+        backlogChapterId: 'ch_rot',
+        backlogTaskType: 'practice',
+        isBacklogTask: true,
+      },
+      {
+        id: 'bl_ch_rot_mastery',
+        text: 'Rotational Motion Mastery Practice (22 Questions)',
+        completed: true,
+        xpAwarded: true,
+        completedAt: 1700000100000,
+        xpReward: 150,
+        type: 'Practice',
+        subject: 'Physics',
+        chapter: 'Rotational Motion',
+        backlogChapterId: 'ch_rot',
+        backlogTaskType: 'practice',
+        isBacklogTask: true,
+      },
+      {
+        id: 'bl_ch_rot_rev_full',
+        text: 'Full Chapter Revision — Rotational Motion',
+        completed: true,
+        xpAwarded: true,
+        completedAt: 1700000200000,
+        xpReward: 80,
+        type: 'Revision',
+        subject: 'Physics',
+        chapter: 'Rotational Motion',
+        backlogChapterId: 'ch_rot',
+        backlogTaskType: 'revision',
+        isBacklogTask: true,
+      },
+    ];
+
+    const res = buildTodosFromRoadmapPreservingProgress(roadmap, 'plan_split', existingTodos, {
+      todayStr: '2026-12-01',
+      nowMs: 1700050000000,
+    });
+
+    const midTask = res.activeRoadmapTodos.find((t) =>
+      t.text.includes('Practice (') && !t.text.includes('Mastery')
+    );
+    const masteryTask = res.activeRoadmapTodos.find((t) =>
+      t.text.includes('Mastery Practice')
+    );
+    const partRevTask = res.activeRoadmapTodos.find((t) =>
+      t.text.includes('Revision — Rotational Motion (Part 1)')
+    );
+    const fullRevTask = res.activeRoadmapTodos.find((t) =>
+      t.text.includes('Full Chapter Revision')
+    );
+
+    expect(midTask?.completed).toBe(false);
+    expect(masteryTask?.completed).toBe(true);
+    expect(masteryTask?.xpAwarded).toBe(true);
+    expect(partRevTask?.completed).toBe(false);
+    expect(fullRevTask?.completed).toBe(true);
+  });
+
+  it('mergeSyncedTodosWithLatest preserves in-flight text, calendar links, scheduling edits, xpAwarded, and newly created tasks', () => {
+    const syncStartedAtMs = 1700000000000;
+    const syncedTodos: Todo[] = [
+      {
+        id: 'task_1',
+        text: 'Server Sync Text',
+        completed: false,
+        xpAwarded: false,
+        xpReward: 120,
+        type: 'Lecture',
+        startTime: '2026-12-01T09:00:00',
+        endTime: '2026-12-01T11:00:00',
+        dateScheduled: '2026-12-01',
+        durationMinutes: 120,
+        calendarEventId: 'gcal_new_123',
+        calendarSynced: true,
+        updatedAt: syncStartedAtMs + 500,
+      },
+    ];
+
+    const latestTodos: Todo[] = [
+      {
+        id: 'task_1',
+        text: 'User Renamed Task During Sync',
+        completed: true,
+        xpAwarded: true,
+        completedAt: syncStartedAtMs + 1000,
+        xpReward: 120,
+        type: 'Lecture',
+        startTime: '2026-12-01T13:00:00',
+        endTime: '2026-12-01T15:30:00',
+        dateScheduled: '2026-12-01',
+        durationMinutes: 150,
+        updatedAt: syncStartedAtMs + 1000,
+      },
+      {
+        id: 'cal_created_during_sync',
+        text: 'Created While Syncing',
+        completed: false,
+        xpReward: 90,
+        type: 'Practice',
+        updatedAt: syncStartedAtMs + 2000,
+      },
+    ];
+
+    const merged = mergeSyncedTodosWithLatest(latestTodos, syncedTodos, syncStartedAtMs);
+    expect(merged).toHaveLength(2);
+
+    const t1 = merged.find((t) => t.id === 'task_1')!;
+    expect(t1.text).toBe('User Renamed Task During Sync');
+    expect(t1.completed).toBe(true);
+    expect(t1.xpAwarded).toBe(true);
+    expect(t1.calendarEventId).toBe('gcal_new_123');
+    expect(t1.calendarSynced).toBe(true);
+    expect(t1.startTime).toBe('2026-12-01T13:00:00');
+    expect(t1.endTime).toBe('2026-12-01T15:30:00');
+    expect(t1.durationMinutes).toBe(150);
+    expect(t1.updatedAt).toBe(syncStartedAtMs + 1000);
+
+    const tNew = merged.find((t) => t.id === 'cal_created_during_sync');
+    expect(tNew).toBeDefined();
+    expect(tNew?.text).toBe('Created While Syncing');
   });
 });
 

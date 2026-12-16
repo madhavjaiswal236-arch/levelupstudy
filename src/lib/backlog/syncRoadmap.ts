@@ -2,7 +2,7 @@ import { Todo, generateUniqueTaskId } from '@/context/AppContext';
 import { getLocalDateString } from '@/lib/utils';
 import { BacklogPlan, RoadmapDay } from './types';
 import { addDaysToDate } from './engine';
-import { getTaskSignaturesWithLegacy } from './signature';
+import { getTaskSignature, getTaskSignaturesWithLegacy } from './signature';
 import {
   fetchGoogleCalendarEventsDetailed,
   batchDeleteCalendarEvents,
@@ -100,7 +100,53 @@ export function buildTodosFromRoadmapPreservingProgress(
     task: RoadmapDay['tasks'][number],
     synthesizedCandidate: Partial<Todo>
   ): Todo | undefined => {
+    const canonicalSig = getTaskSignature(synthesizedCandidate);
     const targetSigs = new Set(getTaskSignaturesWithLegacy(synthesizedCandidate));
+    const taskNormTitle = normalizeCalendarTitle(task.title);
+    const taskIdLower = String(task.id || '').toLowerCase();
+    const taskIsMidPractice =
+      task.type === 'practice' &&
+      (taskNormTitle.includes('mid') || taskIdLower.includes('practice_mid'));
+    const taskIsFinalPractice =
+      task.type === 'practice' &&
+      (taskNormTitle.includes('mastery') ||
+        taskNormTitle.includes('final') ||
+        taskIdLower.includes('practice_final'));
+    const taskIsFullRev =
+      task.type === 'revision' &&
+      (taskNormTitle.includes('full') ||
+        taskNormTitle.includes('final') ||
+        taskIdLower.includes('rev_final'));
+    const taskPartMatch = task.type === 'revision' ? taskNormTitle.match(/part\s*(\d+)/i) : null;
+    const taskRevIdNum = task.type === 'revision' ? taskIdLower.match(/_rev_(\d+)$/)?.[1] : undefined;
+
+    const hasSubtypeConflict = (cand: Todo): boolean => {
+      const candNorm = normalizeCalendarTitle(cand.text);
+      const candIdLower = String(cand.id || '').toLowerCase();
+      if (task.type === 'practice') {
+        const candMid = candNorm.includes('mid') || candIdLower.includes('practice_mid');
+        const candFinal =
+          candNorm.includes('mastery') ||
+          candNorm.includes('final') ||
+          candIdLower.includes('practice_final');
+        if ((taskIsMidPractice && candFinal) || (taskIsFinalPractice && candMid)) {
+          return true;
+        }
+      }
+      if (task.type === 'revision') {
+        const candFull =
+          candNorm.includes('full') ||
+          candNorm.includes('final') ||
+          candIdLower.includes('rev_final');
+        const candPartMatch = candNorm.match(/part\s*(\d+)/i);
+        const candRevIdNum = candIdLower.match(/_rev_(\d+)$/)?.[1];
+        const candIsInterim = Boolean(candPartMatch || candRevIdNum);
+        const taskIsInterim = Boolean(taskPartMatch || taskRevIdNum);
+        if ((taskIsFullRev && candIsInterim) || (taskIsInterim && candFull)) return true;
+        if (taskPartMatch && candPartMatch && taskPartMatch[1] !== candPartMatch[1]) return true;
+      }
+      return false;
+    };
 
     // 1. Direct ID match
     const byId = sortedCandidates.find(
@@ -108,23 +154,24 @@ export function buildTodosFromRoadmapPreservingProgress(
     );
     if (byId) return byId;
 
-    // 2. Canonical / legacy signature match
-    const bySig = sortedCandidates.find((t) => {
+    // 2. Exact canonical signature match (never collides mid vs final practice or part vs full revision)
+    const byCanonical = sortedCandidates.find((t) => {
       if (claimedExistingIds.has(String(t.id))) return false;
+      return getTaskSignature(t) === canonicalSig && !hasSubtypeConflict(t);
+    });
+    if (byCanonical) return byCanonical;
+
+    // 3. Legacy signature match guarded against subtype collision
+    const byLegacySig = sortedCandidates.find((t) => {
+      if (claimedExistingIds.has(String(t.id)) || hasSubtypeConflict(t)) return false;
       const tSigs = getTaskSignaturesWithLegacy(t);
       return tSigs.some((s) => targetSigs.has(s));
     });
-    if (bySig) return bySig;
+    if (byLegacySig) return byLegacySig;
 
-    // 3. Chapter + type + lectureNumber + subtype fallback
-    const taskNormTitle = normalizeCalendarTitle(task.title);
-    const taskIsMidPractice = task.type === 'practice' && taskNormTitle.includes('mid');
-    const taskIsFinalPractice = task.type === 'practice' && (taskNormTitle.includes('mastery') || taskNormTitle.includes('final'));
-    const taskIsFullRev = task.type === 'revision' && (taskNormTitle.includes('full') || taskNormTitle.includes('final'));
-    const taskPartMatch = task.type === 'revision' ? taskNormTitle.match(/part\s*(\d+)/i) : null;
-
+    // 4. Chapter + type + lectureNumber + subtype fallback
     return sortedCandidates.find((t) => {
-      if (claimedExistingIds.has(String(t.id))) return false;
+      if (claimedExistingIds.has(String(t.id)) || hasSubtypeConflict(t)) return false;
       if (!t.isBacklogTask) return false;
       const sameChapter =
         (t.backlogChapterId && t.backlogChapterId === task.chapterId) ||
@@ -134,26 +181,7 @@ export function buildTodosFromRoadmapPreservingProgress(
         task.type !== 'lecture' ||
         task.lectureNumber === undefined ||
         t.lectureNumber === task.lectureNumber;
-      if (!sameChapter || !sameType || !sameLec) return false;
-
-      if (task.type === 'practice' || task.type === 'revision') {
-        const candNorm = normalizeCalendarTitle(t.text);
-        if (task.type === 'practice') {
-          const candMid = candNorm.includes('mid');
-          const candFinal = candNorm.includes('mastery') || candNorm.includes('final');
-          if ((taskIsMidPractice && candFinal) || (taskIsFinalPractice && candMid)) {
-            return false;
-          }
-        }
-        if (task.type === 'revision') {
-          const candFull = candNorm.includes('full') || candNorm.includes('final');
-          const candPartMatch = candNorm.match(/part\s*(\d+)/i);
-          if (taskIsFullRev && candPartMatch) return false;
-          if (taskPartMatch && candFull) return false;
-          if (taskPartMatch && candPartMatch && taskPartMatch[1] !== candPartMatch[1]) return false;
-        }
-      }
-      return true;
+      return Boolean(sameChapter && sameType && sameLec);
     });
   };
 
@@ -195,6 +223,7 @@ export function buildTodosFromRoadmapPreservingProgress(
       const defaultXp = Math.max(60, Math.round(duration * 1.5));
 
       const probe: Partial<Todo> = {
+        id: task.id,
         text: task.title,
         type: capitalizedType,
         subject: task.subject,
@@ -371,15 +400,22 @@ export function mergeSyncedTodosWithLatest(
     if (live && (live.updatedAt || 0) > syncStartedAtMs) {
       return {
         ...st,
+        text: live.text ?? st.text,
         completed: live.completed,
         xpAwarded: live.xpAwarded ?? st.xpAwarded,
         completedAt: live.completedAt,
         completedDate: live.completedDate,
         homeworkDone: live.homeworkDone,
         dppDone: live.dppDone,
+        startTime: live.startTime ?? st.startTime,
+        endTime: live.endTime ?? st.endTime,
+        dateScheduled: live.dateScheduled ?? st.dateScheduled,
+        durationMinutes: live.durationMinutes ?? st.durationMinutes,
         isDeleted: live.isDeleted,
         deletedAt: live.deletedAt,
-        updatedAt: live.updatedAt,
+        calendarEventId: st.calendarEventId || live.calendarEventId,
+        calendarSynced: Boolean(st.calendarSynced || live.calendarSynced),
+        updatedAt: Math.max(Number(st.updatedAt || 0), Number(live.updatedAt || 0)),
       };
     }
     return st;

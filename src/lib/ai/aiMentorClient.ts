@@ -108,20 +108,59 @@ export function buildOfflineFallbackBriefing(
   };
 }
 
+export async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const externalSignal = init.signal;
+  const onExternalAbort = () => controller.abort();
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timerId);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
 export async function testGeminiApiKey(apiKey: string): Promise<{ ok: true; modelUsed: string }> {
   const cleaned = cleanClientApiKey(apiKey);
   if (cleaned.length < 20) {
     throw new AiMentorError('Gemini API key looks too short. Paste your full key from Google AI Studio.', 'MISSING_KEY', 400);
   }
 
-  const res = await fetch(`${getApiBaseUrl()}/api/ai/test`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Gemini-Api-Key': cleaned,
-    },
-    body: JSON.stringify({ apiKey: cleaned }),
-  });
+  let res: Response;
+  try {
+    res = await fetchWithTimeout(
+      `${getApiBaseUrl()}/api/ai/test`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ apiKey: cleaned }),
+      },
+      15000,
+    );
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new AiMentorError('Connection check timed out. Please check your network and retry.', 'TIMEOUT', 504);
+    }
+    throw new AiMentorError('Could not reach the validation endpoint. Check your internet connection.', 'NETWORK_ERROR', 502);
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.ok) {
@@ -155,8 +194,9 @@ export async function fetchDailyAiMentorBriefing(
     return buildOfflineFallbackBriefing(snapshot, 'Offline — running deterministic Offline Mentor');
   }
 
+  const sleepTier = snapshot.canonicalReport?.telemetry.sleepTier;
   if (!options?.forceRefresh && !options?.focusPrompt) {
-    const cached = getCachedDailyBriefing(snapshot.dateKey);
+    const cached = getCachedDailyBriefing(snapshot.dateKey, sleepTier);
     if (cached) {
       return cached;
     }
@@ -164,24 +204,36 @@ export async function fetchDailyAiMentorBriefing(
 
   try {
     const preferredModel = getAiMentorConfig().lastModelUsed || undefined;
-    const callMentor = (modelOverride?: string) =>
-      fetch(`${getApiBaseUrl()}/api/ai/mentor`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Gemini-Api-Key': apiKey,
+    const callMentor = (modelOverride: string | undefined, timeoutMs: number) =>
+      fetchWithTimeout(
+        `${getApiBaseUrl()}/api/ai/mentor`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            apiKey,
+            preferredModel: modelOverride ?? preferredModel,
+            studentContext: snapshot.promptText,
+            focusPrompt: options?.focusPrompt,
+          }),
         },
-        body: JSON.stringify({
-          apiKey,
-          preferredModel: modelOverride ?? preferredModel,
-          studentContext: snapshot.promptText,
-          focusPrompt: options?.focusPrompt,
-        }),
-      });
+        timeoutMs,
+      );
 
-    let res = await callMentor();
-    if (res.status === 504 || res.status === 502 || res.status === 503) {
-      res = await callMentor('gemini-2.5-flash-lite');
+    let res: Response;
+    try {
+      res = await callMentor(undefined, 26000);
+      if (res.status === 504 || res.status === 502 || res.status === 503) {
+        res = await callMentor('gemini-2.5-flash-lite', 16000);
+      }
+    } catch (firstErr: any) {
+      if (firstErr?.name === 'AbortError') {
+        res = await callMentor('gemini-2.5-flash-lite', 16000);
+      } else {
+        throw firstErr;
+      }
     }
 
     const data = await res.json().catch(() => ({}));
@@ -193,16 +245,48 @@ export async function fetchDailyAiMentorBriefing(
       return buildOfflineFallbackBriefing(snapshot, reason);
     }
 
+    const headline = typeof data.headline === 'string' ? data.headline.trim() : '';
+    const racePosition = typeof data.racePosition === 'string' ? data.racePosition.trim() : '';
+    const priorityDiagnosis = typeof data.priorityDiagnosis === 'string' ? data.priorityDiagnosis.trim() : '';
+    const actionPlan = Array.isArray(data.actionPlan)
+      ? data.actionPlan.map((step: unknown) => String(step).trim()).filter(Boolean)
+      : [];
+    const mindsetLock = typeof data.mindsetLock === 'string' ? data.mindsetLock.trim() : '';
+
+    if (!headline || !racePosition || !priorityDiagnosis || actionPlan.length === 0) {
+      return buildOfflineFallbackBriefing(
+        snapshot,
+        'AI Mentor returned an incomplete briefing — Offline Mentor fallback active',
+      );
+    }
+
+    const fullBriefing =
+      typeof data.fullBriefing === 'string' && data.fullBriefing.trim()
+        ? data.fullBriefing
+        : [
+            `### ${headline}`,
+            '',
+            `**Race Position:** ${racePosition}`,
+            '',
+            `**Priority Diagnosis:** ${priorityDiagnosis}`,
+            '',
+            `**Battle Plan:**`,
+            ...actionPlan.map((step, i) => `${i + 1}. ${step}`),
+            '',
+            `**Mindset Lock:** ${mindsetLock}`,
+          ].join('\n');
+
     const briefing: DailyAiBriefing = {
-      headline: String(data.headline || 'Own the Mirror. Execute Today.'),
-      racePosition: String(data.racePosition || ''),
-      priorityDiagnosis: String(data.priorityDiagnosis || ''),
-      actionPlan: Array.isArray(data.actionPlan) ? data.actionPlan.map(String) : [],
-      mindsetLock: String(data.mindsetLock || ''),
-      fullBriefing: String(data.fullBriefing || ''),
+      headline,
+      racePosition,
+      priorityDiagnosis,
+      actionPlan,
+      mindsetLock,
+      fullBriefing,
       modelUsed: String(data.modelUsed || preferredModel || 'gemini-2.5-flash'),
       generatedAt: Date.now(),
       dateKey: snapshot.dateKey,
+      sleepTier,
       source: 'ai',
     };
 
@@ -213,8 +297,12 @@ export async function fetchDailyAiMentorBriefing(
     });
 
     return briefing;
-  } catch {
-    return buildOfflineFallbackBriefing(snapshot, 'Network unreachable — Offline Mentor fallback active');
+  } catch (err: any) {
+    const reason =
+      err?.name === 'AbortError'
+        ? 'Gemini timed out — Offline Mentor fallback active'
+        : 'Network unreachable — Offline Mentor fallback active';
+    return buildOfflineFallbackBriefing(snapshot, reason);
   }
 }
 
@@ -246,28 +334,51 @@ export async function sendMentorChatMessage(
   }
 
   const preferredModel = getAiMentorConfig().lastModelUsed || undefined;
-  const callChat = (modelOverride?: string) =>
-    fetch(`${getApiBaseUrl()}/api/ai/chat`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Gemini-Api-Key': apiKey,
+  const callChat = (modelOverride: string | undefined, timeoutMs: number) =>
+    fetchWithTimeout(
+      `${getApiBaseUrl()}/api/ai/chat`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          apiKey,
+          preferredModel: modelOverride ?? preferredModel,
+          studentContext: snapshot.promptText,
+          messages,
+        }),
       },
-      body: JSON.stringify({
-        apiKey,
-        preferredModel: modelOverride ?? preferredModel,
-        studentContext: snapshot.promptText,
-        messages,
-      }),
-    });
+      timeoutMs,
+    );
 
-  let res = await callChat();
-  if (res.status === 504 || res.status === 502 || res.status === 503) {
-    res = await callChat('gemini-2.5-flash-lite');
+  let res: Response;
+  try {
+    res = await callChat(undefined, 26000);
+    if (res.status === 504 || res.status === 502 || res.status === 503) {
+      res = await callChat('gemini-2.5-flash-lite', 16000);
+    }
+  } catch (firstErr: any) {
+    if (firstErr?.name === 'AbortError') {
+      try {
+        res = await callChat('gemini-2.5-flash-lite', 16000);
+      } catch (retryErr: any) {
+        if (retryErr?.name === 'AbortError') {
+          throw new AiMentorError(
+            'Gemini took too long to respond. Please retry — shorter prompts respond fastest.',
+            'TIMEOUT',
+            504,
+          );
+        }
+        throw new AiMentorError('Could not reach Gemini right now. Please try again.', 'NETWORK_ERROR', 502);
+      }
+    } else {
+      throw new AiMentorError('Could not reach Gemini right now. Please try again.', 'NETWORK_ERROR', 502);
+    }
   }
 
   const data = await res.json().catch(() => ({}));
-  if (!res.ok || typeof data.reply !== 'string') {
+  if (!res.ok || typeof data.reply !== 'string' || !data.reply.trim()) {
     const fallbackMsg =
       res.status === 504
         ? 'Gemini took too long to respond (HTTP 504). Please retry — shorter prompts respond fastest.'

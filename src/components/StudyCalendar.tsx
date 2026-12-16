@@ -32,7 +32,7 @@ import {
   auth,
   formatAuthError,
 } from "../lib/firebase";
-import { useAppContext, Todo } from "../context/AppContext";
+import { useAppContext, Todo, generateUniqueTaskId } from "../context/AppContext";
 import {
   rescheduleCalendarEvents,
   createCalendarEvent,
@@ -166,6 +166,8 @@ export function StudyCalendar({
     },
     [notifyCalendarMutation, setTodos],
   );
+  const todosRef = useRef(todos);
+  todosRef.current = todos;
 
   const [googleEvents, setGoogleEvents] = useState<any[]>([]);
   const [isOnline, setIsOnline] = useState<boolean>(
@@ -776,11 +778,12 @@ export function StudyCalendar({
           hasGoogleAuth: hasAuth,
         });
 
-        let mergedFinalTodos = result.finalTodos;
-        setCalendarTodos((latest) => {
-          mergedFinalTodos = mergeSyncedTodosWithLatest(latest, result.finalTodos, syncStartedAtMs);
-          return mergedFinalTodos;
-        });
+        const mergedFinalTodos = mergeSyncedTodosWithLatest(
+          todosRef.current,
+          result.finalTodos,
+          syncStartedAtMs,
+        );
+        setCalendarTodos(mergedFinalTodos);
         setPendingTasks(result.finalPendingTasks);
         await saveStateToCloudNow({
           todos: mergedFinalTodos,
@@ -867,6 +870,7 @@ export function StudyCalendar({
                   endTime: calcEndISO,
                   durationMinutes: durationMins,
                   dateScheduled: dateKey,
+                  updatedAt: Date.now(),
                 };
               }
             }
@@ -1090,7 +1094,8 @@ export function StudyCalendar({
             : t
         );
         if (allLocalIdsToDelete.size > 0) {
-          setCalendarTodos((latest) => mergeSyncedTodosWithLatest(latest, cleanTodos, syncStartedAtMs));
+          cleanTodos = mergeSyncedTodosWithLatest(todosRef.current, cleanTodos, syncStartedAtMs);
+          setCalendarTodos(cleanTodos);
         }
 
         if (hasAuth && gcalFetchComplete) {
@@ -1147,6 +1152,7 @@ export function StudyCalendar({
                     ...cleanTodos[idx],
                     calendarEventId: existingMatch.id,
                     calendarSynced: true,
+                    updatedAt: Date.now(),
                   };
                 }
                 return true;
@@ -1166,6 +1172,7 @@ export function StudyCalendar({
                     ...cleanTodos[idx],
                     calendarEventId: result.id,
                     calendarSynced: true,
+                    updatedAt: Date.now(),
                   };
                 }
                 return true;
@@ -1203,18 +1210,16 @@ export function StudyCalendar({
                 await new Promise((resolve) => setTimeout(resolve, 260));
               }
             }
-              setCalendarTodos((latest) => mergeSyncedTodosWithLatest(latest, cleanTodos, syncStartedAtMs));
+              cleanTodos = mergeSyncedTodosWithLatest(todosRef.current, cleanTodos, syncStartedAtMs);
+              setCalendarTodos(cleanTodos);
           }
           if (allSuccess) {
             setCalendarSyncHealth("synced");
             setLastSyncErrorMsg("");
           }
         }
-        let mergedCleanTodos = cleanTodos;
-        setCalendarTodos((latest) => {
-          mergedCleanTodos = mergeSyncedTodosWithLatest(latest, cleanTodos, syncStartedAtMs);
-          return mergedCleanTodos;
-        });
+        const mergedCleanTodos = mergeSyncedTodosWithLatest(todosRef.current, cleanTodos, syncStartedAtMs);
+        setCalendarTodos(mergedCleanTodos);
         await saveStateToCloudNow({ todos: mergedCleanTodos });
       }
     } catch (e: any) {
@@ -1287,6 +1292,7 @@ export function StudyCalendar({
     const currentStart = new Date(slot.startTime);
     const end = new Date(slot.endTime);
 
+    const nowStamp = Date.now();
     const updatedTodos = todos.map((t) =>
       t.id === task.id
         ? {
@@ -1295,6 +1301,7 @@ export function StudyCalendar({
             endTime: slot.endTime,
             dateScheduled: slot.dateScheduled,
             durationMinutes: durationMins,
+            updatedAt: nowStamp,
           }
         : t,
     );
@@ -1316,9 +1323,10 @@ export function StudyCalendar({
           Boolean(task.completed)
         );
         if (res && res.id) {
+          const linkedAt = Date.now();
           setCalendarTodos((prev) =>
             prev.map((t) =>
-              t.id === task.id ? { ...t, calendarEventId: res.id, calendarSynced: true } : t,
+              t.id === task.id ? { ...t, calendarEventId: res.id, calendarSynced: true, updatedAt: linkedAt } : t,
             ),
           );
         }
@@ -1374,6 +1382,7 @@ export function StudyCalendar({
           endTime: formatLocalISO(slotEnd),
           dateScheduled: intendedDate,
           durationMinutes: durationMins,
+          updatedAt: Date.now(),
         };
         scheduledIds.push(task.id);
       }
@@ -1401,7 +1410,7 @@ export function StudyCalendar({
             syncedCount++;
             const idx = workingTodos.findIndex((t) => t.id === tid);
             if (idx !== -1) {
-              workingTodos[idx] = { ...workingTodos[idx], calendarEventId: res.id, calendarSynced: true };
+              workingTodos[idx] = { ...workingTodos[idx], calendarEventId: res.id, calendarSynced: true, updatedAt: Date.now() };
             }
           } else {
             retryQueue.push(tid);
@@ -1430,7 +1439,7 @@ export function StudyCalendar({
               syncedCount++;
               const idx = workingTodos.findIndex((t) => t.id === tid);
               if (idx !== -1) {
-                workingTodos[idx] = { ...workingTodos[idx], calendarEventId: res.id, calendarSynced: true };
+                workingTodos[idx] = { ...workingTodos[idx], calendarEventId: res.id, calendarSynced: true, updatedAt: Date.now() };
               }
             } else {
               failedCount++;
@@ -1442,11 +1451,12 @@ export function StudyCalendar({
         }
       }
 
-      let mergedWorkingTodos = [...workingTodos];
-      setCalendarTodos((latest) => {
-        mergedWorkingTodos = mergeSyncedTodosWithLatest(latest, workingTodos, autoScheduleStartedAtMs);
-        return mergedWorkingTodos;
-      });
+      const mergedWorkingTodos = mergeSyncedTodosWithLatest(
+        todosRef.current,
+        workingTodos,
+        autoScheduleStartedAtMs,
+      );
+      setCalendarTodos(mergedWorkingTodos);
       await saveStateToCloudNow({ todos: mergedWorkingTodos });
     }
 
@@ -2123,6 +2133,7 @@ export function StudyCalendar({
                             finalStart.getTime() + durationMilli,
                           );
 
+                          const movedAt = Date.now();
                           setCalendarTodos((prev) =>
                             prev.map((t) =>
                               t.id === ev.id
@@ -2131,6 +2142,7 @@ export function StudyCalendar({
                                     startTime: formatLocalISO(finalStart),
                                     endTime: formatLocalISO(finalEnd),
                                     dateScheduled: getLocalDateString(finalStart),
+                                    updatedAt: movedAt,
                                   }
                                 : t,
                             ),
@@ -2144,7 +2156,16 @@ export function StudyCalendar({
                               ev.calendarEventId,
                               finalStart,
                               finalEnd,
-                            ).catch(console.error);
+                            )
+                              .then((ok) => {
+                                if (!ok) {
+                                  showToast("Updated locally — Google Calendar sync failed.", "error");
+                                }
+                              })
+                              .catch((err) => {
+                                console.error(err);
+                                showToast("Updated locally — Google Calendar sync failed.", "error");
+                              });
                           } else {
                             const durationMins = Math.round(
                               (finalEnd.getTime() - finalStart.getTime()) /
@@ -2157,7 +2178,7 @@ export function StudyCalendar({
                                 durationMins,
                                 (ev as any).type || "Lecture",
                                 false,
-                                todos,
+                                todosRef.current,
                                 finalStart,
                                 finalEnd,
                               )
@@ -2167,10 +2188,11 @@ export function StudyCalendar({
                                     res.id &&
                                     !res.id.startsWith("local-")
                                   ) {
+                                    const attachedAt = Date.now();
                                     setCalendarTodos((prev) =>
                                       prev.map((t) =>
                                         t.id === ev.id
-                                          ? { ...t, calendarEventId: res.id, calendarSynced: true }
+                                          ? { ...t, calendarEventId: res.id, calendarSynced: true, updatedAt: attachedAt }
                                           : t,
                                       ),
                                     );
@@ -2233,10 +2255,16 @@ export function StudyCalendar({
                         );
                         setUnsyncedChanges(true);
                         showToast("Task deleted", "success");
-                        if ((ev as any).calendarEventId) {
+                        if ((ev as any).calendarEventId && !(ev as any).calendarEventId.startsWith("local-")) {
                           deleteCalendarEvent(
                             (ev as any).calendarEventId,
-                          ).catch(console.error);
+                          )
+                            .then((ok) => {
+                              if (!ok) {
+                                showToast("Deleted locally — could not remove from Google Calendar.", "error");
+                              }
+                            })
+                            .catch(console.error);
                         }
                       }}
                       className="absolute top-1 right-1 w-5 h-5 rounded-full bg-slate-900/40 hover:bg-red-500 dark:bg-white/30 dark:hover:bg-red-500 text-white flex items-center justify-center opacity-100 md:opacity-0 group-hover:opacity-100 transition-all z-[70] shadow-sm"
@@ -2261,14 +2289,16 @@ export function StudyCalendar({
                               const nextState = !ev.completed;
                               notifyCalendarMutation?.();
                               if (onToggleTodo) onToggleTodo(ev.id);
-                              else
+                              else {
+                                const toggledAt = Date.now();
                                 setCalendarTodos((prev) =>
                                   prev.map((t) =>
                                     t.id === ev.id
-                                      ? { ...t, completed: nextState }
+                                      ? { ...t, completed: nextState, updatedAt: toggledAt }
                                       : t,
                                   ),
                                 );
+                              }
                               showToast(
                                 nextState
                                   ? "Task completed! 🎉"
@@ -2283,7 +2313,13 @@ export function StudyCalendar({
                                   ev.calendarEventId,
                                   nextState,
                                   ev.title,
-                                ).catch(console.error);
+                                )
+                                  .then((ok) => {
+                                    if (!ok) {
+                                      showToast("Saved locally — Google Calendar status update failed.", "error");
+                                    }
+                                  })
+                                  .catch(console.error);
                               }
                             }}
                             className={`w-3.5 h-3.5 rounded-sm border flex-shrink-0 flex items-center justify-center cursor-pointer pointer-events-auto transition-all ${ev.completed ? "bg-emerald-500 border-emerald-500 text-white" : "border-current opacity-60 hover:opacity-100"}`}
@@ -2343,14 +2379,16 @@ export function StudyCalendar({
                                   const nextState = !ev.completed;
                                   notifyCalendarMutation?.();
                                   if (onToggleTodo) onToggleTodo(ev.id);
-                                  else
+                                  else {
+                                    const toggledAt = Date.now();
                                     setCalendarTodos((prev) =>
                                       prev.map((t) =>
                                         t.id === ev.id
-                                          ? { ...t, completed: nextState }
+                                          ? { ...t, completed: nextState, updatedAt: toggledAt }
                                           : t,
                                       ),
                                     );
+                                  }
                                   showToast(
                                     nextState
                                       ? "Task completed! 🎉"
@@ -2365,7 +2403,13 @@ export function StudyCalendar({
                                       ev.calendarEventId,
                                       nextState,
                                       ev.title,
-                                    ).catch(console.error);
+                                    )
+                                      .then((ok) => {
+                                        if (!ok) {
+                                          showToast("Saved locally — Google Calendar status update failed.", "error");
+                                        }
+                                      })
+                                      .catch(console.error);
                                   }
                                 }}
                                 className={`w-3.5 h-3.5 mt-[1px] rounded-sm border flex-shrink-0 flex items-center justify-center cursor-pointer transition-all ${ev.completed ? "bg-emerald-500 border-emerald-500 text-white" : "border-current opacity-60 hover:opacity-100"}`}
@@ -2614,13 +2658,20 @@ export function StudyCalendar({
                             ev.start.getTime() + lastDurationMins * 60000,
                           );
 
+                          const resizedAt = Date.now();
                           setCalendarTodos((prev) =>
                             prev.map((t) =>
                               t.id === ev.id
-                                ? { ...t, endTime: formatLocalISO(finalEnd) }
+                                ? {
+                                    ...t,
+                                    endTime: formatLocalISO(finalEnd),
+                                    durationMinutes: lastDurationMins,
+                                    updatedAt: resizedAt,
+                                  }
                                 : t,
                             ),
                           );
+                          setUnsyncedChanges(true);
 
                           if (
                             ev.calendarEventId &&
@@ -2630,7 +2681,16 @@ export function StudyCalendar({
                               ev.calendarEventId,
                               ev.start,
                               finalEnd,
-                            ).catch(console.error);
+                            )
+                              .then((ok) => {
+                                if (!ok) {
+                                  showToast("Resized locally — Google Calendar sync failed.", "error");
+                                }
+                              })
+                              .catch((err) => {
+                                console.error(err);
+                                showToast("Resized locally — Google Calendar sync failed.", "error");
+                              });
                           } else {
                             const durationMins = Math.round(
                               (finalEnd.getTime() - ev.start.getTime()) / 60000,
@@ -2642,7 +2702,7 @@ export function StudyCalendar({
                                 durationMins,
                                 (ev as any).type || "Lecture",
                                 false,
-                                todos,
+                                todosRef.current,
                                 ev.start,
                                 finalEnd,
                               )
@@ -2652,10 +2712,11 @@ export function StudyCalendar({
                                     res.id &&
                                     !res.id.startsWith("local-")
                                   ) {
+                                    const attachedAt = Date.now();
                                     setCalendarTodos((prev) =>
                                       prev.map((t) =>
                                         t.id === ev.id
-                                          ? { ...t, calendarEventId: res.id, calendarSynced: true }
+                                          ? { ...t, calendarEventId: res.id, calendarSynced: true, updatedAt: attachedAt }
                                           : t,
                                       ),
                                     );
@@ -3378,9 +3439,9 @@ export function StudyCalendar({
                           end.setDate(end.getDate() + 1);
                         }
 
-                        const durationMins = Math.round(
-                          (dragSelection.endHour - dragSelection.startHour) *
-                            60,
+                        const durationMins = Math.max(
+                          15,
+                          Math.round((end.getTime() - start.getTime()) / 60000),
                         );
                         let baseXpPerHour = 120; // 120 XP per hour by default
                         if (
@@ -3415,8 +3476,9 @@ export function StudyCalendar({
                           if (lecNumStr) lecNumParsed = parseInt(lecNumStr);
                         }
 
+                        const createdAtMs = Date.now();
                         const newTask = {
-                          id: Date.now(),
+                          id: generateUniqueTaskId("cal"),
                           text: finalName,
                           completed: false,
                           xpReward: reward,
@@ -3430,21 +3492,22 @@ export function StudyCalendar({
                           dateScheduled: getLocalDateString(start),
                           priority: taskPriority,
                           durationMinutes: durationMins,
+                          updatedAt: createdAtMs,
                         };
 
-                        const isDuplicate = todos.some(
-                          (t) =>
-                            !t.isDeleted &&
-                            (t.id === newTask.id ||
-                              (t.text === newTask.text &&
-                                t.type === newTask.type &&
-                                t.subject === newTask.subject &&
-                                t.chapter === newTask.chapter &&
-                                !t.completed)),
-                        );
-                        if (!isDuplicate) {
-                          setCalendarTodos([...todos, newTask]);
-                        }
+                        setCalendarTodos((prev) => {
+                          const isDuplicate = prev.some(
+                            (t) =>
+                              !t.isDeleted &&
+                              (t.id === newTask.id ||
+                                (t.text === newTask.text &&
+                                  t.type === newTask.type &&
+                                  t.subject === newTask.subject &&
+                                  t.chapter === newTask.chapter &&
+                                  !t.completed)),
+                          );
+                          return isDuplicate ? prev : [...prev, newTask];
+                        });
                         setShowTaskModal(false);
                         setDragSelection(null);
                         setTaskName("");

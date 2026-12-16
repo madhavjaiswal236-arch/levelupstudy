@@ -22,6 +22,7 @@ export interface DailyAiBriefing {
   modelUsed: string;
   generatedAt: number;
   dateKey: string;
+  sleepTier?: string;
   source: 'ai' | 'offline';
   fallbackReason?: string;
 }
@@ -134,14 +135,28 @@ export function isAiMentorConfiguredAndEnabled(): boolean {
   return Boolean(key.length >= 20 && cfg.enabled);
 }
 
-export function getCachedDailyBriefing(dateKey: string): DailyAiBriefing | null {
+export function getCachedDailyBriefing(dateKey: string, sleepTier?: string): DailyAiBriefing | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null;
     const raw = window.localStorage.getItem(AI_BRIEFING_CACHE_STORAGE);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as DailyAiBriefing;
     if (!parsed || parsed.dateKey !== dateKey || parsed.source !== 'ai') return null;
-    if (!parsed.headline || !parsed.racePosition) return null;
+    if (
+      typeof parsed.headline !== 'string' ||
+      !parsed.headline.trim() ||
+      typeof parsed.racePosition !== 'string' ||
+      !parsed.racePosition.trim() ||
+      typeof parsed.priorityDiagnosis !== 'string' ||
+      !parsed.priorityDiagnosis.trim() ||
+      !Array.isArray(parsed.actionPlan) ||
+      parsed.actionPlan.length === 0
+    ) {
+      return null;
+    }
+    if (sleepTier && parsed.sleepTier !== sleepTier) {
+      return null;
+    }
     return parsed;
   } catch {
     return null;

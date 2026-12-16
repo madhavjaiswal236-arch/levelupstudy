@@ -103,7 +103,7 @@ export const GOAL_PACE_TIERS: readonly GoalPaceTierDefinition[] = [
 
 /**
  * Computes remaining days until `endDateStr` (matching TimeBar / AppContext semantics).
- * Falls back to `DEFAULT_DAYS_REMAINING` (300) when unset or already elapsed.
+ * Returns `1` if the date is valid and already elapsed, or `DEFAULT_DAYS_REMAINING` (300) when unset/invalid.
  */
 export function computeDaysRemaining(
   endDateStr: string | null | undefined,
@@ -119,7 +119,8 @@ export function computeDaysRemaining(
     } else {
       endMs = new Date(endDateStr).getTime();
     }
-    if (Number.isFinite(endMs) && endMs > nowMs) {
+    if (Number.isFinite(endMs)) {
+      if (endMs <= nowMs) return 1;
       return Math.max(1, Math.ceil((endMs - nowMs) / (1000 * 3600 * 24)));
     }
   }

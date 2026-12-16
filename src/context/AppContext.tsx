@@ -578,9 +578,13 @@ export const calculate8HourGoalXp = (
   let daysRemaining = 300;
   if (endDateStr) {
     const end = new Date(endDateStr).getTime();
-    if (!isNaN(end) && end > Date.now()) {
-      const diffDays = Math.ceil((end - Date.now()) / (1000 * 3600 * 24));
-      daysRemaining = Math.max(1, diffDays);
+    if (!isNaN(end)) {
+      if (end <= Date.now()) {
+        daysRemaining = 1;
+      } else {
+        const diffDays = Math.ceil((end - Date.now()) / (1000 * 3600 * 24));
+        daysRemaining = Math.max(1, diffDays);
+      }
     }
   }
   const totalHours = daysRemaining * 8;

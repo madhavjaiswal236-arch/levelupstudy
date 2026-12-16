@@ -13,7 +13,9 @@ import {
   isSensitiveStorageKey,
   stripSensitiveStorageKeys,
   validateAndSanitizeBackupPayload,
+  hasPrototypePollutionKey,
 } from './sync/backupSchema';
+import { computeDaysRemaining } from './goalPresets';
 import { reconcileState } from './sync/reconciliation';
 import { syncScheduleWithRoadmap } from './backlog/syncRoadmap';
 import { calculateDateDiffDays, MAX_PLAN_HORIZON_DAYS } from './backlog/engine';
@@ -323,5 +325,83 @@ describe('Operation Fortress security & reliability regressions', () => {
     });
     expect(logoutRes.status).toBe(200);
     expect(logoutRes.headers['set-cookie']).toContain('Max-Age=0');
+  });
+
+  it('depth > 25 allows primitive at depth 25, backupSchema validates all collections, and computeDaysRemaining handles past dates', async () => {
+    // Build a 25-level nested object ending in a primitive leaf (must be allowed!)
+    let deep25: any = 'safe-leaf';
+    for (let i = 0; i < 25; i++) deep25 = { nest: deep25 };
+    expect(hasPrototypePollutionKey(deep25)).toBe(false);
+
+    // 27-level object should be rejected
+    let deep27: any = { leaf: 1 };
+    for (let i = 0; i < 27; i++) deep27 = { nest: deep27 };
+    expect(hasPrototypePollutionKey(deep27)).toBe(true);
+
+    expect(isSensitiveStorageKey('levelup_active_uid')).toBe(true);
+    expect(isSensitiveStorageKey('jee_tracker_state_uid1')).toBe(false);
+
+    expect(
+      validateAndSanitizeBackupPayload({
+        xp: 100,
+        syllabus: ['not-an-object'],
+      }).valid,
+    ).toBe(false);
+
+    expect(
+      validateAndSanitizeBackupPayload({
+        xp: 100,
+        backlogPlan: { settings: 'bad', subjects: [] },
+      }).valid,
+    ).toBe(false);
+
+    const validFull = validateAndSanitizeBackupPayload({
+      xp: 500,
+      pendingTasks: [{ id: 'p1', text: 'Task 1', xpReward: 999999 }, 'bad-entry'],
+      loggedTasksToday: ['id1', { id: 'id2', text: 'Logged' }, null],
+      history: [{ date: '2026-12-01', hoursStudied: 99, sleepTime: -2 }, 'corrupt-day'],
+      unlockedItems: ['badge_1', 42],
+      syllabus: { Physics: [{ name: 'Kinematics', accuracy: 180, backlog: -5 }, 'bad'] },
+    });
+    expect(validFull.valid).toBe(true);
+    if (validFull.valid) {
+      expect(validFull.data.pendingTasks).toHaveLength(1);
+      expect(validFull.data.pendingTasks[0].xpReward).toBe(10000);
+      expect(validFull.data.history).toHaveLength(1);
+      expect(validFull.data.history[0].hoursStudied).toBe(24);
+      expect(validFull.data.history[0].sleepTime).toBe(0);
+      expect(validFull.data.unlockedItems).toEqual(['badge_1']);
+      expect(validFull.data.syllabus.Physics).toHaveLength(1);
+      expect(validFull.data.syllabus.Physics[0].accuracy).toBe(100);
+      expect(validFull.data.syllabus.Physics[0].backlog).toBe(0);
+    }
+
+    // Past valid date returns 1 day (never jumps back to 300)
+    expect(computeDaysRemaining('2020-01-01', new Date('2026-12-15T12:00:00Z').getTime())).toBe(1);
+    expect(computeDaysRemaining(null)).toBe(300);
+
+    // Oversized pre-parsed body on api/index.ts must return HTTP 413
+    const { default: apiHandler } = await import('../../api/index');
+    let status = 200;
+    let respBody = '';
+    const bigReq: any = {
+      method: 'POST',
+      url: '/api/ai/test',
+      headers: {
+        host: 'levelupstudy.vercel.app',
+        origin: 'https://levelupstudy.vercel.app',
+        'x-forwarded-for': '203.0.113.77',
+      },
+      body: { apiKey: 'AIzaSyA1B2C3D4E5F6G7H8I9J0_KLMN-OPQR', pad: 'x'.repeat(600 * 1024) },
+    };
+    const bigRes: any = {
+      get statusCode() { return status; },
+      set statusCode(v: number) { status = v; },
+      setHeader() {},
+      end(chunk?: string) { if (chunk) respBody += chunk; },
+    };
+    await apiHandler(bigReq, bigRes);
+    expect(status).toBe(413);
+    expect(JSON.parse(respBody).code).toBe('PAYLOAD_TOO_LARGE');
   });
 });

@@ -18,14 +18,24 @@ export function getTaskSignature(task: {
   const chap = (task.backlogChapterId || task.chapter || '').toLowerCase().trim();
   const rawType = (task.backlogTaskType || task.type || '').toLowerCase().trim();
   const taskText = (task.text || task.title || '').toLowerCase().trim();
+  const idStr = String(task.id || '').toLowerCase().trim();
   const lecNum = typeof task.lectureNumber === 'number' && !isNaN(task.lectureNumber) ? task.lectureNumber : 0;
 
-  // 1. Practice tasks: distinguish mid-practice from final/mastery practice
+  // 1. Practice tasks: distinguish mid-practice from final/mastery practice using both text and deterministic roadmap ID
   if (rawType.includes('practice')) {
     let sub = 'standard';
-    if (taskText.includes('mastery') || taskText.includes('final')) {
+    if (
+      taskText.includes('mastery') ||
+      taskText.includes('final') ||
+      idStr.endsWith('_practice_final') ||
+      idStr.includes('practice_final')
+    ) {
       sub = 'final';
-    } else if (taskText.includes('mid')) {
+    } else if (
+      taskText.includes('mid') ||
+      idStr.endsWith('_practice_mid') ||
+      idStr.includes('practice_mid')
+    ) {
       sub = 'mid';
     }
     return `${chap}_practice_${sub}`;
@@ -34,15 +44,21 @@ export function getTaskSignature(task: {
   // 2. Revision tasks: distinguish interim part revisions from full chapter revisions
   if (rawType.includes('revision')) {
     let sub = 'standard';
-    if (taskText.includes('full') || taskText.includes('final')) {
+    const partMatch = taskText.match(/part\s*(\d+)/i);
+    const revIdMatch = idStr.match(/_rev_(\d+)$/);
+    if (
+      taskText.includes('full') ||
+      taskText.includes('final') ||
+      idStr.endsWith('_rev_final') ||
+      idStr.includes('rev_final')
+    ) {
       sub = 'final';
+    } else if (partMatch) {
+      sub = `part_${partMatch[1]}`;
     } else if (lecNum > 0) {
       sub = `lec_${lecNum}`;
-    } else {
-      const partMatch = taskText.match(/part\s*(\d+)/i);
-      if (partMatch) {
-        sub = `part_${partMatch[1]}`;
-      }
+    } else if (revIdMatch) {
+      sub = `part_${revIdMatch[1]}`;
     }
     return `${chap}_revision_${sub}`;
   }
@@ -75,7 +91,7 @@ export function getTaskSignaturesWithLegacy(task: {
   const canonical = getTaskSignature(task);
   const chap = (task.backlogChapterId || task.chapter || '').toLowerCase().trim();
   const rawType = (task.backlogTaskType || task.type || '').toLowerCase().trim();
-  const lecNum = typeof task.lectureNumber === 'number' ? task.lectureNumber : 0;
+  const lecNum = typeof task.lectureNumber === 'number' && !isNaN(task.lectureNumber) ? task.lectureNumber : 0;
   const legacy1 = `${chap}_${rawType}_${lecNum}`;
   const legacy2 = `${(task.subject || '').toLowerCase().trim()}_${chap}_${(task.text || task.title || '').toLowerCase().trim()}`;
 

@@ -7,6 +7,7 @@ import { buildStudentContextSnapshot } from './studentContextBuilder';
 import {
   buildOfflineFallbackBriefing,
   fetchDailyAiMentorBriefing,
+  fetchWithTimeout,
 } from './aiMentorClient';
 import {
   AI_CHAT_THREADS_STORAGE,
@@ -16,6 +17,7 @@ import {
   deleteChatThread,
   deriveThreadTitle,
   loadChatThreads,
+  truncateAfterLastUserPure,
 } from './chatHistoryStore';
 import {
   GEMINI_KEY_STORAGE,
@@ -23,6 +25,9 @@ import {
   AI_BRIEFING_CACHE_STORAGE,
   AI_FAB_POSITION_STORAGE,
   maskApiKey,
+  getCachedDailyBriefing,
+  saveCachedDailyBriefing,
+  saveGeminiApiKey,
 } from './aiConfigStore';
 import {
   sanitizeApiKey,
@@ -373,5 +378,135 @@ describe('Local-only multi-thread chat history store', () => {
 
     clearAllChatThreads();
     expect(loadChatThreads().length).toBe(0);
+  });
+
+  it('truncates trailing model messages back to last user turn without duplicating the user prompt', () => {
+    const t1 = createNewThread();
+    let threads = appendMessageToThread([], t1.id, {
+      id: 'u1',
+      role: 'user',
+      content: 'Audit Physics',
+      createdAt: 1000,
+    });
+    threads = appendMessageToThread(threads, t1.id, {
+      id: 'm1',
+      role: 'model',
+      content: 'Old reply',
+      createdAt: 2000,
+    });
+
+    const retried = truncateAfterLastUserPure(threads, t1.id);
+    expect(retried[0].messages).toHaveLength(1);
+    expect(retried[0].messages[0].id).toBe('u1');
+    expect(retried[0].messages[0].content).toBe('Audit Physics');
+  });
+});
+
+describe('AI client timeout, sleepTier cache invalidation, and malformed response guard', () => {
+  beforeEach(() => {
+    installLocalStorageMock();
+  });
+
+  it('invalidates cached daily briefing when sleepTier changes and aborts stalled fetchWithTimeout', async () => {
+    saveCachedDailyBriefing({
+      dateKey: '2026-12-13',
+      generatedAt: Date.now(),
+      modelUsed: 'gemini-2.5-flash',
+      source: 'ai',
+      sleepTier: 'NORMAL',
+      headline: 'Stay on the gas',
+      racePosition: 'Ahead of target pace',
+      priorityDiagnosis: 'Clear Optics backlog',
+      actionPlan: ['Solve 20 PYQs'],
+      mindsetLock: 'Stay hard',
+      fullBriefing: 'Full briefing body',
+    });
+
+    expect(getCachedDailyBriefing('2026-12-13', 'NORMAL')).not.toBeNull();
+    expect(getCachedDailyBriefing('2026-12-13', 'CRITICAL_RECOVERY')).toBeNull();
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = ((_url: any, init: any) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          const err: any = new Error('The operation was aborted due to timeout');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      })) as any;
+
+    try {
+      await expect(fetchWithTimeout('/api/ai/test', { method: 'POST' }, 25)).rejects.toMatchObject({
+        name: 'AbortError',
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('falls back offline without caching when server returns an incomplete HTTP 200 briefing', async () => {
+    saveGeminiApiKey('AIzaSyA1B2C3D4E5F6G7H8I9J0_KLMN-OPQR');
+    const snapshot = buildStudentContextSnapshot({
+      playerName: 'Madhav',
+      xp: 1000,
+      level: 3,
+      streakDays: 2,
+      dailyTarget: 500,
+      totalXpGoal: 100000,
+      hoursStudiedToday: 2,
+      xpGainedToday: 200,
+      questionsSolved: 50,
+      accuracy: 70,
+      todayDateStr: '2026-12-13',
+      todos: [
+        {
+          id: 'over_today',
+          text: 'Overdue Normal Task',
+          completed: false,
+          xpReward: 60,
+          type: 'practice',
+          dateScheduled: '2026-12-10',
+        },
+        {
+          id: 'over_backlog',
+          text: 'Overdue Backlog Lecture',
+          completed: false,
+          xpReward: 100,
+          type: 'lecture',
+          isBacklogTask: true,
+          dateScheduled: '2026-12-09',
+        },
+      ],
+      history: [],
+      practiceSessions: [],
+      syllabus: { Physics: [], Chemistry: [], Mathematics: [] },
+    });
+
+    // Ensure overdue list is deduplicated against pendingToday while keeping backlog overdue
+    const pendingIds = new Set(snapshot.tasksSummary.pendingToday.map((t) => t.id));
+    expect(snapshot.tasksSummary.overdue.some((t) => pendingIds.has(t.id))).toBe(false);
+    expect(snapshot.tasksSummary.overdue.some((t) => t.id === 'over_backlog')).toBe(true);
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        briefing: {
+          headline: '',
+          racePosition: 'Missing fields',
+          priorityDiagnosis: '',
+          actionPlan: [],
+        },
+      }),
+    })) as any;
+
+    try {
+      const result = await fetchDailyAiMentorBriefing(snapshot);
+      expect(result.source).toBe('offline');
+      expect(getCachedDailyBriefing('2026-12-13')).toBeNull();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

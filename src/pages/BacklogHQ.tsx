@@ -56,6 +56,7 @@ import {
   syncScheduleWithRoadmap,
   buildTodosFromRoadmapPreservingProgress,
   mergeSyncedTodosWithLatest,
+  prunePendingTasksForRoadmap,
 } from '@/lib/backlog/syncRoadmap';
 import { getTaskSignature, getTaskSignaturesWithLegacy } from '@/lib/backlog/signature';
 import { getLocalDateString } from '@/lib/utils';
@@ -90,6 +91,11 @@ export default function BacklogHQ() {
     playerName,
     exportLocalBackup
   } = useAppContext();
+
+  const todosRef = React.useRef(todos);
+  todosRef.current = todos;
+  const pendingTasksRef = React.useRef(pendingTasks);
+  pendingTasksRef.current = pendingTasks;
 
   const todayStr = useMemo(() => getLocalDateString(), []);
 
@@ -176,11 +182,12 @@ export default function BacklogHQ() {
           todayStr: currentTodayStr,
         });
 
-        let mergedTodos = result.finalTodos;
-        setTodos((latest) => {
-          mergedTodos = mergeSyncedTodosWithLatest(latest, result.finalTodos, syncStartedAtMs);
-          return mergedTodos;
-        });
+        const mergedTodos = mergeSyncedTodosWithLatest(
+          todosRef.current,
+          result.finalTodos,
+          syncStartedAtMs,
+        );
+        setTodos(mergedTodos);
         setPendingTasks(result.finalPendingTasks);
 
         await saveStateToCloudNow({
@@ -295,6 +302,7 @@ export default function BacklogHQ() {
                 ...currentTodos[idx],
                 calendarEventId: res.id,
                 calendarSynced: true,
+                updatedAt: Date.now(),
               };
             }
             return true;
@@ -401,8 +409,13 @@ export default function BacklogHQ() {
     if (preset === 'custom') {
       deadline = customDeadlineDate || customTargetDate;
       const todayTime = new Date(todayStr).getTime();
-      const targetTime = new Date(deadline).getTime();
-      days = Math.max(14, Math.round((targetTime - todayTime) / (1000 * 3600 * 24)));
+      const targetTime = deadline ? new Date(deadline).getTime() : NaN;
+      days = Number.isFinite(targetTime)
+        ? Math.max(14, Math.round((targetTime - todayTime) / (1000 * 3600 * 24)))
+        : 75;
+      if (!Number.isFinite(targetTime)) {
+        deadline = addDaysToDate(todayStr, days);
+      }
       buffer = Math.min(10, Math.max(2, Math.round(days * 0.06)));
       targetDailyMinutes = Math.min(360, Math.max(120, Math.round((280 * 60) / days)));
     } else if (preset === '90day') {
@@ -489,13 +502,21 @@ export default function BacklogHQ() {
       updatedAt: nowMs,
     }));
     const updatedTodos = [...preserved, ...newTodos, ...existingTombstones, ...newTombstones];
+    const { finalPendingTasks } = prunePendingTasksForRoadmap(
+      pendingTasksRef.current,
+      planStartDate,
+      planEndDate,
+      todayStr,
+      nowMs
+    );
     setTodos(updatedTodos);
+    setPendingTasks(finalPendingTasks);
 
     try {
       localStorage.setItem("jee_tracker_backlog_plan", JSON.stringify(newPlan));
     } catch (e) {}
 
-    saveStateToCloudNow({ backlogPlan: newPlan, todos: updatedTodos });
+    saveStateToCloudNow({ backlogPlan: newPlan, todos: updatedTodos, pendingTasks: finalPendingTasks });
   };
 
   // Today's Backlog Tasks from context
@@ -594,11 +615,15 @@ export default function BacklogHQ() {
       const updatedTodos = todos.map(t =>
         t.isBacklogTask ? { ...t, isDeleted: true, deletedAt: now, updatedAt: now } : t
       );
+      const updatedPending = pendingTasksRef.current.map(t =>
+        t.isBacklogTask ? { ...t, isDeleted: true, deletedAt: now, updatedAt: now } : t
+      );
       setTodos(updatedTodos);
+      setPendingTasks(updatedPending);
       try {
         localStorage.removeItem("jee_tracker_backlog_plan");
       } catch (e) {}
-      saveStateToCloudNow({ backlogPlan: null, todos: updatedTodos });
+      saveStateToCloudNow({ backlogPlan: null, todos: updatedTodos, pendingTasks: updatedPending });
     }
   };
 
@@ -660,11 +685,18 @@ export default function BacklogHQ() {
 
     // Build exact roadmap todos while preserving progress & emitting tombstones synchronously
     const nowMs = Date.now();
-    const { syncedTodos, deletedTodos } = buildTodosFromRoadmapPreservingProgress(
+    const { syncedTodos, deletedTodos, planStartDate, planEndDate } = buildTodosFromRoadmapPreservingProgress(
       newRoadmap,
       updatedPlan.id,
       todos,
       { todayStr, nowMs }
+    );
+    const { finalPendingTasks } = prunePendingTasksForRoadmap(
+      pendingTasksRef.current,
+      planStartDate,
+      planEndDate,
+      todayStr,
+      nowMs
     );
 
     const gcalToDelete = deletedTodos
@@ -677,7 +709,8 @@ export default function BacklogHQ() {
     }
 
     setTodos(syncedTodos);
-    saveStateToCloudNow({ backlogPlan: updatedPlan, todos: syncedTodos });
+    setPendingTasks(finalPendingTasks);
+    saveStateToCloudNow({ backlogPlan: updatedPlan, todos: syncedTodos, pendingTasks: finalPendingTasks });
   };
 
   const getHealthBadge = (status: FeasibilityStatus) => {
@@ -1004,7 +1037,10 @@ export default function BacklogHQ() {
                       EXAM DATE TARGET
                     </span>
                     <span className="text-[11px] font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                      {Math.max(1, Math.round((new Date(customTargetDate).getTime() - new Date(todayStr).getTime()) / (1000 * 3600 * 24)))} days
+                      {(() => {
+                        const diff = Math.round((new Date(customTargetDate).getTime() - new Date(todayStr).getTime()) / (1000 * 3600 * 24));
+                        return Number.isFinite(diff) ? `${Math.max(1, diff)} days` : "—";
+                      })()}
                     </span>
                   </div>
                   <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-1.5">

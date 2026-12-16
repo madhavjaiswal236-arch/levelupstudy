@@ -17,6 +17,7 @@ const EXACT_SENSITIVE_KEYS = new Set([
   'access_token',
   'id_token',
   'client_secret',
+  'levelup_active_uid',
   'levelup_gemini_api_key',
   'levelup_ai_mentor_config_v1',
   'levelup_ai_chat_threads_v1',
@@ -78,8 +79,8 @@ export function stripSensitiveStorageKeys(
 }
 
 export function hasPrototypePollutionKey(value: unknown, depth = 0): boolean {
-  if (depth > 25) return true;
   if (value === null || typeof value !== 'object') return false;
+  if (depth > 25) return true;
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {
       if (hasPrototypePollutionKey(value[i], depth + 1)) return true;
@@ -216,27 +217,176 @@ export function validateAndSanitizeBackupPayload(raw: unknown): BackupValidation
       .filter((t: Record<string, any> | null): t is Record<string, any> => t !== null);
   }
 
+  if (sanitized.pendingTasks !== undefined) {
+    if (!Array.isArray(sanitized.pendingTasks) || sanitized.pendingTasks.length > 5000) {
+      return { valid: false, error: 'Backup rejected: invalid pendingTasks array.' };
+    }
+    sanitized.pendingTasks = sanitized.pendingTasks
+      .map(sanitizeTodoEntry)
+      .filter((t: Record<string, any> | null): t is Record<string, any> => t !== null);
+  }
+
+  if (sanitized.loggedTasksToday !== undefined) {
+    if (!Array.isArray(sanitized.loggedTasksToday) || sanitized.loggedTasksToday.length > 1000) {
+      return { valid: false, error: 'Backup rejected: invalid loggedTasksToday array.' };
+    }
+    sanitized.loggedTasksToday = sanitized.loggedTasksToday
+      .filter((entry: unknown) => entry !== null && entry !== undefined && !Array.isArray(entry))
+      .map((entry: unknown) => {
+        if (typeof entry === 'string' || typeof entry === 'number') {
+          return typeof entry === 'string' ? entry.slice(0, 200) : entry;
+        }
+        if (typeof entry === 'object') {
+          const obj = entry as Record<string, any>;
+          const cleanEntry: Record<string, any> = {};
+          for (const [k, v] of Object.entries(obj)) {
+            if (FORBIDDEN_PROTOTYPE_KEYS.has(k) || isSensitiveStorageKey(k)) continue;
+            cleanEntry[k] = v;
+          }
+          if (typeof cleanEntry.text === 'string') {
+            cleanEntry.text = cleanEntry.text.slice(0, 500);
+          }
+          return cleanEntry;
+        }
+        return null;
+      })
+      .filter((entry: unknown) => entry !== null);
+  }
+
+  if (sanitized.unlockedItems !== undefined) {
+    if (!Array.isArray(sanitized.unlockedItems) || sanitized.unlockedItems.length > 500) {
+      return { valid: false, error: 'Backup rejected: invalid unlockedItems array.' };
+    }
+    sanitized.unlockedItems = sanitized.unlockedItems
+      .filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
+      .map((id: string) => id.slice(0, 200));
+  }
+
   if (sanitized.history !== undefined) {
     if (!Array.isArray(sanitized.history) || sanitized.history.length > 3650) {
       return { valid: false, error: 'Backup rejected: invalid history array.' };
     }
+    sanitized.history = sanitized.history
+      .filter(
+        (h: unknown): h is Record<string, any> =>
+          Boolean(h && typeof h === 'object' && !Array.isArray(h) && typeof (h as any).date === 'string'),
+      )
+      .map((h: Record<string, any>) => {
+        const cleanDay: Record<string, any> = {};
+        for (const [k, v] of Object.entries(h)) {
+          if (FORBIDDEN_PROTOTYPE_KEYS.has(k) || isSensitiveStorageKey(k)) continue;
+          cleanDay[k] = v;
+        }
+        cleanDay.date = String(h.date).slice(0, 64);
+        if (h.hoursStudied !== undefined) {
+          cleanDay.hoursStudied = clampFiniteNumber(h.hoursStudied, 0, 24, 0);
+        }
+        if (h.xpEarned !== undefined) {
+          cleanDay.xpEarned = Math.round(clampFiniteNumber(h.xpEarned, 0, 1_000_000, 0));
+        }
+        if (h.sleepTime !== undefined) {
+          cleanDay.sleepTime = clampFiniteNumber(h.sleepTime, 0, 24, 7);
+        }
+        if (h.screenTime !== undefined) {
+          cleanDay.screenTime = clampFiniteNumber(h.screenTime, 0, 24, 2);
+        }
+        if (h.questionsSolved !== undefined) {
+          cleanDay.questionsSolved = Math.round(clampFiniteNumber(h.questionsSolved, 0, 100_000, 0));
+        }
+        if (h.completedTasks !== undefined) {
+          cleanDay.completedTasks = Array.isArray(h.completedTasks) ? h.completedTasks : [];
+        }
+        if (h.plannedTasks !== undefined) {
+          cleanDay.plannedTasks = Array.isArray(h.plannedTasks) ? h.plannedTasks : [];
+        }
+        return cleanDay;
+      });
   }
 
   if (sanitized.practiceSessions !== undefined) {
     if (!Array.isArray(sanitized.practiceSessions) || sanitized.practiceSessions.length > 10000) {
       return { valid: false, error: 'Backup rejected: invalid practiceSessions array.' };
     }
+    sanitized.practiceSessions = sanitized.practiceSessions.filter(
+      (s: unknown) => Boolean(s && typeof s === 'object' && !Array.isArray(s)),
+    );
   }
 
   if (sanitized.habits !== undefined) {
     if (!Array.isArray(sanitized.habits) || sanitized.habits.length > 200) {
       return { valid: false, error: 'Backup rejected: invalid habits array.' };
     }
+    sanitized.habits = sanitized.habits.filter(
+      (h: unknown) => Boolean(h && typeof h === 'object' && !Array.isArray(h) && typeof (h as any).name === 'string'),
+    );
   }
 
   if (sanitized.monthlyGoals !== undefined) {
     if (!Array.isArray(sanitized.monthlyGoals) || sanitized.monthlyGoals.length > 200) {
       return { valid: false, error: 'Backup rejected: invalid monthlyGoals array.' };
+    }
+    sanitized.monthlyGoals = sanitized.monthlyGoals.filter(
+      (g: unknown) => Boolean(g && typeof g === 'object' && !Array.isArray(g)),
+    );
+  }
+
+  if (sanitized.lifeMetrics !== undefined) {
+    if (!Array.isArray(sanitized.lifeMetrics) || sanitized.lifeMetrics.length > 3650) {
+      return { valid: false, error: 'Backup rejected: invalid lifeMetrics array.' };
+    }
+    sanitized.lifeMetrics = sanitized.lifeMetrics.filter(
+      (m: unknown) => Boolean(m && typeof m === 'object' && !Array.isArray(m)),
+    );
+  }
+
+  if (sanitized.syllabus !== undefined) {
+    if (!sanitized.syllabus || typeof sanitized.syllabus !== 'object' || Array.isArray(sanitized.syllabus)) {
+      return { valid: false, error: 'Backup rejected: syllabus must be a valid subject map object.' };
+    }
+    const cleanSyllabus: Record<string, any[]> = {};
+    for (const [subj, chapters] of Object.entries(sanitized.syllabus)) {
+      if (FORBIDDEN_PROTOTYPE_KEYS.has(subj) || !Array.isArray(chapters)) {
+        return { valid: false, error: `Backup rejected: syllabus subject "${subj}" must be an array of chapters.` };
+      }
+      if (chapters.length > 300) {
+        return { valid: false, error: `Backup rejected: syllabus subject "${subj}" exceeds 300 chapters.` };
+      }
+      cleanSyllabus[subj] = chapters
+        .filter((ch: unknown): ch is Record<string, any> => Boolean(ch && typeof ch === 'object' && !Array.isArray(ch) && typeof (ch as any).name === 'string'))
+        .map((ch: Record<string, any>) => {
+          const cleanChap: Record<string, any> = {};
+          for (const [k, v] of Object.entries(ch)) {
+            if (FORBIDDEN_PROTOTYPE_KEYS.has(k) || isSensitiveStorageKey(k)) continue;
+            cleanChap[k] = v;
+          }
+          cleanChap.name = String(ch.name).slice(0, 200);
+          if (ch.accuracy !== undefined) cleanChap.accuracy = Math.round(clampFiniteNumber(ch.accuracy, 0, 100, 0));
+          if (ch.pyq !== undefined) cleanChap.pyq = Math.round(clampFiniteNumber(ch.pyq, 0, 100_000, 0));
+          if (ch.mastery !== undefined) cleanChap.mastery = Math.round(clampFiniteNumber(ch.mastery, 0, 100, 0));
+          if (ch.lectures !== undefined) cleanChap.lectures = Math.round(clampFiniteNumber(ch.lectures, 0, 1000, 0));
+          if (ch.backlog !== undefined) cleanChap.backlog = Math.round(clampFiniteNumber(ch.backlog, 0, 1000, 0));
+          if (ch.lastLectureNumber !== undefined) {
+            cleanChap.lastLectureNumber = Math.round(clampFiniteNumber(ch.lastLectureNumber, 0, 1000, 0));
+          }
+          return cleanChap;
+        });
+    }
+    sanitized.syllabus = cleanSyllabus;
+  }
+
+  if (sanitized.backlogPlan !== undefined && sanitized.backlogPlan !== null) {
+    if (
+      typeof sanitized.backlogPlan !== 'object' ||
+      Array.isArray(sanitized.backlogPlan) ||
+      !sanitized.backlogPlan.settings ||
+      typeof sanitized.backlogPlan.settings !== 'object' ||
+      Array.isArray(sanitized.backlogPlan.settings) ||
+      !Array.isArray(sanitized.backlogPlan.subjects)
+    ) {
+      return { valid: false, error: 'Backup rejected: invalid backlogPlan structure.' };
+    }
+    if (sanitized.backlogPlan.roadmap !== undefined && !Array.isArray(sanitized.backlogPlan.roadmap)) {
+      return { valid: false, error: 'Backup rejected: backlogPlan.roadmap must be an array.' };
     }
   }
 

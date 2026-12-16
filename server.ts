@@ -553,6 +553,16 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', mode: 'ai-and-offline-coach' });
 });
 
+app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (err?.type === 'entity.too.large' || err?.status === 413) {
+    return res.status(413).json({
+      code: 'PAYLOAD_TOO_LARGE',
+      error: 'Request payload too large (max 512KB).',
+    });
+  }
+  return next(err);
+});
+
 async function startServer() {
   // Vite development middleware vs Static file server
   if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {

@@ -368,14 +368,27 @@ const Settings = React.memo(function Settings() {
   const [deepWorkTime, setDeepWorkTime] = useState(50);
   const [mainGoal, setMainGoal] = useState("Crack JEE 2026");
 
+  const clampPomo = (v: unknown) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(120, Math.max(5, Math.round(n))) : 25;
+  };
+  const clampDeepWork = (v: unknown) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(240, Math.max(10, Math.round(n))) : 50;
+  };
+
   const handleSave = () => {
+    const safePomo = clampPomo(pomoTime);
+    const safeDeepWork = clampDeepWork(deepWorkTime);
+    setPomoTime(safePomo);
+    setDeepWorkTime(safeDeepWork);
     try {
       localStorage.setItem(
         "app_settings_extended",
         JSON.stringify({
           rolloverTime,
-          pomoTime,
-          deepWorkTime,
+          pomoTime: safePomo,
+          deepWorkTime: safeDeepWork,
           mainGoal,
         }),
       );
@@ -394,8 +407,8 @@ const Settings = React.memo(function Settings() {
       try {
         const parsed = JSON.parse(saved);
         if (parsed.rolloverTime) setRolloverTime(parsed.rolloverTime);
-        if (parsed.pomoTime) setPomoTime(parsed.pomoTime);
-        if (parsed.deepWorkTime) setDeepWorkTime(parsed.deepWorkTime);
+        if (parsed.pomoTime !== undefined) setPomoTime(clampPomo(parsed.pomoTime));
+        if (parsed.deepWorkTime !== undefined) setDeepWorkTime(clampDeepWork(parsed.deepWorkTime));
         if (parsed.mainGoal) setMainGoal(parsed.mainGoal);
       } catch (e) {
         console.warn("Failed to parse app_settings_extended in Settings", e);
@@ -599,7 +612,11 @@ const Settings = React.memo(function Settings() {
                       min={5}
                       max={120}
                       value={pomoTime}
-                      onChange={(e) => setPomoTime(Number(e.target.value))}
+                      onChange={(e) => {
+                        const n = Number(e.target.value);
+                        setPomoTime(Number.isFinite(n) ? n : 25);
+                      }}
+                      onBlur={() => setPomoTime(clampPomo(pomoTime))}
                       className="w-full bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-purple-500 transition-colors font-mono"
                     />
                   </div>
@@ -612,7 +629,11 @@ const Settings = React.memo(function Settings() {
                       min={10}
                       max={240}
                       value={deepWorkTime}
-                      onChange={(e) => setDeepWorkTime(Number(e.target.value))}
+                      onChange={(e) => {
+                        const n = Number(e.target.value);
+                        setDeepWorkTime(Number.isFinite(n) ? n : 50);
+                      }}
+                      onBlur={() => setDeepWorkTime(clampDeepWork(deepWorkTime))}
                       className="w-full bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-purple-500 transition-colors font-mono"
                     />
                   </div>
@@ -753,7 +774,7 @@ const Settings = React.memo(function Settings() {
 
               const selectPaceCard = (goalXpVal: number) => {
                 setTotalXpGoal(goalXpVal);
-                setDailyTarget((prev) => (prev && prev <= 500 ? prev : 100));
+                setDailyTarget((prev) => (prev && prev > 0 ? prev : 100));
               };
 
               return (

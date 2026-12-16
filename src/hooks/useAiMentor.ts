@@ -149,11 +149,19 @@ export function useDailyAiMentor(options?: {
 
   const [briefing, setBriefing] = useState<DailyAiBriefing>(offlineFallback);
   const [isLoading, setIsLoading] = useState(false);
+  const sleepTier = snapshot.canonicalReport?.telemetry.sleepTier;
 
   // Keep offline fallback immediately updated whenever snapshot changes while not using an active AI briefing
   useEffect(() => {
-    setBriefing((prev) => (prev.source === 'ai' && status.isActive && prev.dateKey === snapshot.dateKey ? prev : offlineFallback));
-  }, [offlineFallback, status.isActive, snapshot.dateKey]);
+    setBriefing((prev) =>
+      prev.source === 'ai' &&
+      status.isActive &&
+      prev.dateKey === snapshot.dateKey &&
+      (!sleepTier || !prev.sleepTier || prev.sleepTier === sleepTier)
+        ? prev
+        : offlineFallback,
+    );
+  }, [offlineFallback, status.isActive, snapshot.dateKey, sleepTier]);
 
   const loadBriefing = useCallback(
     async (forceRefresh = false, focusPrompt?: string) => {
@@ -187,8 +195,8 @@ export function useDailyAiMentor(options?: {
     return () => {
       cancelled = true;
     };
-    // Trigger daily fetch when day changes or AI config toggles/updates
-  }, [autoFetch, status.isActive, status.tick, snapshot.dateKey]);
+    // Trigger daily fetch when day changes, sleep tier shifts, or AI config toggles/updates
+  }, [autoFetch, status.isActive, status.tick, snapshot.dateKey, sleepTier]);
 
   return {
     snapshot,
