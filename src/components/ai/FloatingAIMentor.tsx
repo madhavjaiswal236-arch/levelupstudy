@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -118,13 +118,14 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
   // Local-only multi-thread chat history
   const [threads, setThreads] = useState<AiChatThread[]>(() => loadChatThreads());
   const threadsRef = useRef<AiChatThread[]>(threads);
-  threadsRef.current = threads;
+  useEffect(() => {
+    threadsRef.current = threads;
+  }, [threads]);
   const didMountThreadsRef = useRef(false);
 
-  const [activeThreadId, setActiveThreadId] = useState<string>(() => {
-    const existing = loadChatThreads();
-    return existing[0]?.id || createNewThread().id;
-  });
+  const [activeThreadId, setActiveThreadId] = useState<string>(
+    () => threads[0]?.id || createNewThread().id,
+  );
 
   const [inputText, setInputText] = useState('');
   const [sendingThreadIds, setSendingThreadIds] = useState<Record<string, boolean>>({});
@@ -134,6 +135,9 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fabRef = useRef<HTMLButtonElement | null>(null);
+  const openedFromFabRef = useRef(false);
+  const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const mobileDrawerRef = useRef<HTMLElement | null>(null);
   const mobileMenuButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -173,19 +177,34 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
+  // Abort any in-flight chat requests on unmount
+  useEffect(() => {
+    const controllers = abortControllersRef.current;
+    return () => {
+      controllers.forEach((ctrl) => ctrl.abort());
+      controllers.clear();
+    };
+  }, []);
+
   // Lock background page scroll and manage focus capture/restoration for the full-page modal
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
       restoreFocusOnCloseRef.current = true;
-      if (document.activeElement instanceof HTMLElement) {
+      if (!openedFromFabRef.current && document.activeElement instanceof HTMLElement) {
         previousFocusRef.current = document.activeElement;
       }
       setTimeout(() => textareaRef.current?.focus(), 60);
     } else if (!isOpen && wasOpenRef.current) {
       const target = previousFocusRef.current;
       previousFocusRef.current = null;
-      if (restoreFocusOnCloseRef.current && target && target.isConnected) {
-        setTimeout(() => target.focus(), 0);
+      const returnToFab = openedFromFabRef.current;
+      openedFromFabRef.current = false;
+      if (restoreFocusOnCloseRef.current) {
+        if (returnToFab) {
+          setTimeout(() => fabRef.current?.focus(), 0);
+        } else if (target && target.isConnected) {
+          setTimeout(() => target.focus(), 0);
+        }
       }
       restoreFocusOnCloseRef.current = true;
     }
@@ -293,6 +312,9 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
     ) => {
       if (sendingThreadIdsRef.current[threadId]) return;
       sendingThreadIdsRef.current[threadId] = true;
+      const controller = new AbortController();
+      abortControllersRef.current.get(threadId)?.abort();
+      abortControllersRef.current.set(threadId, controller);
       setSendingThreadIds((prev) => ({ ...prev, [threadId]: true }));
       setThreadErrors((prev) => {
         if (!(threadId in prev)) return prev;
@@ -301,7 +323,8 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
         return next;
       });
       try {
-        const result = await sendMentorChatMessage(snapshot, turns);
+        const result = await sendMentorChatMessage(snapshot, turns, { signal: controller.signal });
+        if (controller.signal.aborted) return;
         const aiMessage: AiChatMessage = {
           id: generateChatId('ai'),
           role: 'model',
@@ -311,11 +334,14 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
         };
         setThreads((prev) => appendReplyIfThreadExistsPure(prev, threadId, aiMessage));
       } catch (err: any) {
-        if (threadsRef.current.some((t) => t.id === threadId)) {
+        if (!controller.signal.aborted && err?.code !== 'ABORTED' && threadsRef.current.some((t) => t.id === threadId)) {
           const msg = err?.message || 'Could not reach Gemini right now. Please try again.';
           setThreadErrors((prev) => ({ ...prev, [threadId]: msg }));
         }
       } finally {
+        if (abortControllersRef.current.get(threadId) === controller) {
+          abortControllersRef.current.delete(threadId);
+        }
         delete sendingThreadIdsRef.current[threadId];
         setSendingThreadIds((prev) => {
           if (!(threadId in prev)) return prev;
@@ -485,6 +511,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
       suppressNextClickRef.current = false;
       return;
     }
+    openedFromFabRef.current = true;
     setIsOpen(true);
     setTimeout(() => textareaRef.current?.focus(), 120);
   };
@@ -498,6 +525,8 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
 
   const handleDeleteThread = (threadId: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    abortControllersRef.current.get(threadId)?.abort();
+    abortControllersRef.current.delete(threadId);
     const next = deleteThreadPure(threadsRef.current, threadId);
     setThreads(next);
     delete sendingThreadIdsRef.current[threadId];
@@ -519,6 +548,8 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
   };
 
   const handleClearAllThreads = () => {
+    abortControllersRef.current.forEach((ctrl) => ctrl.abort());
+    abortControllersRef.current.clear();
     const next = clearAllChatThreads();
     setThreads(next);
     sendingThreadIdsRef.current = {};
@@ -569,7 +600,10 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
 
   if (hidden || typeof document === 'undefined') return null;
 
-  const offlineSnapshotSummary = buildOfflineFallbackBriefing(snapshot);
+  const offlineSnapshotSummary = useMemo(
+    () => buildOfflineFallbackBriefing(snapshot),
+    [snapshot],
+  );
   const rm = snapshot.raceMetrics;
 
   const renderSidebarContent = () => (
@@ -682,6 +716,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
       {/* Draggable Floating AI Mentor Icon (hidden while full-page chat is open) */}
       {!isOpen && (
         <button
+          ref={fabRef}
           type="button"
           data-no-swipe="true"
           onPointerDown={handlePointerDown}

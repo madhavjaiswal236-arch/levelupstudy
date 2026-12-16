@@ -1,0 +1,13 @@
+node_modules/
+dist/
+dist-server/
+build/
+coverage/
+tmp/
+.aistudio/
+android/
+*.log
+.env
+.env.*
+!.env.example
+client_secret*.json

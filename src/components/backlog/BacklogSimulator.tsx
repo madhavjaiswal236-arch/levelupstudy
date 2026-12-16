@@ -12,6 +12,7 @@ import {
   getTaskSignaturesWithLegacy
 } from '@/lib/backlog/engine';
 import { BacklogPlan, FeasibilityStatus } from '@/lib/backlog/types';
+import { getActiveBacklogPlanKey } from '@/lib/utils';
 
 interface BacklogSimulatorProps {
   onClose: () => void;
@@ -217,7 +218,7 @@ export const BacklogSimulator: React.FC<BacklogSimulatorProps> = ({ onClose }) =
     setBacklogPlan(updatedPlan);
     if (typeof window !== "undefined") {
       try {
-        localStorage.setItem("jee_tracker_backlog_plan", JSON.stringify(updatedPlan));
+        localStorage.setItem(getActiveBacklogPlanKey(), JSON.stringify(updatedPlan));
       } catch (e) {}
     }
     setTodos(mergedTodos);

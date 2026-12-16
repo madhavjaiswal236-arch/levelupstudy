@@ -33,6 +33,7 @@ import {
   updateAiMentorConfig,
   clearCachedDailyBriefing,
   getAiConfigTriggerSignature,
+  AI_CONFIG_CHANGED_EVENT,
 } from './aiConfigStore';
 import {
   sanitizeApiKey,
@@ -812,5 +813,44 @@ describe('AI client timeout, sleepTier cache invalidation, and malformed respons
       code: 'INVALID_PAYLOAD',
       message: 'Invalid chat payload',
     });
+  });
+
+  it('sanitizes NaN/Infinity sleep/screen overrides, handles Jan-Mar targetDate, and notifies on clearCachedDailyBriefing', async () => {
+    const snap = buildStudentContextSnapshot({
+      playerName: 'Aria',
+      xp: 2000,
+      level: 5,
+      streakDays: 4,
+      dailyTarget: 600,
+      totalXpGoal: 100000,
+      hoursStudiedToday: -2,
+      xpGainedToday: 300,
+      questionsSolved: 60,
+      accuracy: 80,
+      todayDateStr: '2026-01-15',
+      sleepOverride: Number.NaN,
+      screenOverride: Infinity,
+      todos: [],
+      history: [],
+      practiceSessions: [],
+      syllabus: { Physics: [], Chemistry: [], Mathematics: [] },
+    });
+
+    expect(snap.promptText).not.toContain('NaNh');
+    expect(snap.promptText).not.toContain('Infinity');
+    expect(snap.raceMetrics.targetDate).toBe('2026-04-01');
+    expect(snap.raceMetrics.avgDailyHours7d).toBe(0);
+
+    let fired = 0;
+    const origDispatch = window.dispatchEvent;
+    window.dispatchEvent = ((evt: Event) => {
+      if (evt?.type === AI_CONFIG_CHANGED_EVENT) fired += 1;
+      return true;
+    }) as any;
+    const sigBefore = getAiConfigTriggerSignature();
+    clearCachedDailyBriefing();
+    window.dispatchEvent = origDispatch;
+    expect(fired).toBe(1);
+    expect(getAiConfigTriggerSignature()).not.toBe(sigBefore);
   });
 });

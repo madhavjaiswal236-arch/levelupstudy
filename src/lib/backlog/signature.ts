@@ -14,6 +14,9 @@ export function classifyPracticeSubtype(task: {
   const taskText = (task.text || task.title || '').toLowerCase().trim();
   const idStr = String(task.id || '').toLowerCase().trim();
 
+  const isExplicitMid = explicitSub === 'mid' || idStr.endsWith('_practice_mid') || idStr.includes('practice_mid');
+  if (isExplicitMid) return 'mid';
+
   const isFinal =
     explicitSub === 'final' ||
     /\b(mastery|final)\b/i.test(taskText) ||
@@ -22,10 +25,7 @@ export function classifyPracticeSubtype(task: {
   if (isFinal) return 'final';
 
   const isMid =
-    explicitSub === 'mid' ||
     /\bmid\b/i.test(taskText) ||
-    idStr.endsWith('_practice_mid') ||
-    idStr.includes('practice_mid') ||
     /\bpractice\s*\(\s*\d+\s*questions?\s*\)/i.test(taskText);
   if (isMid) return 'mid';
 
@@ -45,16 +45,17 @@ export function classifyRevisionSubtype(task: {
   const lecNum =
     typeof task.lectureNumber === 'number' && !isNaN(task.lectureNumber) ? task.lectureNumber : 0;
 
-  const isFinal =
-    explicitSub === 'final' ||
-    /\b(full|final)\b/i.test(taskText) ||
-    idStr.endsWith('_rev_final') ||
-    idStr.includes('rev_final');
-  if (isFinal) return 'final';
-
+  if (explicitSub === 'final' || idStr.endsWith('_rev_final') || idStr.includes('rev_final')) {
+    return 'final';
+  }
   if (explicitSub.startsWith('part_')) return explicitSub;
+
   const partMatch = taskText.match(/\bpart\s*(\d+)\b/i);
   if (partMatch) return `part_${partMatch[1]}`;
+
+  if (/\bfull\s+chapter\s+revision\b/i.test(taskText) || /\b(full|final)\b/i.test(taskText)) {
+    return 'final';
+  }
   if (lecNum > 0) return `lec_${lecNum}`;
   const revIdMatch = idStr.match(/_rev_(\d+)$/);
   if (revIdMatch) return `part_${revIdMatch[1]}`;

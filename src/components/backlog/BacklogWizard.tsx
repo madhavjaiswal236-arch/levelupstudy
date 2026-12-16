@@ -37,7 +37,7 @@ import {
 } from '@/lib/backlog/engine';
 import { ChapterLectureModal } from './ChapterLectureModal';
 import { getTaskSignaturesWithLegacy } from '@/lib/backlog/signature';
-import { getLocalDateString } from '@/lib/utils';
+import { getLocalDateString, getActiveBacklogPlanKey } from '@/lib/utils';
 import { formatTime12h } from '@/lib/studyBlock';
 import { batchDeleteCalendarEvents } from '@/lib/calendar';
 
@@ -517,7 +517,7 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
     // Save directly to dedicated fallback key in localStorage
     if (typeof window !== "undefined") {
       try {
-        localStorage.setItem("jee_tracker_backlog_plan", JSON.stringify(newPlan));
+        localStorage.setItem(getActiveBacklogPlanKey(), JSON.stringify(newPlan));
       } catch (e) {
         console.warn("Failed to write backlog plan to backup storage:", e);
       }

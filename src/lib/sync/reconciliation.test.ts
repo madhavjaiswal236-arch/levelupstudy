@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   reconcileState,
   mergeTaskArrays,
+  mergeHabits,
   hasMeaningfulUserData,
 } from "./reconciliation";
 
@@ -196,5 +197,48 @@ describe("Local-First Data Safety & Reconciliation", () => {
     const merged = mergeTaskArrays(localTasks, cloudTasks);
     expect(merged).toHaveLength(1);
     expect(merged[0].isDeleted).toBe(true);
+  });
+
+  it("never un-checks a completed task across devices and handles Firestore Timestamp objects", () => {
+    const localTasks: any[] = [
+      { id: "t_done", text: "Electrostatics", completed: true, updatedAt: 1000000 },
+    ];
+    const cloudTasks: any[] = [
+      {
+        id: "t_done",
+        text: "Electrostatics",
+        completed: false,
+        calendarSynced: true,
+        updatedAt: { seconds: 1700000, nanoseconds: 0 },
+      },
+    ];
+    const merged = mergeTaskArrays(localTasks, cloudTasks);
+    expect(merged[0].completed).toBe(true);
+    expect(merged[0].calendarSynced).toBe(true);
+  });
+
+  it("isolates mergeHabits by monthKey and respects backlogPlanDeletedAt tombstone", () => {
+    const habits = mergeHabits(
+      [{ id: "h1", name: "Revise", monthKey: "2026-12", completedDays: [1, 2] }],
+      [{ id: "h1", name: "Revise", monthKey: "2026-11", completedDays: [28, 29] }],
+    );
+    expect(habits[0].monthKey).toBe("2026-12");
+    expect(habits[0].completedDays).toEqual([1, 2]);
+
+    const habitsCloudNewer = mergeHabits(
+      [{ id: "h1", name: "Revise", monthKey: "2026-11", completedDays: [28, 29] }],
+      [{ id: "h1", name: "Revise", monthKey: "2026-12", completedDays: [1, 2] }],
+    );
+    expect(habitsCloudNewer[0].monthKey).toBe("2026-12");
+    expect(habitsCloudNewer[0].completedDays).toEqual([1, 2]);
+
+    const res = reconcileState(
+      { xp: 500, backlogPlan: null, backlogPlanDeletedAt: 2000000 },
+      {
+        xp: 500,
+        backlogPlan: { id: "old", updatedAt: new Date(1000000).toISOString(), subjects: [{ name: "Physics", chapters: [] }] },
+      },
+    );
+    expect(res.mergedState.backlogPlan).toBeNull();
   });
 });

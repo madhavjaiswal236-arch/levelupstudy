@@ -5,7 +5,7 @@ import { AlertTriangle, CheckCircle2, RefreshCw, Calendar, Clock, ArrowRight, Sh
 import { Todo, useAppContext } from '@/context/AppContext';
 import { recalculateRoadmap } from '@/lib/backlog/adaptive';
 import { RecalculationDiff } from '@/lib/backlog/types';
-import { getLocalDateString } from '@/lib/utils';
+import { getLocalDateString, getActiveBacklogPlanKey } from '@/lib/utils';
 
 interface BacklogMissedModalProps {
   missedTasks: Todo[];
@@ -65,7 +65,7 @@ export const BacklogMissedModal: React.FC<BacklogMissedModalProps> = ({ missedTa
     setBacklogPlan(updatedPlan);
     if (typeof window !== "undefined") {
       try {
-        localStorage.setItem("jee_tracker_backlog_plan", JSON.stringify(updatedPlan));
+        localStorage.setItem(getActiveBacklogPlanKey(), JSON.stringify(updatedPlan));
       } catch (e) {}
     }
     setTodos(newTodos);

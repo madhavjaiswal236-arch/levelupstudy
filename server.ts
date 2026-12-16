@@ -378,7 +378,18 @@ const app = express();
 app.set('trust proxy', 1);
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
-// Middleware to parse requests
+// Middleware to parse requests & enforce JSON Content-Type on non-empty POST bodies
+app.use('/api', (req, res, next) => {
+  if (req.method === 'POST') {
+    const hasBody = Number(req.headers['content-length'] || 0) > 0 || Boolean(req.headers['transfer-encoding']);
+    const rawCt = String(req.headers['content-type'] || '');
+    const mediaType = rawCt.split(';')[0].trim().toLowerCase();
+    if ((hasBody || mediaType) && mediaType && mediaType !== 'application/json' && !mediaType.endsWith('+json')) {
+      return res.status(400).json({ code: 'UNSUPPORTED_CONTENT_TYPE', error: 'Unsupported Content-Type; expected application/json.' });
+    }
+  }
+  return next();
+});
 app.use(express.json({ limit: '512kb' }));
 app.use('/api', (req, res, next) => {
   if (
@@ -418,17 +429,33 @@ app.use((req, res, next) => {
     if (allowedOrigins.has(originUrl)) return true;
     try {
       const parsed = new URL(originUrl);
-      const hostname = parsed.hostname;
-      if (hostname === 'localhost' || hostname === '127.0.0.1') return true;
+      const { protocol, hostname, port } = parsed;
+      if (hostname === 'localhost' || hostname === '127.0.0.1') {
+        return protocol === 'http:' || protocol === 'https:' || protocol === 'capacitor:';
+      }
+      if (protocol !== 'https:') return false;
       // Whitelist exact trusted app domains instead of open wildcard suffix matching
+      const vercelHosts = [
+        process.env.VERCEL_URL,
+        process.env.VERCEL_BRANCH_URL,
+        process.env.VERCEL_PROJECT_PRODUCTION_URL,
+      ]
+        .map((v) => (typeof v === 'string' ? v.trim().replace(/^https?:\/\//i, '').split('/')[0].toLowerCase() : ''))
+        .filter(Boolean);
       const allowedHosts = new Set([
         'levelup-study.vercel.app',
         'levelupstudy.vercel.app',
         'ais-pre-2euhcrau4rvk3hkgfjrppb-413884331750.asia-southeast1.run.app',
         'ais-dev-2euhcrau4rvk3hkgfjrppb-413884331750.asia-southeast1.run.app',
+        ...vercelHosts,
       ]);
-      if (allowedHosts.has(hostname)) return true;
-      if (process.env.APP_URL && new URL(process.env.APP_URL).hostname === hostname) return true;
+      if (allowedHosts.has(hostname.toLowerCase())) return true;
+      if (process.env.APP_URL) {
+        const appUrl = new URL(process.env.APP_URL);
+        if (appUrl.protocol === protocol && appUrl.hostname === hostname && (!appUrl.port || appUrl.port === port)) {
+          return true;
+        }
+      }
     } catch (e) {
       return false;
     }
@@ -443,7 +470,7 @@ app.use((req, res, next) => {
     } else {
       return res.status(403).json({ error: 'CORS policy: Origin forbidden' });
     }
-  } else if (req.method === 'POST' && req.path.startsWith('/api/auth/google/')) {
+  } else if (req.method === 'POST' && req.path.toLowerCase().startsWith('/api/auth/google/')) {
     const refererHeader = req.headers.referer;
     if (typeof refererHeader !== 'string' || !refererHeader.trim()) {
       return res.status(403).json({ error: 'CSRF policy: Missing Origin or Referer header' });
@@ -577,7 +604,11 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', mode: 'ai-and-offline-coach' });
 });
 
-app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API route not found' });
+});
+
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
   if (err?.type === 'entity.too.large' || err?.status === 413) {
     return res.status(413).json({
       code: 'PAYLOAD_TOO_LARGE',
@@ -588,6 +619,11 @@ app.use((err: any, _req: express.Request, res: express.Response, next: express.N
     return res.status(400).json({
       code: 'INVALID_JSON',
       error: 'Invalid JSON request body.',
+    });
+  }
+  if (req.path.toLowerCase().startsWith('/api')) {
+    return res.status(err?.status && err.status >= 400 && err.status < 500 ? err.status : 500).json({
+      error: err?.status && err.status < 500 ? (err.message || 'Bad request') : 'Internal server error',
     });
   }
   return next(err);

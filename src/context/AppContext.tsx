@@ -7,7 +7,7 @@ import {
   deleteUserAccountAndCloudData,
   auth,
 } from "@/lib/firebase";
-import { reconcileState, hasMeaningfulUserData } from "@/lib/sync/reconciliation";
+import { reconcileState, hasMeaningfulUserData, getTimestampMs } from "@/lib/sync/reconciliation";
 import {
   isSensitiveStorageKey,
   stripSensitiveStorageKeys,
@@ -27,7 +27,7 @@ import { initAuth } from "@/lib/firebase";
 import { BacklogPlan } from "@/lib/backlog/types";
 export type { BacklogPlan };
 import { reconstructPlanFromTodos } from "@/lib/backlog/engine";
-import { getLevelFromXp, getLocalDateString, isCurrentDayTask, getLogicalDate, setCachedRolloverTime } from "@/lib/utils";
+import { getLevelFromXp, getLocalDateString, isCurrentDayTask, getLogicalDate, setCachedRolloverTime, getActiveBacklogPlanKey } from "@/lib/utils";
 export { getLogicalDate, setCachedRolloverTime };
 import { sanitizeAndHealTodos, getActiveStudyBlock, calculateNextAvailableStudySlot } from "@/lib/studyBlock";
 import { deleteCalendarEvent, deleteGoogleTask, resetStudyCalendarCache } from "@/lib/calendar";
@@ -858,12 +858,14 @@ function safePersistLocalState(
 function normalizeParsedLocalState(parsed: any) {
   const today = getLogicalDate();
   const todayKey = getStandardDateKey(today);
+  const activeNs = typeof window !== "undefined" ? (localStorage.getItem(ACTIVE_NAMESPACE_KEY) || "guest") : "guest";
+  const scopedAppStartKey = `levelup_app_start_date_${/^[A-Za-z0-9_-]{3,128}$/.test(activeNs) ? activeNs : "guest"}`;
   const savedStorageDate =
-    typeof window !== "undefined" ? localStorage.getItem("levelup_app_start_date") : null;
+    typeof window !== "undefined" ? localStorage.getItem(scopedAppStartKey) || localStorage.getItem("levelup_app_start_date") : null;
   const loadedAppStartDate = parsed.appStartDate || savedStorageDate || todayKey;
   try {
     if (typeof window !== "undefined") {
-      localStorage.setItem("levelup_app_start_date", loadedAppStartDate);
+      localStorage.setItem(scopedAppStartKey, loadedAppStartDate);
     }
   } catch {}
 
@@ -895,7 +897,6 @@ function normalizeParsedLocalState(parsed: any) {
     loadedHistory = updatedHistory;
     loadedXpToday = 0;
     loadedHoursToday = 0;
-    loadedStreak = 0;
   }
 
   let initialNeedsRollover = false;
@@ -908,6 +909,8 @@ function normalizeParsedLocalState(parsed: any) {
     if (missingDates.length > 0) {
       initialPendingMissedDays = missingDates;
     }
+  } else {
+    loadedStreak = 0;
   }
 
   const loadedSyllabus = parsed.syllabus || initialSyllabusData;
@@ -930,7 +933,7 @@ function normalizeParsedLocalState(parsed: any) {
   let loadedBacklogPlan: BacklogPlan | null = parsed.backlogPlan || null;
   if (!loadedBacklogPlan && typeof window !== "undefined") {
     try {
-      const backupPlanStr = localStorage.getItem("jee_tracker_backlog_plan");
+      const backupPlanStr = localStorage.getItem(getActiveBacklogPlanKey());
       if (backupPlanStr) {
         loadedBacklogPlan = JSON.parse(backupPlanStr);
       }
@@ -1008,7 +1011,7 @@ function normalizeParsedLocalState(parsed: any) {
     accuracy: parsed.accuracy || 0,
     speedScore: parsed.speedScore || 0,
     streakDays: loadedStreak,
-    lastStudyDate: todayKey,
+    lastStudyDate: initialNeedsRollover && effectiveLastStudyDate ? effectiveLastStudyDate : todayKey,
     focusBadges: parsed.focusBadges || 0,
     syllabus: mergedSyllabus,
     activeBoost: parsed.activeBoost || null,
@@ -1449,10 +1452,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (mergedState.focusBadges !== undefined) setFocusBadges(mergedState.focusBadges);
     if (mergedState.syllabus !== undefined) setSyllabus(mergedState.syllabus);
     if (mergedState.activeBoost !== undefined) setActiveBoost(mergedState.activeBoost);
-    if (mergedState.appStartDate !== undefined && mergedState.appStartDate) setAppStartDate(mergedState.appStartDate);
+    if (mergedState.appStartDate !== undefined && mergedState.appStartDate) setAppStartDateState(mergedState.appStartDate);
+    if (mergedState.lastSyncTimestamp) {
+      setLastSyncTimestampState(mergedState.lastSyncTimestamp);
+      lastSyncTimestampRef.current = mergedState.lastSyncTimestamp;
+    }
     if (mergedState.class11EndDate !== undefined) setClass11EndDate(mergedState.class11EndDate);
     if (mergedState.isClass11SetupDone !== undefined) setIsClass11SetupDone(mergedState.isClass11SetupDone);
     if (mergedState.backlogPriorities !== undefined) setBacklogPriorities(mergedState.backlogPriorities);
+    const scopedApplyKeys = getScopedStorageKeys(activeUidRef.current);
     if (mergedState.backlogPlan !== undefined) {
       // Never overwrite an active local backlog plan with a null/empty remote value
       if (mergedState.backlogPlan || !(latestStateRef.current?.backlogPlan?.subjects?.length > 0)) {
@@ -1460,12 +1468,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       if (mergedState.backlogPlan && typeof window !== "undefined") {
         try {
-          localStorage.setItem("jee_tracker_backlog_plan", JSON.stringify(mergedState.backlogPlan));
+          localStorage.setItem(scopedApplyKeys.backlogPlan, JSON.stringify(mergedState.backlogPlan));
         } catch (e) {}
       }
     } else {
       try {
-        const backupPlanStr = typeof window !== "undefined" ? localStorage.getItem("jee_tracker_backlog_plan") : null;
+        const backupPlanStr = typeof window !== "undefined" ? localStorage.getItem(scopedApplyKeys.backlogPlan) : null;
         if (backupPlanStr) {
           const parsedPlan = JSON.parse(backupPlanStr);
           setBacklogPlan(parsedPlan);
@@ -1515,14 +1523,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setScheduleProfile(mergedState.scheduleProfile);
       try {
         if (typeof window !== "undefined") {
-          localStorage.setItem("LEVELUP_SCHEDULE_PROFILE", JSON.stringify(mergedState.scheduleProfile));
+          localStorage.setItem(scopedApplyKeys.scheduleProfile, JSON.stringify(mergedState.scheduleProfile));
         }
       } catch (e) {}
     }
     if (mergedState.extendedSettings !== undefined && mergedState.extendedSettings) {
       try {
         if (typeof window !== "undefined") {
-          localStorage.setItem("app_settings_extended", JSON.stringify(mergedState.extendedSettings));
+          localStorage.setItem(scopedApplyKeys.extendedSettings, JSON.stringify(mergedState.extendedSettings));
         }
       } catch (e) {}
     }
@@ -2048,7 +2056,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Handle Cross-Tab Synchronization
   useEffect(() => {
     const handleStorageChange = (e: StorageEvent) => {
-      if (e.key === LOCAL_STORAGE_KEY && e.newValue) {
+      const scopedPrimary = getScopedStorageKeys(activeUidRef.current).primary;
+      if ((e.key === scopedPrimary || (!activeUidRef.current && e.key === LOCAL_STORAGE_KEY)) && e.newValue) {
         try {
           const parsed = JSON.parse(e.newValue);
           // Protect against another tab pushing empty state over meaningful local data
@@ -2101,13 +2110,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [lastStudyDate, history, todos, firebaseUser, isCloudSyncComplete]);
 
-  // Dedicated immediate backup sync for backlogPlan
+  // Dedicated immediate backup sync for backlogPlan (UID-scoped)
   useEffect(() => {
     if (!isLoaded) return;
     if (typeof window !== "undefined") {
       try {
+        const scopedKey = getScopedStorageKeys(activeUidRef.current).backlogPlan;
         if (backlogPlan) {
-          localStorage.setItem("jee_tracker_backlog_plan", JSON.stringify(backlogPlan));
+          localStorage.setItem(scopedKey, JSON.stringify(backlogPlan));
+        } else {
+          localStorage.removeItem(scopedKey);
         }
       } catch (e) {
         console.warn("Failed to update backlog plan backup:", e);
@@ -3236,6 +3248,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         hoursStudiedToday: baseState.hoursStudiedToday ?? 0,
         lastStudyDate: baseState.lastStudyDate || getStandardDateKey(getLogicalDate()),
         appStartDate: activeStartDate,
+        lastSyncTimestamp: baseState.lastSyncTimestamp ?? Date.now(),
 
         // Goals & Calibration
         dailyTarget: baseState.dailyTarget ?? 100,
@@ -3331,7 +3344,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const errMsg = 'error' in validation ? validation.error : 'Invalid backup file.';
         return { success: false, message: errMsg };
       }
-      const data = validation.data;
+      const data: Record<string, any> = {
+        ...validation.data,
+        lastSyncTimestamp: Math.max(getTimestampMs(validation.data.lastSyncTimestamp), Date.now()),
+      };
 
       const currentLocal = latestStateRef.current || {};
       const { mergedState } = reconcileState(currentLocal, data);

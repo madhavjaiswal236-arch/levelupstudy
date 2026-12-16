@@ -662,4 +662,53 @@ describe('Operation Fortress security & reliability regressions', () => {
     );
     expect(reconciledSafe.mergedState.unlockedItems).toEqual(['badge_1']);
   });
+
+  it('api/index.ts rejects plaintext HTTP production origins and non-JSON Content-Type bodies', async () => {
+    const { default: handler } = await import('../../api/index');
+    const makeRes = () => {
+      const headers: Record<string, string> = {};
+      const state: { status: number; body: string } = { status: 200, body: '' };
+      return {
+        state,
+        res: {
+          setHeader: (k: string, v: string) => { headers[k.toLowerCase()] = String(v); },
+          set statusCode(code: number) { state.status = code; },
+          get statusCode() { return state.status; },
+          end: (chunk?: string) => { state.body = String(chunk || ''); },
+        },
+      };
+    };
+
+    const r1 = makeRes();
+    await handler({ method: 'GET', url: '/api/health', headers: { origin: 'http://levelupstudy.vercel.app' } } as any, r1.res as any);
+    expect(r1.state.status).toBe(403);
+
+    const r2 = makeRes();
+    await handler(
+      {
+        method: 'POST',
+        url: '/api/ai/test',
+        headers: { 'content-type': 'text/plain', 'x-real-ip': '198.51.100.77' },
+        body: '{"apiKey":"test"}',
+      } as any,
+      r2.res as any,
+    );
+    expect(r2.state.status).toBe(400);
+    expect(JSON.parse(r2.state.body).code).toBe('UNSUPPORTED_CONTENT_TYPE');
+
+    const prevVercelUrl = process.env.VERCEL_URL;
+    process.env.VERCEL_URL = 'levelupstudy-preview-123.vercel.app';
+    try {
+      const rPreview = makeRes();
+      await handler({ method: 'GET', url: '/api/health', headers: { origin: 'https://levelupstudy-preview-123.vercel.app' } } as any, rPreview.res as any);
+      expect(rPreview.state.status).toBe(200);
+
+      const rEvil = makeRes();
+      await handler({ method: 'GET', url: '/api/health', headers: { origin: 'https://evil-attacker.vercel.app' } } as any, rEvil.res as any);
+      expect(rEvil.state.status).toBe(403);
+    } finally {
+      if (prevVercelUrl === undefined) delete process.env.VERCEL_URL;
+      else process.env.VERCEL_URL = prevVercelUrl;
+    }
+  });
 });

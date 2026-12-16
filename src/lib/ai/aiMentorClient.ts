@@ -194,8 +194,10 @@ export async function fetchDailyAiMentorBriefing(
     return buildOfflineFallbackBriefing(snapshot, 'Offline — running deterministic Offline Mentor');
   }
 
+  const trimmedFocus =
+    typeof options?.focusPrompt === 'string' ? options.focusPrompt.trim() : '';
   const sleepTier = snapshot.canonicalReport?.telemetry.sleepTier;
-  if (!options?.forceRefresh && !options?.focusPrompt) {
+  if (!options?.forceRefresh && !trimmedFocus) {
     const cached = getCachedDailyBriefing(snapshot.dateKey, sleepTier);
     if (cached) {
       return cached;
@@ -216,7 +218,7 @@ export async function fetchDailyAiMentorBriefing(
             apiKey,
             preferredModel: modelOverride ?? preferredModel,
             studentContext: snapshot.promptText,
-            focusPrompt: options?.focusPrompt,
+            focusPrompt: trimmedFocus || undefined,
           }),
         },
         timeoutMs,
@@ -293,7 +295,7 @@ export async function fetchDailyAiMentorBriefing(
       source: 'ai',
     };
 
-    if (!options?.focusPrompt) {
+    if (!trimmedFocus) {
       saveCachedDailyBriefing(briefing);
     }
     updateAiMentorConfig({
@@ -314,6 +316,7 @@ export async function fetchDailyAiMentorBriefing(
 export async function sendMentorChatMessage(
   snapshot: StudentContextSnapshot,
   messages: MentorChatTurn[],
+  options?: { signal?: AbortSignal },
 ): Promise<{ reply: string; modelUsed: string }> {
   const apiKey = getStoredGeminiApiKey();
   if (!apiKey) {
@@ -347,6 +350,7 @@ export async function sendMentorChatMessage(
         headers: {
           'Content-Type': 'application/json',
         },
+        signal: options?.signal,
         body: JSON.stringify({
           apiKey,
           preferredModel: modelOverride ?? preferredModel,
@@ -360,14 +364,20 @@ export async function sendMentorChatMessage(
   let res: Response;
   try {
     res = await callChat(undefined, 26000);
-    if (res.status === 502 || res.status === 503) {
+    if ((res.status === 502 || res.status === 503) && !options?.signal?.aborted) {
       res = await callChat('gemini-2.5-flash-lite', 16000);
     }
   } catch (firstErr: any) {
+    if (options?.signal?.aborted) {
+      throw new AiMentorError('Request cancelled', 'ABORTED', 499);
+    }
     if (firstErr?.name === 'AbortError') {
       try {
         res = await callChat('gemini-2.5-flash-lite', 16000);
       } catch (retryErr: any) {
+        if (options?.signal?.aborted) {
+          throw new AiMentorError('Request cancelled', 'ABORTED', 499);
+        }
         if (retryErr?.name === 'AbortError') {
           throw new AiMentorError(
             'Gemini took too long to respond. Please retry — shorter prompts respond fastest.',

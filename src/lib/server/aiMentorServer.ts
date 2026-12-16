@@ -256,6 +256,8 @@ export function isAllowedGeminiModel(name: unknown): boolean {
   return (
     /^[a-z0-9._\-]{3,80}$/.test(m) &&
     m.startsWith('gemini-') &&
+    !m.includes('..') &&
+    !m.includes('image') &&
     !m.includes('embedding') &&
     !m.includes('imagen') &&
     !m.includes('veo') &&
@@ -277,7 +279,7 @@ export function sanitizePromptDelimiterTags(text: string): string {
 function buildModelOrder(defaults: readonly string[], preferredModel?: string): string[] {
   const cleanPreferred =
     typeof preferredModel === 'string' && isAllowedGeminiModel(preferredModel)
-      ? preferredModel.trim()
+      ? preferredModel.trim().toLowerCase()
       : '';
   const list = cleanPreferred ? [cleanPreferred, ...defaults] : [...defaults];
   return Array.from(new Set(list));

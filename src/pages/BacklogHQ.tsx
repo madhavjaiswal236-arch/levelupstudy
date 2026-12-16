@@ -59,7 +59,7 @@ import {
   prunePendingTasksForRoadmap,
 } from '@/lib/backlog/syncRoadmap';
 import { getTaskSignature, getTaskSignaturesWithLegacy } from '@/lib/backlog/signature';
-import { getLocalDateString } from '@/lib/utils';
+import { getLocalDateString, getActiveBacklogPlanKey } from '@/lib/utils';
 import {
   createCalendarEvent,
   createCalendarEventDirect,
@@ -187,11 +187,12 @@ export default function BacklogHQ() {
           result.finalTodos,
           syncStartedAtMs,
         );
+        const mergedTodoIds = new Set(mergedTodos.map((t) => String(t.id)));
         const mergedPending = mergeSyncedTodosWithLatest(
           pendingTasksRef.current,
           result.finalPendingTasks,
           syncStartedAtMs,
-        );
+        ).filter((pt) => !mergedTodoIds.has(String(pt.id)));
         setTodos(mergedTodos);
         setPendingTasks(mergedPending);
 
@@ -298,9 +299,10 @@ export default function BacklogHQ() {
             tStart,
             tEnd,
             t.type || "Lecture",
-            Boolean(t.completed)
+            Boolean(t.completed),
+            t.id,
           );
-          if (res && res.id) {
+          if (res && res.id && !res.id.startsWith("local-")) {
             syncedCount++;
             const idx = currentTodos.findIndex((ct) => ct.id === t.id);
             if (idx !== -1) {
@@ -525,7 +527,7 @@ export default function BacklogHQ() {
     setPendingTasks(finalPendingTasks);
 
     try {
-      localStorage.setItem("jee_tracker_backlog_plan", JSON.stringify(newPlan));
+      localStorage.setItem(getActiveBacklogPlanKey(), JSON.stringify(newPlan));
     } catch (e) {}
 
     saveStateToCloudNow({ backlogPlan: newPlan, todos: updatedTodos, pendingTasks: finalPendingTasks });
@@ -634,9 +636,9 @@ export default function BacklogHQ() {
       setTodos(updatedTodos);
       setPendingTasks(updatedPending);
       try {
-        localStorage.removeItem("jee_tracker_backlog_plan");
+        localStorage.removeItem(getActiveBacklogPlanKey());
       } catch (e) {}
-      saveStateToCloudNow({ backlogPlan: null, todos: updatedTodos, pendingTasks: updatedPending });
+      saveStateToCloudNow({ backlogPlan: null, backlogPlanDeletedAt: now, todos: updatedTodos, pendingTasks: updatedPending });
     }
   };
 
@@ -692,7 +694,7 @@ export default function BacklogHQ() {
 
     if (typeof window !== "undefined") {
       try {
-        localStorage.setItem("jee_tracker_backlog_plan", JSON.stringify(updatedPlan));
+        localStorage.setItem(getActiveBacklogPlanKey(), JSON.stringify(updatedPlan));
       } catch (e) {}
     }
 
