@@ -369,13 +369,15 @@ export function CoachAnalysisModal({ isOpen, onClose }: CoachAnalysisModalProps)
   const handleAcceptMission = () => {
     if (!displayReport.mission || missionAdded) return;
     const cleanMissionText = displayReport.mission.title;
+    const now = Date.now();
     const newTask: Todo = {
-      id: Date.now(),
+      id: now,
       text: `[Coach Mission] ${displayReport.mission.ifThen}`,
       completed: false,
       xpReward: displayReport.mission.xp,
       type: "Practice",
       priority: "High",
+      updatedAt: now,
     };
     setTodos((prev) => [newTask, ...prev]);
     vibrate(HAPTIC_PATTERNS.SUCCESS);

@@ -18,16 +18,11 @@ const getDailyRating = (hoursStudied: number) => {
 
 const History = React.memo(function History() {
  const { history, xp, level, streakDays, isLoaded, hoursStudiedToday, loggedTasksToday, practiceSessions, lifeMetrics = [], totalXpGoal = 800000 } = useAppContext();
- const { activeStep, setActiveStep, hasCompleted } = useTour();
+ const { activeStep } = useTour();
+ void activeStep;
  
  const [selectedTask, setSelectedTask] = useState<Todo | null>(null);
  const [expandedArchiveDates, setExpandedArchiveDates] = useState<string[]>([]);
-
- useEffect(() => {
- if (isLoaded && !hasCompleted('history-intro') && activeStep === null) {
- setTimeout(() => setActiveStep('history-intro'), 500);
- }
- }, [isLoaded, hasCompleted, activeStep, setActiveStep]);
 
  const reversedHistory = [...history].reverse();
 

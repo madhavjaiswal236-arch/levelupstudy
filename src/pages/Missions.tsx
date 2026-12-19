@@ -13,26 +13,36 @@ import { getLocalDateString, isCurrentDayTask } from '../lib/utils';
 
 const Missions = React.memo(function Missions() {
  const { todos, setTodos, pendingTasks, isLoaded } = useAppContext();
- const { activeStep, setActiveStep, hasCompleted } = useTour();
-
- useEffect(() => {
- if (isLoaded && !hasCompleted('missions-intro') && activeStep === null) {
- setTimeout(() => setActiveStep('missions-intro'), 500);
- }
- }, [isLoaded, hasCompleted, activeStep, setActiveStep]);
+ const { activeStep } = useTour();
+ void activeStep;
 
  const toggleQuest = (id: number | string) => {
-   const task = todos.find(t => t.id === id);
-   if (task) {
-     if (task.calendarEventId) markCalendarEventCompleted(task.calendarEventId, !task.completed, task.text).catch(console.error);
-     if (task.calendarTaskId) updateGoogleTaskStatus(task.calendarTaskId, !task.completed ? 'completed' : 'needsAction').catch(console.error);
+   const now = Date.now();
+   const todayKey = getLocalDateString();
+   const target = todos.find(t => t.id === id);
+   if (target) {
+     const nextCompleted = !target.completed;
+     if (target.calendarEventId) {
+       markCalendarEventCompleted(target.calendarEventId, nextCompleted, target.text).catch(console.error);
+     }
+     if (target.calendarTaskId) {
+       updateGoogleTaskStatus(target.calendarTaskId, nextCompleted ? 'completed' : 'needsAction').catch(console.error);
+     }
    }
- setTodos(todos.map(q => {
- if (q.id === id) {
- return { ...q, completed: !q.completed };
- }
- return q;
- }));
+   setTodos(prev =>
+     prev.map(q => {
+       if (q.id !== id) return q;
+       const nextCompleted = !q.completed;
+       return {
+         ...q,
+         completed: nextCompleted,
+         completedAt: nextCompleted ? now : undefined,
+         completedDate: nextCompleted ? todayKey : undefined,
+         xpAwarded: nextCompleted ? q.xpAwarded : undefined,
+         updatedAt: now,
+       };
+     })
+   );
  };
 
  const containerVariants = {

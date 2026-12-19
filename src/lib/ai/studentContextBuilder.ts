@@ -27,6 +27,8 @@ export interface StudentTelemetryInput {
   totalXpGoal: number;
   class11EndDate?: string;
   appStartDate?: string;
+  studentClass?: string | null;
+  targetExam?: string | null;
   hoursStudiedToday: number;
   xpGainedToday: number;
   questionsSolved: number;
@@ -353,8 +355,13 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
   const exp = deterministicReport.explanation;
 
   // Build compact, high-signal structured telemetry dossier for Gemini
+  const profileParts = [
+    input.studentClass ? `CLASS: ${input.studentClass}` : null,
+    input.targetExam ? `TARGET EXAM: ${input.targetExam}` : null,
+  ].filter(Boolean);
+  const profileSuffix = profileParts.length > 0 ? ` | ${profileParts.join(' | ')}` : '';
   const lines: string[] = [
-    `DATE: ${dateKey} | STUDENT: ${input.playerName || 'Aspirant'} | RANK: ${rankInfo.title} (Level ${input.level || 1})`,
+    `DATE: ${dateKey} | STUDENT: ${input.playerName || 'Aspirant'} | RANK: ${rankInfo.title} (Level ${input.level || 1})${profileSuffix}`,
     `XP: ${totalXp.toLocaleString()} / ${totalXpGoal.toLocaleString()} (${goalCompletionPct}%) | XP TODAY: +${Math.round(input.xpGainedToday || 0)} | DAILY TARGET: ${input.dailyTarget} | STREAK: ${input.streakDays} days`,
     `TODAY: Study ${Number(input.hoursStudiedToday || 0).toFixed(2)}h | Sleep ${effectiveSleep}h | Screen ${effectiveScreen}h | Total Questions Solved: ${input.questionsSolved} | Overall Accuracy: ${Math.round(input.accuracy || 0)}%`,
     '',

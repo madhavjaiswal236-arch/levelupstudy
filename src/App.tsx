@@ -72,6 +72,8 @@ import { useNotificationScheduler } from "./hooks/useNotificationScheduler";
 import { NotificationToastContainer } from "./components/NotificationToastContainer";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import { FloatingAIMentor } from "./components/ai/FloatingAIMentor";
+import { NewUserOnboardingWizard } from "./components/onboarding/NewUserOnboardingWizard";
+import { computeDaysRemaining } from "./lib/goalPresets";
 import { googleSignIn, getAccessToken, formatAuthError } from "./lib/firebase";
 
 const LiquidButton = lazy(() =>
@@ -159,7 +161,16 @@ function AppContent() {
     totalXpGoal,
     hasSeenReminder,
     markReminderSeen,
+    isNewUser,
+    targetExam,
   } = useAppContext();
+
+  const {
+    registerNavigator,
+    startFullTour,
+    skipFullTour,
+    isGuidedTourActive,
+  } = useTour();
 
   useNotificationScheduler({
     notificationSettings,
@@ -355,16 +366,25 @@ function AppContent() {
   }, [morningStep]);
 
   const targetDateStr = class11EndDate || `${new Date().getFullYear() + 1}-04-01`;
-  const morningDaysLeft = Math.max(
-    0,
-    Math.ceil((new Date(targetDateStr).getTime() - Date.now()) / (1000 * 60 * 60 * 24))
-  );
+  const morningDaysLeft = computeDaysRemaining(targetDateStr);
+
+  const [onboardingModalActive, setOnboardingModalActive] = useState(false);
+
+  useEffect(() => {
+    if (!effectiveLoaded || showWelcomeHero) return;
+    if (isNewUser && !onboardingModalActive) {
+      setOnboardingModalActive(true);
+      setMorningStep(null);
+    }
+  }, [effectiveLoaded, showWelcomeHero, isNewUser, onboardingModalActive]);
 
   const handleEnterApp = () => {
-    if (morningStep === "welcome") {
+    dismissWelcomeHero();
+    if (isNewUser) {
+      setMorningStep(null);
+      setOnboardingModalActive(true);
+    } else if (morningStep === "welcome") {
       setMorningStep("days_left");
-    } else {
-      dismissWelcomeHero();
     }
     vibrate(HAPTIC_PATTERNS.SUCCESS);
   };
@@ -647,6 +667,13 @@ function AppContent() {
     }
   };
 
+  useEffect(() => {
+    registerNavigator((tabId: string) => {
+      handleTabChange(tabId);
+    });
+    return () => registerNavigator(null);
+  });
+
   // Rollover state
   const [sleepInput, setSleepInput] = useState<string>(
     () => sessionStorage.getItem("rollover_sleepInput") || "",
@@ -725,12 +752,16 @@ function AppContent() {
 
   useEffect(() => {
     if (!isLoaded) return;
+    if (isNewUser || onboardingModalActive) {
+      setShowNameModal(false);
+      return;
+    }
     if (playerName === "Player 1" || !playerName) {
       setShowNameModal(true);
     } else {
       setShowNameModal(false);
     }
-  }, [playerName, isLoaded]);
+  }, [playerName, isLoaded, isNewUser, onboardingModalActive]);
 
   const handleNameSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1383,39 +1414,30 @@ function AppContent() {
 
         {/* Foreground Content container */}
         <motion.div
-          initial={{ opacity: 0, scale: 0.95 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: 1.0, ease: "easeOut" }}
-          className="relative z-20 w-full max-w-3xl px-6 py-12 flex flex-col items-center justify-center min-h-screen"
+          initial={{ opacity: 0, y: 14, scale: 0.985 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
+          className="relative z-20 w-full max-w-xl px-4 sm:px-6 py-8 sm:py-12 flex flex-col items-center justify-center min-h-[100dvh]"
         >
-          <div className="relative border border-[#27272a] p-2 w-full mx-auto rounded-3xl bg-black/40 backdrop-blur-md">
-            <main className="relative border border-[#27272a] rounded-2xl py-12 px-6 md:px-12 overflow-hidden flex flex-col items-center">
-              <span className="text-[10px] md:text-xs uppercase tracking-[0.4em] text-cyan-400 font-bold mb-4 text-center block">
-                WELCOME TO THE ULTIMATE COMMAND CENTER
-              </span>
+          <main className="relative w-full rounded-[28px] border border-white/[0.12] bg-black/55 backdrop-blur-xl shadow-[0_32px_90px_-20px_rgba(0,0,0,0.85)] py-9 sm:py-12 px-5 sm:px-10 overflow-hidden flex flex-col items-center">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0 h-36 bg-[radial-gradient(ellipse_75%_65%_at_50%_-15%,rgba(16,185,129,0.2),transparent)]"
+            />
+            <span className="relative text-[10px] sm:text-[11px] font-mono uppercase tracking-[0.28em] text-emerald-400 font-semibold mb-4 text-center block">
+              Your Study Command Center
+            </span>
 
-              <h1 className="mb-1 text-white text-center text-5xl md:text-7xl font-bold tracking-tighter leading-none">
-                LevelUp
-              </h1>
-              <h2 className="mb-6 text-white text-center text-6xl md:text-8xl font-black tracking-tighter leading-none">
-                Study
-              </h2>
+            <h1 className="relative mb-0.5 text-white text-center text-5xl sm:text-6xl md:text-7xl font-bold tracking-tight leading-none">
+              LevelUp
+            </h1>
+            <h2 className="relative mb-5 text-white/95 text-center text-5xl sm:text-6xl md:text-7xl font-black tracking-tight leading-none">
+              Study
+            </h2>
 
-              <p className="text-white/60 px-6 text-center text-xs md:text-sm lg:text-base max-w-md leading-relaxed mb-8">
-                Your study command center is online. Monitor concepts, practice
-                custom protocols, track daily milestones, and elevate your
-                learnings.
-              </p>
-
-              <div className="mb-6 flex items-center justify-center gap-2">
-                <span className="relative flex h-3 w-3 items-center justify-center">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-500 opacity-75"></span>
-                  <span className="relative inline-flex h-2 w-2 rounded-full bg-green-500"></span>
-                </span>
-                <p className="text-xs text-green-500 uppercase tracking-widest font-semibold">
-                  System Calibrated & Online
-                </p>
-              </div>
+            <p className="relative text-white/65 px-1 sm:px-4 text-center text-[13px] sm:text-[15px] max-w-md leading-relaxed mb-7">
+              Plan daily blocks, track syllabus mastery, protect your streak, and turn consistent study into real exam confidence.
+            </p>
 
               {/* Start-screen Google Auth options */}
               {firebaseUser ? (
@@ -1506,8 +1528,7 @@ function AppContent() {
                   </LiquidButton>
                 </Suspense>
               </div>
-            </main>
-          </div>
+          </main>
         </motion.div>
       </div>
     );
@@ -1695,7 +1716,7 @@ function AppContent() {
                       Momentum lapsed or minimum target missed.
                     </p>
                     <p className="text-xs sm:text-sm text-slate-300 leading-relaxed text-center">
-                      Guilt is temporary, but lost time is permanent. The JEE competition does not pause, but true discipline is built on how fast you bounce back. Own yesterday honestly, then move forward.
+                      Guilt is temporary, but lost time is permanent. The {targetExam || "exam"} competition does not pause, but true discipline is built on how fast you bounce back. Own yesterday honestly, then move forward.
                     </p>
                   </div>
 
@@ -1822,7 +1843,7 @@ function AppContent() {
       {/* Rollover Modal */}
       {createPortal(
         <AnimatePresence>
-          {(morningStep === "metrics" || morningStep === "analysis" || (needsRollover && morningStep === null)) && (!firebaseUser || isCloudSyncComplete) && !showNameModal && (
+          {(morningStep === "metrics" || morningStep === "analysis" || (needsRollover && morningStep === null)) && (!firebaseUser || isCloudSyncComplete) && !showNameModal && !isNewUser && !onboardingModalActive && (
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -2127,7 +2148,7 @@ function AppContent() {
       {/* Missed Days Modal */}
       {createPortal(
         <AnimatePresence>
-          {pendingMissedDays.length > 0 && !needsRollover && morningStep === null && (!firebaseUser || isCloudSyncComplete) && !showNameModal && (
+          {pendingMissedDays.length > 0 && !needsRollover && morningStep === null && (!firebaseUser || isCloudSyncComplete) && !showNameModal && !isNewUser && !onboardingModalActive && (
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -2981,16 +3002,36 @@ function AppContent() {
         </AnimatePresence>,
         document.body,
       )}
+      {effectiveLoaded && !showWelcomeHero && (isNewUser || onboardingModalActive) && (
+        <NewUserOnboardingWizard
+          onCompleteWithTour={() => {
+            setOnboardingModalActive(false);
+            setMorningStep(null);
+            startFullTour();
+          }}
+          onCompleteSkipTour={() => {
+            setOnboardingModalActive(false);
+            setMorningStep(null);
+            skipFullTour();
+          }}
+        />
+      )}
       <FloatingAIMentor
         onOpenSettings={() => handleTabChange("settings")}
-        hidden={Boolean(showWelcomeHero || morningStep !== null)}
+        hidden={Boolean(
+          showWelcomeHero ||
+            morningStep !== null ||
+            isNewUser ||
+            onboardingModalActive ||
+            isGuidedTourActive
+        )}
       />
       <OfflineIndicator />
     </div>
   );
 }
 
-import { TourProvider } from "./components/TourGuide";
+import { TourProvider, useTour } from "./components/TourGuide";
 
 import { ErrorBoundary } from "./components/ErrorBoundary";
 

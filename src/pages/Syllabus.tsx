@@ -56,13 +56,8 @@ const Syllabus = React.memo(function Syllabus() {
   const [categoryFilter, setCategoryFilter] = useState<string>("All");
   const [isPriorityFocusExpanded, setIsPriorityFocusExpanded] = useState(false);
 
-  const { activeStep, setActiveStep, hasCompleted } = useTour();
-
-  useEffect(() => {
-    if (isLoaded && !hasCompleted("syllabus-tracker") && activeStep === null) {
-      setTimeout(() => setActiveStep("syllabus-tracker"), 500);
-    }
-  }, [isLoaded, hasCompleted, activeStep, setActiveStep]);
+  const { activeStep } = useTour();
+  void activeStep;
 
   const getStatusColor = (status: string) => {
     switch (status) {
@@ -858,7 +853,7 @@ const Syllabus = React.memo(function Syllabus() {
                                   (todo.type === "Lecture" || todo.backlogTaskType === "lecture") &&
                                   todo.lectureNumber !== undefined
                                 ) {
-                                  return { ...todo, completed: todo.lectureNumber <= newLast };
+                                  return { ...todo, completed: todo.lectureNumber <= newLast, updatedAt: Date.now() };
                                 }
                                 return todo;
                               })

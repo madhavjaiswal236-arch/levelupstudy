@@ -25,14 +25,8 @@ const COLORS = ['#ef4444', '#f59e0b', '#3b82f6', '#a855f7', '#10b981'];
 const Analytics = React.memo(function Analytics() {
  const { isLoaded, hasSeenRules, accuracy: globalAccuracy, speedScore: globalSpeedScore, logSession, history, practiceSessions, syllabus, todos, habits } = useAppContext();
  
- const { activeStep, setActiveStep, hasCompleted } = useTour();
-
- React.useEffect(() => {
- if (isLoaded && hasSeenRules && !hasCompleted('analytics-tracker') && activeStep === null) {
- const timeout = setTimeout(() => setActiveStep('analytics-tracker'), 1000);
- return () => clearTimeout(timeout);
- }
- }, [isLoaded, hasSeenRules, hasCompleted, activeStep, setActiveStep]);
+ const { activeStep } = useTour();
+ void activeStep;
 
  // Form state
  const [subject, setSubject] = useState<keyof SyllabusData>('Physics');

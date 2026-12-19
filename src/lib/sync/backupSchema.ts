@@ -205,6 +205,50 @@ export function validateAndSanitizeBackupPayload(raw: unknown): BackupValidation
         : 'Player 1';
   }
 
+  const ALLOWED_CLASSES = new Set(['10th', '11th', '12th', 'Dropper']);
+  if (sanitized.studentClass !== undefined) {
+    const normalizedClass =
+      sanitized.studentClass === 'dropper' ? 'Dropper' : sanitized.studentClass;
+    sanitized.studentClass =
+      typeof normalizedClass === 'string' && ALLOWED_CLASSES.has(normalizedClass)
+        ? normalizedClass
+        : null;
+  }
+
+  const ALLOWED_EXAMS = new Set(['JEE', 'NEET']);
+  if (sanitized.targetExam !== undefined) {
+    sanitized.targetExam =
+      typeof sanitized.targetExam === 'string' && ALLOWED_EXAMS.has(sanitized.targetExam)
+        ? sanitized.targetExam
+        : null;
+  }
+
+  if (sanitized.dailyGoalHours !== undefined) {
+    if (sanitized.dailyGoalHours === null) {
+      sanitized.dailyGoalHours = null;
+    } else {
+      const n = Number(sanitized.dailyGoalHours);
+      sanitized.dailyGoalHours = Number.isFinite(n) ? Math.min(16, Math.max(1, n)) : null;
+    }
+  }
+
+  if (sanitized.goalMode !== undefined) {
+    sanitized.goalMode = sanitized.goalMode === 'custom' ? 'custom' : 'preset';
+  }
+
+  if (sanitized.onboardingCompleted !== undefined) {
+    sanitized.onboardingCompleted = Boolean(sanitized.onboardingCompleted);
+  }
+
+  if (sanitized.onboardingCompletedAt !== undefined) {
+    const ts = Number(sanitized.onboardingCompletedAt);
+    sanitized.onboardingCompletedAt = Number.isFinite(ts) && ts > 0 ? Math.round(ts) : null;
+  }
+
+  if (sanitized.hasSeenRules !== undefined) {
+    sanitized.hasSeenRules = Boolean(sanitized.hasSeenRules);
+  }
+
   if (sanitized.todos !== undefined) {
     if (!Array.isArray(sanitized.todos)) {
       return { valid: false, error: 'Backup rejected: todos field must be an array.' };

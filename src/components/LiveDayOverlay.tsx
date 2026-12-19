@@ -360,15 +360,17 @@ export function LiveDayOverlay({ onClose }: LiveDayOverlayProps) {
                         disabled={isLocked}
                         onClick={() => {
                           if (isLocked) return;
+                          const now = Date.now();
                           setTodos((prev) => [
                             ...prev,
                             {
-                              id: Date.now(),
+                              id: now,
                               text: `Tactical Mission: ${coachReport.todayMission}`,
                               completed: false,
                               xpReward: coachReport.coachReport.mission.xp || 150,
                               type: isRecovery ? "Health" : "Practice",
                               priority: "High",
+                              updatedAt: now,
                             },
                           ]);
                           onClose();

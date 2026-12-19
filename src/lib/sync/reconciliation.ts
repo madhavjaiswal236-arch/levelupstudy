@@ -37,6 +37,10 @@ export function getTimestampMs(val: any): number {
   return 0;
 }
 
+export type StudentClassOption = '10th' | '11th' | '12th' | 'Dropper';
+export type TargetExamOption = 'JEE' | 'NEET';
+export type GoalMode = 'preset' | 'custom';
+
 export function hasMeaningfulUserData(state: any): boolean {
   if (!state || typeof state !== "object") return false;
   if ((state.xp || 0) > 0) return true;
@@ -79,6 +83,14 @@ export function hasMeaningfulUserData(state: any): boolean {
     }
   }
   return false;
+}
+
+export function shouldRunOnboarding(state: any): boolean {
+  if (!state || typeof state !== "object") return true;
+  if (state.onboardingCompleted === true) return false;
+  if (state.hasSeenRules === true && state.isClass11SetupDone === true) return false;
+  if (hasMeaningfulUserData(state)) return false;
+  return true;
 }
 
 const sanitizeTimeValue = (val: any): string | undefined => {
@@ -737,6 +749,33 @@ export function reconcileState(
     dailyTarget: finiteNum(localState.dailyTarget, finiteNum(cloudState.dailyTarget, 100)) || 100,
     class11EndDate: localState.class11EndDate || cloudState.class11EndDate || null,
     isClass11SetupDone: Boolean(localState.isClass11SetupDone || cloudState.isClass11SetupDone),
+    hasSeenRules: Boolean(localState.hasSeenRules || cloudState.hasSeenRules),
+    onboardingCompleted: Boolean(localState.onboardingCompleted || cloudState.onboardingCompleted),
+    onboardingCompletedAt: (() => {
+      const localAt = getTimestampMs(localState.onboardingCompletedAt);
+      const cloudAt = getTimestampMs(cloudState.onboardingCompletedAt);
+      if (localAt > 0 && cloudAt > 0) return Math.min(localAt, cloudAt);
+      return localAt > 0 ? localAt : cloudAt > 0 ? cloudAt : null;
+    })(),
+    studentClass: (localIsNewer
+      ? localState.studentClass || cloudState.studentClass
+      : cloudState.studentClass || localState.studentClass) || null,
+    targetExam: (localIsNewer
+      ? localState.targetExam || cloudState.targetExam
+      : cloudState.targetExam || localState.targetExam) || null,
+    dailyGoalHours: (() => {
+      const raw = localIsNewer
+        ? localState.dailyGoalHours ?? cloudState.dailyGoalHours
+        : cloudState.dailyGoalHours ?? localState.dailyGoalHours;
+      if (raw === null || raw === undefined) return null;
+      const num = Number(raw);
+      return Number.isFinite(num) ? Math.min(16, Math.max(1, num)) : null;
+    })(),
+    goalMode: ((localIsNewer
+      ? localState.goalMode || cloudState.goalMode
+      : cloudState.goalMode || localState.goalMode) === 'custom'
+      ? 'custom'
+      : 'preset') as GoalMode,
     backlogPriorities: {
       ...(cloudState.backlogPriorities || {}),
       ...(localState.backlogPriorities || {})

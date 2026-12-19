@@ -108,12 +108,7 @@ const Store = React.memo(function Store() {
     localStorage.setItem('store_items', JSON.stringify(items));
   }, [items]);
 
- useEffect(() => {
- if (isLoaded && !hasCompleted('store-intro') && activeStep === null) {
- const timer = setTimeout(() => setActiveStep('store-intro'), 500);
- return () => clearTimeout(timer);
- }
- }, [isLoaded, hasCompleted, activeStep, setActiveStep]);
+  // Guided tour is launched explicitly from onboarding or Settings.
 
  const hasActiveCooldown = items.some(
    (item) => item.cooldownUntil !== null && item.cooldownUntil > currentTime,

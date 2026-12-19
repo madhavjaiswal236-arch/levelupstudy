@@ -43,6 +43,8 @@ export function useStudentContextSnapshot(overrides?: {
     habits,
     monthlyGoals,
     loggedTasksToday,
+    studentClass,
+    targetExam,
   } = useAppContext();
 
   return useMemo(
@@ -56,6 +58,8 @@ export function useStudentContextSnapshot(overrides?: {
         totalXpGoal,
         class11EndDate,
         appStartDate,
+        studentClass,
+        targetExam,
         hoursStudiedToday,
         xpGainedToday,
         questionsSolved,
@@ -81,6 +85,8 @@ export function useStudentContextSnapshot(overrides?: {
       totalXpGoal,
       class11EndDate,
       appStartDate,
+      studentClass,
+      targetExam,
       hoursStudiedToday,
       xpGainedToday,
       questionsSolved,

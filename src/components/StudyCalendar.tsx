@@ -1423,9 +1423,10 @@ export function StudyCalendar({
             new Date(item.startTime),
             new Date(item.endTime),
             item.type || "Lecture",
-            Boolean(item.completed)
+            Boolean(item.completed),
+            String(item.id)
           );
-          if (res?.id) {
+          if (res?.id && !String(res.id).startsWith("local-")) {
             syncedCount++;
             const idx = workingTodos.findIndex((t) => t.id === tid);
             if (idx !== -1) {
@@ -1452,9 +1453,10 @@ export function StudyCalendar({
               new Date(item.startTime),
               new Date(item.endTime),
               item.type || "Lecture",
-              Boolean(item.completed)
+              Boolean(item.completed),
+              String(item.id)
             );
-            if (res?.id) {
+            if (res?.id && !String(res.id).startsWith("local-")) {
               syncedCount++;
               const idx = workingTodos.findIndex((t) => t.id === tid);
               if (idx !== -1) {

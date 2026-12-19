@@ -119,14 +119,16 @@ export function WeeklyReview({ isOpen, onClose }: WeeklyReviewProps) {
   const handleConfirmWeeklyRitual = () => {
     // Add commitments into today's Todos
     const todayStr = getLocalDateString();
+    const now = Date.now();
     const newTasks = commitments.map((c, i) => ({
-      id: Date.now() + i,
+      id: now + i,
       text: `[Weekly SRL Commitment] ${c}`,
       completed: false,
       xpReward: 150,
       type: "Practice" as const,
       priority: "High" as const,
       dateScheduled: todayStr,
+      updatedAt: now,
     }));
 
     setTodos((prev) => [...newTasks, ...prev]);

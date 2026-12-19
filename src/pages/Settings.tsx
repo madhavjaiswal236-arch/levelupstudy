@@ -47,6 +47,7 @@ import {
   BarChart3,
   Calendar,
   ShieldCheck,
+  Compass,
 } from "lucide-react";
 import { useAppContext } from "../context/AppContext";
 import {
@@ -56,6 +57,7 @@ import {
   getLevelProgress,
   getLocalDateString,
   isCurrentDayTask,
+  getActiveExtendedSettingsKey,
 } from "../lib/utils";
 import {
   requestNotificationPermissions,
@@ -78,6 +80,9 @@ import {
   GoalTierTone,
 } from "../lib/goalPresets";
 import { AiMentorSettingsCard } from "../components/ai/AiMentorSettingsCard";
+import { GoalPaceSelector } from "../components/GoalPaceSelector";
+import { useTour } from "../components/TourGuide";
+import type { StudentClassOption, TargetExamOption } from "../lib/sync/reconciliation";
 
 const Settings = React.memo(function Settings() {
   const {
@@ -115,7 +120,16 @@ const Settings = React.memo(function Settings() {
     exportLocalBackup,
     importLocalBackup,
     triggerWelcomeScreen,
+    studentClass,
+    setStudentClass,
+    targetExam,
+    setTargetExam,
+    dailyGoalHours,
+    setDailyGoalHours,
+    goalMode,
+    setGoalMode,
   } = useAppContext();
+  const { startFullTour } = useTour();
 
   const [permStatus, setPermStatus] = useState<string | null>(null);
   const [isRestoringCloud, setIsRestoringCloud] = useState(false);
@@ -384,7 +398,7 @@ const Settings = React.memo(function Settings() {
     setDeepWorkTime(safeDeepWork);
     try {
       localStorage.setItem(
-        "app_settings_extended",
+        getActiveExtendedSettingsKey(),
         JSON.stringify({
           rolloverTime,
           pomoTime: safePomo,
@@ -402,7 +416,9 @@ const Settings = React.memo(function Settings() {
   };
 
   useEffect(() => {
-    const saved = localStorage.getItem("app_settings_extended");
+    const saved =
+      localStorage.getItem(getActiveExtendedSettingsKey()) ||
+      localStorage.getItem("app_settings_extended");
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
@@ -503,6 +519,66 @@ const Settings = React.memo(function Settings() {
                     onChange={(e) => setMainGoal(e.target.value)}
                     className="w-full bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 transition-colors"
                   />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold font-mono uppercase text-slate-600 dark:text-slate-400 mb-1.5">
+                      Student Class
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label="Student class">
+                      {(["10th", "11th", "12th", "Dropper"] as StudentClassOption[]).map((cls) => {
+                        const active = studentClass === cls;
+                        return (
+                          <button
+                            key={cls}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() => setStudentClass(cls)}
+                            className={`px-2.5 py-2 min-h-[38px] rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                              active
+                                ? "bg-indigo-500/15 border-indigo-500 text-indigo-700 dark:text-indigo-300"
+                                : "bg-slate-50 dark:bg-slate-900/70 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700"
+                            }`}
+                          >
+                            {cls}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold font-mono uppercase text-slate-600 dark:text-slate-400 mb-1.5">
+                      Target Exam
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label="Target exam">
+                      {(["JEE", "NEET"] as TargetExamOption[]).map((exam) => {
+                        const active = targetExam === exam;
+                        return (
+                          <button
+                            key={exam}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() => setTargetExam(exam)}
+                            className={`px-2.5 py-2 min-h-[38px] rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                              active
+                                ? "bg-emerald-500/15 border-emerald-500 text-emerald-700 dark:text-emerald-300"
+                                : "bg-slate-50 dark:bg-slate-900/70 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700"
+                            }`}
+                          >
+                            {exam}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {targetExam === "NEET" && (
+                      <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1">
+                        Biology chapters are coming soon — Physics &amp; Chemistry are ready now.
+                      </p>
+                    )}
+                  </div>
                 </div>
 
                 <div>
@@ -672,256 +748,20 @@ const Settings = React.memo(function Settings() {
             </div>
           </div>
 
-          {/* Dynamic Achievable Pace Cards */}
-          <div className="space-y-4">
-            {(() => {
-              const { daysRemaining, cards, recommendedCard, otherCards } = buildAchievableGoalCards(
-                class11EndDate,
-                xp || 0
-              );
-              const activeCardId = findActiveGoalCardId(cards, totalXpGoal, xp || 0, daysRemaining);
-              const currentRequiredDaily = computeRequiredDailyHours(totalXpGoal, xp || 0, daysRemaining);
-              const exceedsMaxLimit = currentRequiredDaily > MAX_ACHIEVABLE_DAILY_HOURS;
-              const isEightHourSelected = activeCardId === recommendedCard.id;
-
-              const formattedExamDate = class11EndDate
-                ? (() => {
-                    const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(class11EndDate.trim());
-                    const parsed = isDateOnly
-                      ? (() => {
-                          const [y, m, d] = class11EndDate.trim().split("-").map(Number);
-                          return new Date(y, m - 1, d);
-                        })()
-                      : new Date(class11EndDate);
-                    return !isNaN(parsed.getTime())
-                      ? parsed.toLocaleDateString(undefined, {
-                          month: "short",
-                          day: "numeric",
-                          year: "numeric",
-                        })
-                      : "Target Exam Date";
-                  })()
-                : "Target Exam Date";
-
-              const toneStyles: Record<
-                GoalTierTone,
-                {
-                  selectedCard: string;
-                  hoverBorder: string;
-                  diffBadge: string;
-                  tagBadge: string;
-                  accentText: string;
-                  checkRing: string;
-                }
-              > = {
-                sky: {
-                  selectedCard: "bg-sky-500/10 border-sky-500 ring-1 ring-sky-500/30 shadow-sm",
-                  hoverBorder: "hover:border-sky-500/50",
-                  diffBadge: "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30",
-                  tagBadge: "bg-sky-500/10 text-sky-600 dark:text-sky-400",
-                  accentText: "text-sky-600 dark:text-sky-400",
-                  checkRing: "border-sky-500 bg-sky-500 text-white",
-                },
-                cyan: {
-                  selectedCard: "bg-cyan-500/10 border-cyan-500 ring-1 ring-cyan-500/30 shadow-sm",
-                  hoverBorder: "hover:border-cyan-500/50",
-                  diffBadge: "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30",
-                  tagBadge: "bg-cyan-500/10 text-cyan-600 dark:text-cyan-400",
-                  accentText: "text-cyan-600 dark:text-cyan-400",
-                  checkRing: "border-cyan-500 bg-cyan-500 text-white",
-                },
-                emerald: {
-                  selectedCard: "bg-emerald-500/10 border-emerald-500 ring-1 ring-emerald-500/30 shadow-sm",
-                  hoverBorder: "hover:border-emerald-500/50",
-                  diffBadge: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
-                  tagBadge: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
-                  accentText: "text-emerald-600 dark:text-emerald-400",
-                  checkRing: "border-emerald-500 bg-emerald-500 text-white",
-                },
-                indigo: {
-                  selectedCard: "bg-indigo-500/10 border-indigo-500 ring-1 ring-indigo-500/30 shadow-sm",
-                  hoverBorder: "hover:border-indigo-500/50",
-                  diffBadge: "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30",
-                  tagBadge: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400",
-                  accentText: "text-indigo-600 dark:text-indigo-400",
-                  checkRing: "border-indigo-500 bg-indigo-500 text-white",
-                },
-                amber: {
-                  selectedCard: "bg-amber-500/10 border-amber-500 ring-1 ring-amber-500/30 shadow-sm",
-                  hoverBorder: "hover:border-amber-500/50",
-                  diffBadge: "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
-                  tagBadge: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
-                  accentText: "text-amber-600 dark:text-amber-400",
-                  checkRing: "border-amber-500 bg-amber-500 text-white",
-                },
-                orange: {
-                  selectedCard: "bg-orange-500/10 border-orange-500 ring-1 ring-orange-500/30 shadow-sm",
-                  hoverBorder: "hover:border-orange-500/50",
-                  diffBadge: "bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/30",
-                  tagBadge: "bg-orange-500/10 text-orange-600 dark:text-orange-400",
-                  accentText: "text-orange-600 dark:text-orange-400",
-                  checkRing: "border-orange-500 bg-orange-500 text-white",
-                },
-                rose: {
-                  selectedCard: "bg-rose-500/10 border-rose-500 ring-1 ring-rose-500/30 shadow-sm",
-                  hoverBorder: "hover:border-rose-500/50",
-                  diffBadge: "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30",
-                  tagBadge: "bg-rose-500/10 text-rose-600 dark:text-rose-400",
-                  accentText: "text-rose-600 dark:text-rose-400",
-                  checkRing: "border-rose-500 bg-rose-500 text-white",
-                },
-              };
-
-              const selectPaceCard = (goalXpVal: number) => {
-                setTotalXpGoal(goalXpVal);
-                setDailyTarget((prev) => (prev && prev > 0 ? prev : 100));
-              };
-
-              return (
-                <>
-                  {/* Alert if legacy saved goal exceeds realistic 16h/day ceiling */}
-                  {exceedsMaxLimit && (
-                    <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div className="flex items-start gap-2.5 text-xs">
-                        <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
-                        <div>
-                          <span className="font-bold text-rose-700 dark:text-rose-300">
-                            Current goal requires {currentRequiredDaily.toFixed(1)} h/day ({Math.round(totalXpGoal / 1000).toLocaleString()}k XP)
-                          </span>
-                          <p className="text-slate-600 dark:text-slate-400 mt-0.5">
-                            That exceeds the practical {MAX_ACHIEVABLE_DAILY_HOURS}h/day human limit. Choose any realistic pace card below to recalibrate.
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => selectPaceCard(recommendedCard.goalXp)}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap cursor-pointer shrink-0 transition"
-                      >
-                        Switch to 8h/Day
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Primary Featured 8-Hour Goal Card */}
-                  <div
-                    onClick={() => selectPaceCard(recommendedCard.goalXp)}
-                    className={`p-4 md:p-5 rounded-2xl border transition-all cursor-pointer flex flex-col md:flex-row md:items-center justify-between gap-4 ${
-                      isEightHourSelected
-                        ? "bg-gradient-to-r from-emerald-500/15 via-teal-500/10 to-cyan-500/15 border-emerald-500 text-slate-900 dark:text-white shadow-md ring-2 ring-emerald-500/30"
-                        : "bg-slate-50/80 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 hover:border-emerald-500/50 text-slate-700 dark:text-slate-300"
-                    }`}
-                  >
-                    <div className="flex items-start sm:items-center gap-3.5">
-                      <div className={`p-3 rounded-xl shrink-0 ${isEightHourSelected ? "bg-emerald-500 text-white" : "bg-emerald-500/10 text-emerald-500"}`}>
-                        <Zap className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm md:text-base font-black tracking-tight text-slate-900 dark:text-white">
-                            {recommendedCard.title} Target
-                          </span>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
-                            {recommendedCard.difficultyLabel}
-                          </span>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-500/15 text-teal-700 dark:text-teal-300">
-                            {recommendedCard.motivationTag}
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                          Calibrated for {daysRemaining} days remaining until {formattedExamDate} at 8.0 h/day ({recommendedCard.dailyXp.toLocaleString()} XP/d). {recommendedCard.subtitle}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-4 self-end md:self-auto shrink-0">
-                      <div className="text-right">
-                        <div className="text-lg md:text-xl font-black font-mono text-emerald-600 dark:text-emerald-400">
-                          {(recommendedCard.goalXp / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })}k XP
-                        </div>
-                        <div className="text-xs font-bold text-slate-500 dark:text-slate-400 font-mono">
-                          {recommendedCard.totalHoursRemaining.toLocaleString()}h total (8.0 h/d)
-                        </div>
-                      </div>
-                      <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${isEightHourSelected ? "border-emerald-500 bg-emerald-500 text-white" : "border-slate-300 dark:border-slate-700"}`}>
-                        {isEightHourSelected && <CheckCircle2 className="w-4 h-4" />}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Achievable Difficulty Pace Cards (4h to 16h/day Max) */}
-                  <div>
-                    <div className="flex items-center justify-between flex-wrap gap-2 mb-2.5">
-                      <span className="text-xs font-mono font-bold uppercase text-slate-400 dark:text-slate-500">
-                        Or Choose Your Achievable Difficulty Pace ({daysRemaining} Days Left):
-                      </span>
-                      <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
-                        Active Pace: <strong className={exceedsMaxLimit ? "text-rose-500" : "text-emerald-600 dark:text-emerald-400"}>{currentRequiredDaily.toFixed(1)} h/d</strong> · Max Cap: {MAX_ACHIEVABLE_DAILY_HOURS} h/d
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                      {otherCards.map((card) => {
-                        const isSelected = activeCardId === card.id;
-                        const style = toneStyles[card.tone];
-
-                        return (
-                          <button
-                            key={card.id}
-                            type="button"
-                            onClick={() => selectPaceCard(card.goalXp)}
-                            className={`p-4 rounded-xl text-left border transition-all cursor-pointer flex flex-col justify-between gap-3 ${
-                              isSelected
-                                ? style.selectedCard
-                                : `bg-slate-50/80 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 ${style.hoverBorder} text-slate-700 dark:text-slate-300`
-                            }`}
-                          >
-                            <div className="space-y-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide border ${style.diffBadge}`}>
-                                    {card.difficultyLabel}
-                                  </span>
-                                  <span className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${style.tagBadge}`}>
-                                    {card.motivationTag}
-                                  </span>
-                                </div>
-                                <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${isSelected ? style.checkRing : "border-slate-300 dark:border-slate-700"}`}>
-                                  {isSelected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                                </div>
-                              </div>
-
-                              <div className="flex items-baseline justify-between gap-2 pt-0.5">
-                                <span className="text-base font-black tracking-tight text-slate-900 dark:text-white font-mono">
-                                  {card.hoursPerDay.toFixed(1)} h/day
-                                </span>
-                                <span className={`text-sm font-black font-mono ${style.accentText}`}>
-                                  {(card.goalXp / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })}k XP
-                                </span>
-                              </div>
-
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                                {card.subtitle}
-                              </p>
-                            </div>
-
-                            <div className="flex items-center justify-between pt-2 border-t border-slate-200/70 dark:border-slate-800/80 text-[11px] font-mono">
-                              <span className="font-bold text-slate-600 dark:text-slate-300">
-                                {card.totalHoursRemaining.toLocaleString()}h total
-                              </span>
-                              <span className="text-slate-400 dark:text-slate-500">
-                                {card.dailyXp.toLocaleString()} XP/d
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </>
-              );
-            })()}
-          </div>
+          {/* Dynamic Achievable Pace Cards + Custom Pace */}
+          <GoalPaceSelector
+            endDate={class11EndDate}
+            currentXp={xp || 0}
+            totalXpGoal={totalXpGoal}
+            dailyGoalHours={dailyGoalHours}
+            goalMode={goalMode}
+            onSelect={({ goalXp, dailyGoalHours: nextHours, goalMode: nextMode }) => {
+              setTotalXpGoal(goalXp);
+              setDailyGoalHours(nextHours);
+              setGoalMode(nextMode);
+              setDailyTarget((prev) => (prev && prev > 0 ? prev : 100));
+            }}
+          />
         </Card>
       </div>
 
@@ -1391,6 +1231,17 @@ const Settings = React.memo(function Settings() {
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 Return to Welcome Screen
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  startFullTour();
+                }}
+                className="w-full flex items-center justify-center gap-2 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-bold py-2.5 rounded-xl hover:bg-emerald-500/20 active:scale-[0.99] transition-all border border-emerald-500/20 shadow-sm text-xs font-mono cursor-pointer"
+              >
+                <Compass className="w-3.5 h-3.5" />
+                Replay App Tour (12 Steps)
               </button>
             </div>
           </Card>

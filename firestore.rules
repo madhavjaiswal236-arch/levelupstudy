@@ -33,21 +33,21 @@ service cloud.firestore {
       return data.keys().size() <= 150
         && data.updatedAt == request.time
         && (!('uid' in data) || data.uid == userId)
-        && (!('xp' in data) || (data.xp is number && data.xp >= 0 && data.xp <= 10000000))
-        && (!('level' in data) || (data.level is number && data.level >= 1 && data.level <= 200))
-        && (!('streakDays' in data) || (data.streakDays is number && data.streakDays >= 0 && data.streakDays <= 5000))
-        && (!('questionsSolved' in data) || (data.questionsSolved is number && data.questionsSolved >= 0 && data.questionsSolved <= 500000))
-        && (!('playerName' in data) || (data.playerName is string && data.playerName.size() <= 80))
-        && (!('todos' in data) || (data.todos is list && data.todos.size() <= 2500))
-        && (!('pendingTasks' in data) || (data.pendingTasks is list && data.pendingTasks.size() <= 2500))
-        && (!('history' in data) || (data.history is list && data.history.size() <= 2500));
-    }
-
-    function hasValidXpDelta() {
-      return !('xp' in request.resource.data)
-        || !('xp' in resource.data)
-        || !(resource.data.xp is number)
-        || (request.resource.data.xp - resource.data.xp <= 2500);
+        && (!('xp' in data) || (data.xp is number && data.xp >= 0 && data.xp <= 100000000))
+        && (!('level' in data) || (data.level is number && data.level >= 1 && data.level <= 10000))
+        && (!('streakDays' in data) || (data.streakDays is number && data.streakDays >= 0 && data.streakDays <= 36500))
+        && (!('questionsSolved' in data) || (data.questionsSolved is number && data.questionsSolved >= 0 && data.questionsSolved <= 10000000))
+        && (!('playerName' in data) || (data.playerName is string && data.playerName.size() <= 120))
+        && (!('studentClass' in data) || data.studentClass == null || data.studentClass in ['10th', '11th', '12th', 'Dropper'])
+        && (!('targetExam' in data) || data.targetExam == null || data.targetExam in ['JEE', 'NEET'])
+        && (!('dailyGoalHours' in data) || data.dailyGoalHours == null || (data.dailyGoalHours is number && data.dailyGoalHours >= 1 && data.dailyGoalHours <= 16))
+        && (!('goalMode' in data) || data.goalMode in ['preset', 'custom'])
+        && (!('onboardingCompleted' in data) || data.onboardingCompleted is bool)
+        && (!('onboardingCompletedAt' in data) || data.onboardingCompletedAt == null || (data.onboardingCompletedAt is number && data.onboardingCompletedAt >= 0))
+        && (!('hasSeenRules' in data) || data.hasSeenRules is bool)
+        && (!('todos' in data) || (data.todos is list && data.todos.size() <= 5000))
+        && (!('pendingTasks' in data) || (data.pendingTasks is list && data.pendingTasks.size() <= 5000))
+        && (!('history' in data) || (data.history is list && data.history.size() <= 5000));
     }
 
     match /users/{userId} {
@@ -58,8 +58,7 @@ service cloud.firestore {
         && hasValidBoundedFields(request.resource.data, userId);
 
       allow update: if isOwner(userId)
-        && hasValidBoundedFields(request.resource.data, userId)
-        && hasValidXpDelta();
+        && hasValidBoundedFields(request.resource.data, userId);
 
       // Owner-isolated subcollections (sessions, tasks, metrics)
       match /{subcollection}/{docId} {

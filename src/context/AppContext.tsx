@@ -7,7 +7,15 @@ import {
   deleteUserAccountAndCloudData,
   auth,
 } from "@/lib/firebase";
-import { reconcileState, hasMeaningfulUserData, getTimestampMs } from "@/lib/sync/reconciliation";
+import {
+  reconcileState,
+  hasMeaningfulUserData,
+  shouldRunOnboarding,
+  getTimestampMs,
+  type StudentClassOption,
+  type TargetExamOption,
+  type GoalMode,
+} from "@/lib/sync/reconciliation";
 import {
   isSensitiveStorageKey,
   stripSensitiveStorageKeys,
@@ -27,7 +35,17 @@ import { initAuth } from "@/lib/firebase";
 import { BacklogPlan } from "@/lib/backlog/types";
 export type { BacklogPlan };
 import { reconstructPlanFromTodos } from "@/lib/backlog/engine";
-import { getLevelFromXp, getLocalDateString, isCurrentDayTask, getLogicalDate, setCachedRolloverTime, getActiveBacklogPlanKey } from "@/lib/utils";
+import {
+  getLevelFromXp,
+  getLocalDateString,
+  isCurrentDayTask,
+  getLogicalDate,
+  setCachedRolloverTime,
+  getActiveBacklogPlanKey,
+  getActiveExtendedSettingsKey,
+  getActiveAppStartDateKey,
+  getActiveTourCompletedKey,
+} from "@/lib/utils";
 export { getLogicalDate, setCachedRolloverTime };
 import { sanitizeAndHealTodos, getActiveStudyBlock, calculateNextAvailableStudySlot } from "@/lib/studyBlock";
 import { deleteCalendarEvent, deleteGoogleTask, resetStudyCalendarCache } from "@/lib/calendar";
@@ -273,6 +291,28 @@ interface AppState {
   setHasSeenReminder: (val: boolean) => void;
   hasSeenRules: boolean;
   setHasSeenRules: (val: boolean) => void;
+  studentClass: StudentClassOption | null;
+  setStudentClass: (val: StudentClassOption | null) => void;
+  targetExam: TargetExamOption | null;
+  setTargetExam: (val: TargetExamOption | null) => void;
+  dailyGoalHours: number | null;
+  setDailyGoalHours: (val: number | null) => void;
+  goalMode: GoalMode;
+  setGoalMode: (val: GoalMode) => void;
+  onboardingCompleted: boolean;
+  setOnboardingCompleted: (val: boolean) => void;
+  onboardingCompletedAt: number | null;
+  isNewUser: boolean;
+  completeOnboarding: (payload: {
+    playerName: string;
+    studentClass: StudentClassOption;
+    targetExam: TargetExamOption;
+    class11EndDate: string | null;
+    dailyGoalHours: number;
+    goalMode: GoalMode;
+    totalXpGoal: number;
+    dailyTarget?: number;
+  }) => void;
   notifyCalendarMutation: () => void;
   todos: Todo[];
   setTodos: React.Dispatch<React.SetStateAction<Todo[]>>;
@@ -968,12 +1008,13 @@ function normalizeParsedLocalState(parsed: any) {
   }
 
   let loadedScheduleProfile: StudentScheduleProfile = DEFAULT_SCHEDULE_PROFILE;
+  const activeScopedForNorm = getScopedStorageKeys(activeNs === "guest" ? null : activeNs);
   if (parsed.scheduleProfile) {
     loadedScheduleProfile = parsed.scheduleProfile;
     try {
       if (typeof window !== "undefined") {
         localStorage.setItem(
-          "LEVELUP_SCHEDULE_PROFILE",
+          activeScopedForNorm.scheduleProfile,
           JSON.stringify(parsed.scheduleProfile)
         );
       }
@@ -981,7 +1022,9 @@ function normalizeParsedLocalState(parsed: any) {
   } else {
     try {
       if (typeof window !== "undefined") {
-        const saved = localStorage.getItem("LEVELUP_SCHEDULE_PROFILE");
+        const saved =
+          localStorage.getItem(activeScopedForNorm.scheduleProfile) ||
+          (!localStorage.getItem(LEGACY_OWNER_UID_KEY) ? localStorage.getItem("LEVELUP_SCHEDULE_PROFILE") : null);
         if (saved) loadedScheduleProfile = JSON.parse(saved);
       }
     } catch {}
@@ -991,12 +1034,17 @@ function normalizeParsedLocalState(parsed: any) {
     try {
       if (typeof window !== "undefined") {
         localStorage.setItem(
-          "app_settings_extended",
+          activeScopedForNorm.extendedSettings,
           JSON.stringify(parsed.extendedSettings)
         );
       }
     } catch {}
   }
+
+  const parsedDailyGoalHours =
+    typeof parsed.dailyGoalHours === "number" && Number.isFinite(parsed.dailyGoalHours)
+      ? Math.min(16, Math.max(1, parsed.dailyGoalHours))
+      : null;
 
   return {
     appStartDate: loadedAppStartDate,
@@ -1022,6 +1070,16 @@ function normalizeParsedLocalState(parsed: any) {
     backlogPriorities: parsed.backlogPriorities || {},
     backlogPlan: loadedBacklogPlan,
     hasSeenRules: parsed.hasSeenRules || false,
+    studentClass: (["10th", "11th", "12th", "Dropper"].includes(parsed.studentClass)
+      ? parsed.studentClass
+      : null) as StudentClassOption | null,
+    targetExam: (parsed.targetExam === "JEE" || parsed.targetExam === "NEET"
+      ? parsed.targetExam
+      : null) as TargetExamOption | null,
+    dailyGoalHours: parsedDailyGoalHours,
+    goalMode: (parsed.goalMode === "custom" ? "custom" : "preset") as GoalMode,
+    onboardingCompleted: Boolean(parsed.onboardingCompleted),
+    onboardingCompletedAt: getTimestampMs(parsed.onboardingCompletedAt) || null,
     todos: dedupedTodos,
     loggedTasksToday: dedupedLoggedTasks,
     pendingTasks: dedupedPendingTasks,
@@ -1071,6 +1129,12 @@ function buildBlankDefaultState(appStartDateOverride?: string) {
     backlogPriorities: {} as Record<string, "Must-Do" | "Review">,
     backlogPlan: null as BacklogPlan | null,
     hasSeenRules: false,
+    studentClass: null as StudentClassOption | null,
+    targetExam: null as TargetExamOption | null,
+    dailyGoalHours: null as number | null,
+    goalMode: "preset" as GoalMode,
+    onboardingCompleted: false,
+    onboardingCompletedAt: null as number | null,
     todos: [] as Todo[],
     loggedTasksToday: [] as Todo[],
     pendingTasks: [] as Todo[],
@@ -1103,9 +1167,10 @@ function buildInitialBootstrap() {
   const defaultAppStart = (() => {
     try {
       if (typeof window !== "undefined") {
+        const legacyOwner = localStorage.getItem(LEGACY_OWNER_UID_KEY);
         const saved =
           localStorage.getItem(scopedKeys.appStartDate) ||
-          localStorage.getItem("levelup_app_start_date");
+          (!legacyOwner ? localStorage.getItem("levelup_app_start_date") : null);
         if (saved) return saved;
       }
     } catch {}
@@ -1115,9 +1180,10 @@ function buildInitialBootstrap() {
   const defaultScheduleProfile = (() => {
     try {
       if (typeof window !== "undefined") {
+        const legacyOwner = localStorage.getItem(LEGACY_OWNER_UID_KEY);
         const saved =
           localStorage.getItem(scopedKeys.scheduleProfile) ||
-          localStorage.getItem("LEVELUP_SCHEDULE_PROFILE");
+          (!legacyOwner ? localStorage.getItem("LEVELUP_SCHEDULE_PROFILE") : null);
         if (saved) return JSON.parse(saved);
       }
     } catch {}
@@ -1214,13 +1280,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const key = getStandardDateKey(nextVal) || nextVal;
       try {
         if (typeof window !== "undefined") {
-          localStorage.setItem("levelup_app_start_date", key);
-          const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+          localStorage.setItem(getActiveAppStartDateKey(), key);
+          const raw = localStorage.getItem(getScopedStorageKeys(activeUidRef.current).primary);
           if (raw) {
             try {
               const p = JSON.parse(raw);
               p.appStartDate = key;
-              safePersistLocalState(p);
+              safePersistLocalState(p, undefined, { uid: activeUidRef.current });
             } catch (err) {}
           }
         }
@@ -1243,7 +1309,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     try {
       if (typeof window !== "undefined") {
-        localStorage.setItem("LEVELUP_SCHEDULE_PROFILE", JSON.stringify(scheduleProfile));
+        const scoped = getScopedStorageKeys(activeUidRef.current);
+        localStorage.setItem(scoped.scheduleProfile, JSON.stringify(scheduleProfile));
       }
     } catch (e) {}
   }, [scheduleProfile]);
@@ -1276,6 +1343,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } catch (e) {}
   }, []);
   const [hasSeenRules, setHasSeenRules] = useState<boolean>(boot.state.hasSeenRules);
+  const [studentClass, setStudentClass] = useState<StudentClassOption | null>(boot.state.studentClass);
+  const [targetExam, setTargetExam] = useState<TargetExamOption | null>(boot.state.targetExam);
+  const [dailyGoalHours, setDailyGoalHours] = useState<number | null>(boot.state.dailyGoalHours);
+  const [goalMode, setGoalMode] = useState<GoalMode>(boot.state.goalMode);
+  const [onboardingCompleted, setOnboardingCompleted] = useState<boolean>(boot.state.onboardingCompleted);
+  const [onboardingCompletedAt, setOnboardingCompletedAt] = useState<number | null>(boot.state.onboardingCompletedAt);
   const [todos, setTodos] = useState<Todo[]>(boot.state.todos);
   const [backlogPlan, setBacklogPlan] = useState<BacklogPlan | null>(boot.state.backlogPlan);
   const [loggedTasksToday, setLoggedTasksToday] = useState<Todo[]>(boot.state.loggedTasksToday);
@@ -1333,6 +1406,119 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const triggerWelcomeScreen = useCallback(() => {
     setShowWelcomeHero(true);
   }, []);
+
+  const isNewUser = useMemo(() => {
+    return shouldRunOnboarding({
+      onboardingCompleted,
+      hasSeenRules,
+      isClass11SetupDone,
+      xp,
+      level,
+      questionsSolved,
+      streakDays,
+      xpGainedToday,
+      hoursStudiedToday,
+      todos,
+      history,
+      practiceSessions,
+      backlogPlan,
+      habits,
+      monthlyGoals,
+      unlockedItems,
+      playerName,
+      syllabus,
+    });
+  }, [
+    onboardingCompleted,
+    hasSeenRules,
+    isClass11SetupDone,
+    xp,
+    level,
+    questionsSolved,
+    streakDays,
+    xpGainedToday,
+    hoursStudiedToday,
+    todos,
+    history,
+    practiceSessions,
+    backlogPlan,
+    habits,
+    monthlyGoals,
+    unlockedItems,
+    playerName,
+    syllabus,
+  ]);
+
+  const completeOnboarding = useCallback(
+    (payload: {
+      playerName: string;
+      studentClass: StudentClassOption;
+      targetExam: TargetExamOption;
+      class11EndDate: string | null;
+      dailyGoalHours: number;
+      goalMode: GoalMode;
+      totalXpGoal: number;
+      dailyTarget?: number;
+    }) => {
+      const now = Date.now();
+      const todayKey = getStandardDateKey(getLogicalDate());
+      const cleanName = payload.playerName.trim().slice(0, 40) || "Aspirant";
+      const safeHours = Math.min(16, Math.max(1, Number(payload.dailyGoalHours) || 8));
+      const safeGoalXp = Math.max(1000, Math.round(payload.totalXpGoal || 800000));
+      const nextDailyTarget =
+        typeof payload.dailyTarget === "number" && payload.dailyTarget > 0
+          ? Math.round(payload.dailyTarget)
+          : undefined;
+
+      setPlayerName(cleanName);
+      setStudentClass(payload.studentClass);
+      setTargetExam(payload.targetExam);
+      setClass11EndDate(payload.class11EndDate || null);
+      setDailyGoalHours(safeHours);
+      setGoalMode(payload.goalMode === "custom" ? "custom" : "preset");
+      setTotalXpGoal(safeGoalXp);
+      setDailyTarget((prev) => (nextDailyTarget ?? (prev && prev > 0 ? prev : 100)));
+      setIsClass11SetupDone(true);
+      setHasSeenRules(true);
+      setOnboardingCompleted(true);
+      setOnboardingCompletedAt(now);
+      setLastStudyDate(todayKey);
+      setNeedsRollover(false, "Onboarding completed");
+      setPendingMissedDays([]);
+
+      try {
+        if (typeof window !== "undefined") {
+          localStorage.setItem(`morning_roadmap_completed_${todayKey}`, "true");
+          localStorage.setItem(`rollover_completed_${todayKey}`, "true");
+          localStorage.setItem("levelup_last_welcome_hero_date", todayKey);
+          localStorage.setItem("welcome_hero_dismissed_forever", "true");
+          localStorage.setItem(getActiveAppStartDateKey(), appStartDate || todayKey);
+        }
+      } catch {}
+
+      setShowWelcomeHero(false);
+      lastLocalMutationTimeRef.current = now;
+      hasUnsavedLocalChangesRef.current = true;
+
+      queueMicrotask(() => {
+        saveStateToCloudNowRef.current?.({
+          playerName: cleanName,
+          studentClass: payload.studentClass,
+          targetExam: payload.targetExam,
+          class11EndDate: payload.class11EndDate || null,
+          dailyGoalHours: safeHours,
+          goalMode: payload.goalMode === "custom" ? "custom" : "preset",
+          totalXpGoal: safeGoalXp,
+          isClass11SetupDone: true,
+          hasSeenRules: true,
+          onboardingCompleted: true,
+          onboardingCompletedAt: now,
+          lastStudyDate: todayKey,
+        });
+      });
+    },
+    [appStartDate, setNeedsRollover]
+  );
 
   const notifyCalendarPreviewOpened = useCallback(() => {
     isCalendarPreviewOpenRef.current = true;
@@ -1395,6 +1581,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     practiceSessions,
     playerName,
     hasSeenRules,
+    studentClass,
+    targetExam,
+    dailyGoalHours,
+    goalMode,
+    onboardingCompleted,
+    onboardingCompletedAt,
     habits,
     lifeMetrics,
     monthlyGoals,
@@ -1507,6 +1699,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (mergedState.practiceSessions !== undefined) setPracticeSessions(mergedState.practiceSessions);
     if (mergedState.playerName !== undefined) setPlayerName(mergedState.playerName);
     if (mergedState.hasSeenRules !== undefined) setHasSeenRules(mergedState.hasSeenRules);
+    if (mergedState.studentClass !== undefined) setStudentClass(mergedState.studentClass || null);
+    if (mergedState.targetExam !== undefined) setTargetExam(mergedState.targetExam || null);
+    if (mergedState.dailyGoalHours !== undefined) setDailyGoalHours(mergedState.dailyGoalHours ?? null);
+    if (mergedState.goalMode !== undefined) setGoalMode(mergedState.goalMode === "custom" ? "custom" : "preset");
+    if (mergedState.onboardingCompleted !== undefined) setOnboardingCompleted(Boolean(mergedState.onboardingCompleted));
+    if (mergedState.onboardingCompletedAt !== undefined) setOnboardingCompletedAt(getTimestampMs(mergedState.onboardingCompletedAt) || null);
     if (mergedState.habits !== undefined) setHabits(mergedState.habits);
     if (mergedState.lifeMetrics !== undefined) setLifeMetrics(mergedState.lifeMetrics);
     if (mergedState.monthlyGoals !== undefined) setMonthlyGoals(mergedState.monthlyGoals);
@@ -1717,6 +1915,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     practiceSessions,
     playerName,
     hasSeenRules,
+    studentClass,
+    targetExam,
+    dailyGoalHours,
+    goalMode,
+    onboardingCompleted,
+    onboardingCompletedAt,
     habits,
     lifeMetrics,
     monthlyGoals,
@@ -1975,7 +2179,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (isToday || protocolRecordExists) {
           setNeedsRollover(false, "Cloud sync: today is completed or matches lastStudyDate");
           setLastStudyDate(getStandardDateKey(logicalToday));
-        } else if (effectiveLastDate) {
+        } else if (effectiveLastDate && !shouldRunOnboarding(mergedState)) {
           setNeedsRollover(true, "Cloud sync: lastStudyDate is from a previous day");
           const gaps = calculateAbsenceGap(effectiveLastDate, logicalToday);
           if (gaps.length > 0) {
@@ -3161,18 +3365,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const localStorageDump: Record<string, string> = {};
 
       if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+        const activeScoped = getScopedStorageKeys(activeUidRef.current);
         try {
-          const bp = localStorage.getItem("jee_tracker_backlog_plan");
+          const bp = localStorage.getItem(getActiveBacklogPlanKey());
           if (bp) storedBacklogPlan = JSON.parse(bp);
         } catch (e) {}
 
         try {
-          const sp = localStorage.getItem("LEVELUP_SCHEDULE_PROFILE");
+          const sp =
+            localStorage.getItem(activeScoped.scheduleProfile) ||
+            localStorage.getItem("LEVELUP_SCHEDULE_PROFILE");
           if (sp) storedScheduleProfile = JSON.parse(sp);
         } catch (e) {}
 
         try {
-          const es = localStorage.getItem("app_settings_extended");
+          const es =
+            localStorage.getItem(getActiveExtendedSettingsKey()) ||
+            localStorage.getItem("app_settings_extended");
           if (es) storedExtendedSettings = JSON.parse(es);
         } catch (e) {}
 
@@ -3193,13 +3402,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
         try {
           storedTheme = localStorage.getItem("theme");
-          storedTour = localStorage.getItem("app_tour_completed");
+          storedTour =
+            localStorage.getItem(getActiveTourCompletedKey(activeUidRef.current)) ||
+            localStorage.getItem("app_tour_completed");
           storedVisited = localStorage.getItem("visited_tabs");
-          storedStartDate = localStorage.getItem("levelup_app_start_date");
+          storedStartDate =
+            localStorage.getItem(getActiveAppStartDateKey()) ||
+            localStorage.getItem("levelup_app_start_date");
         } catch (e) {}
 
         // Complete dictionary of non-sensitive localStorage keys (excludes OAuth/auth & other users' vaults, FORT-006)
-        const activeScoped = getScopedStorageKeys(activeUidRef.current);
         try {
           for (let i = 0; i < localStorage.length; i++) {
             const k = localStorage.key(i);
@@ -3297,6 +3509,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         equippedAura: baseState.equippedAura || "",
         unlockedItems: baseState.unlockedItems || [],
         hasSeenRules: Boolean(baseState.hasSeenRules),
+        studentClass: baseState.studentClass ?? null,
+        targetExam: baseState.targetExam ?? null,
+        dailyGoalHours: baseState.dailyGoalHours ?? null,
+        goalMode: baseState.goalMode === "custom" ? "custom" : "preset",
+        onboardingCompleted: Boolean(baseState.onboardingCompleted),
+        onboardingCompletedAt: baseState.onboardingCompletedAt ?? null,
 
         // Store & Arcade
         storeItems: storedStoreItems || baseState.storeItems || null,
@@ -3361,12 +3579,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           }
           if (mergedState.scheduleProfile) {
             localStorage.setItem(scopedKeys.scheduleProfile, JSON.stringify(mergedState.scheduleProfile));
-            localStorage.setItem("LEVELUP_SCHEDULE_PROFILE", JSON.stringify(mergedState.scheduleProfile));
           }
           if (mergedState.extendedSettings || data.extendedSettings || data.app_settings_extended) {
             const extJson = JSON.stringify(mergedState.extendedSettings || data.extendedSettings || data.app_settings_extended);
             localStorage.setItem(scopedKeys.extendedSettings, extJson);
-            localStorage.setItem("app_settings_extended", extJson);
           }
           if (mergedState.appStartDate || data.appStartDate) {
             localStorage.setItem(scopedKeys.appStartDate, mergedState.appStartDate || data.appStartDate);
@@ -3547,6 +3763,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setHasSeenReminder,
       hasSeenRules,
       setHasSeenRules,
+      studentClass,
+      setStudentClass,
+      targetExam,
+      setTargetExam,
+      dailyGoalHours,
+      setDailyGoalHours,
+      goalMode,
+      setGoalMode,
+      onboardingCompleted,
+      setOnboardingCompleted,
+      onboardingCompletedAt,
+      isNewUser,
+      completeOnboarding,
       notifyCalendarMutation,
       todos,
       setTodos,
@@ -3663,6 +3892,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setHasSeenReminder,
       hasSeenRules,
       setHasSeenRules,
+      studentClass,
+      setStudentClass,
+      targetExam,
+      setTargetExam,
+      dailyGoalHours,
+      setDailyGoalHours,
+      goalMode,
+      setGoalMode,
+      onboardingCompleted,
+      setOnboardingCompleted,
+      onboardingCompletedAt,
+      isNewUser,
+      completeOnboarding,
       todos,
       setTodos,
       backlogPlan,

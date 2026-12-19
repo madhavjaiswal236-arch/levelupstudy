@@ -94,8 +94,9 @@ export function SpacedMemoryWidget({ onStartPracticeSession, className = "" }: S
 
   const handleAddRetrievalTask = (mastery: ChapterMastery) => {
     const taskKey = mastery.key;
+    const now = Date.now();
     const newTask = {
-      id: Date.now(),
+      id: now,
       text: `[Spaced Retrieval] 15-min closed-book set: ${mastery.chapter} (${mastery.subject})`,
       completed: false,
       xpReward: 100,
@@ -104,6 +105,7 @@ export function SpacedMemoryWidget({ onStartPracticeSession, className = "" }: S
       subject: mastery.subject,
       chapter: mastery.chapter,
       dateScheduled: todayStr,
+      updatedAt: now,
     };
 
     setTodos((prev) => [newTask, ...prev]);

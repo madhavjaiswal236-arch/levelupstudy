@@ -21,13 +21,8 @@ const Protocols = React.memo(function Protocols() {
  isLoaded
  } = useAppContext();
 
- const { activeStep, setActiveStep, hasCompleted } = useTour();
-
- useEffect(() => {
- if (isLoaded && !hasCompleted('protocols-intro') && activeStep === null) {
- setTimeout(() => setActiveStep('protocols-intro'), 500);
- }
- }, [isLoaded, hasCompleted, activeStep, setActiveStep]);
+ const { activeStep } = useTour();
+ void activeStep;
 
  const [newGoalText, setNewGoalText] = useState('');
  const [newHabitName, setNewHabitName] = useState('');

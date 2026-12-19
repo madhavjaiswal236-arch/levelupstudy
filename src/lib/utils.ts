@@ -149,7 +149,9 @@ export function getRolloverOffsetHours(customRolloverTime?: string | number): nu
     } else {
       try {
         if (typeof window !== "undefined" && window.localStorage) {
-          const saved = localStorage.getItem("app_settings_extended");
+          const saved =
+            localStorage.getItem(getActiveExtendedSettingsKey()) ||
+            localStorage.getItem("app_settings_extended");
           if (saved) {
             const parsed = JSON.parse(saved);
             if (parsed && typeof parsed.rolloverTime === "string") {
@@ -353,4 +355,20 @@ export function getActiveBacklogPlanKey(): string {
 
 export function getActiveScheduleProfileKey(): string {
   return `LEVELUP_SCHEDULE_PROFILE_${getActiveStorageNamespace()}`;
+}
+
+export function getActiveExtendedSettingsKey(): string {
+  return `app_settings_extended_${getActiveStorageNamespace()}`;
+}
+
+export function getActiveAppStartDateKey(): string {
+  return `levelup_app_start_date_${getActiveStorageNamespace()}`;
+}
+
+export function getActiveTourCompletedKey(uid?: string | null): string {
+  const safeNs =
+    uid && /^[A-Za-z0-9_-]{3,128}$/.test(uid)
+      ? uid
+      : getActiveStorageNamespace();
+  return `app_tour_completed_${safeNs}`;
 }

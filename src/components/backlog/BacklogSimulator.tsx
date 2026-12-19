@@ -21,15 +21,16 @@ interface BacklogSimulatorProps {
 export const BacklogSimulator: React.FC<BacklogSimulatorProps> = ({ onClose }) => {
   const { backlogPlan, setBacklogPlan, todos, setTodos, saveStateToCloudNow } = useAppContext();
 
-  if (!backlogPlan) return null;
-
   const [simDailyHours, setSimDailyHours] = useState<number>(
-    +(backlogPlan.settings.targetDailyMinutes / 60).toFixed(1)
+    () => +(Math.max(60, backlogPlan?.settings?.targetDailyMinutes || 360) / 60).toFixed(1)
   );
-  const [simDeadline, setSimDeadline] = useState<string>(backlogPlan.settings.deadlineDate);
+  const [simDeadline, setSimDeadline] = useState<string>(
+    () => backlogPlan?.settings?.deadlineDate || ''
+  );
 
   // Compute live simulated metrics
   const simMetrics = useMemo(() => {
+    if (!backlogPlan) return null;
     const tempSettings = {
       ...backlogPlan.settings,
       targetDailyMinutes: Math.round(simDailyHours * 60),
@@ -38,15 +39,17 @@ export const BacklogSimulator: React.FC<BacklogSimulatorProps> = ({ onClose }) =
     return calculateMetrics(backlogPlan.subjects, tempSettings);
   }, [backlogPlan, simDailyHours, simDeadline]);
 
-  const currentHours = +(backlogPlan.settings.targetDailyMinutes / 60).toFixed(1);
+  const currentHours = backlogPlan ? +(backlogPlan.settings.targetDailyMinutes / 60).toFixed(1) : 6;
   const hoursDiff = +(simDailyHours - currentHours).toFixed(1);
 
   const daysDiffFromStart = useMemo(() => {
+    if (!backlogPlan || !simDeadline) return 1;
     return Math.max(1, calculateDateDiffDays(backlogPlan.settings.startDate, simDeadline));
-  }, [backlogPlan.settings.startDate, simDeadline]);
+  }, [backlogPlan, simDeadline]);
 
   // Pace Presets for Simulator (with 10h-13h recommendation for >50 lectures)
   const pacePresets = useMemo(() => {
+    if (!backlogPlan || !simMetrics) return [];
     const totalMinutes =
       simMetrics.totalLectureMinutes +
       simMetrics.totalPracticeMinutes +
@@ -138,6 +141,8 @@ export const BacklogSimulator: React.FC<BacklogSimulatorProps> = ({ onClose }) =
       };
     });
   }, [simMetrics, backlogPlan, daysDiffFromStart]);
+
+  if (!backlogPlan || !simMetrics) return null;
 
   const handleSelectPacePreset = (days: number, dailyReqMins: number) => {
     const newDeadline = addDaysToDate(backlogPlan.settings.startDate, days);

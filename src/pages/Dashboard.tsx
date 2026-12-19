@@ -50,7 +50,8 @@ import { DeepFocusOverlay } from "@/components/DeepFocusOverlay";
 import { calculateNextAvailableStudySlot, getActiveStudyBlock, formatTime12h, formatLocalISO } from "@/lib/studyBlock";
 import { ImmersiveTimer } from "@/components/ImmersiveTimer";
 import AnimatedNumber from "@/components/AnimatedNumber";
-import { getRankInfo } from "@/lib/utils";
+import { getRankInfo, getActiveExtendedSettingsKey } from "@/lib/utils";
+import { computeDaysRemaining, calculateGoalXpForDailyHours } from "@/lib/goalPresets";
 import {
   createCalendarEvent,
   createCalendarEventDirect,
@@ -248,6 +249,8 @@ const Dashboard = React.memo(function Dashboard() {
     hasSeenRules,
     setHasSeenRules,
     hasSeenReminder,
+    isNewUser,
+    targetExam,
     setHasSeenReminder,
     markReminderSeen,
     getStreakMultiplier,
@@ -324,28 +327,7 @@ const Dashboard = React.memo(function Dashboard() {
     aura_neon: "shadow-md border-cyan-400/50 ring-2 ring-cyan-400/20",
   };
 
-  useEffect(() => {
-    // Only start tour if loaded, setup is done, and they haven't completed the first step
-    if (
-      isLoaded &&
-      hasSeenRules &&
-      isClass11SetupDone &&
-      hasSeenReminder &&
-      !hasCompleted("dashboard-log") &&
-      activeStep === null
-    ) {
-      const timeout = setTimeout(() => setActiveStep("dashboard-log"), 1000); // Small delay to let UI settle
-      return () => clearTimeout(timeout);
-    }
-  }, [
-    isLoaded,
-    hasSeenRules,
-    isClass11SetupDone,
-    hasSeenReminder,
-    hasCompleted,
-    activeStep,
-    setActiveStep,
-  ]);
+  // Guided tour is now launched explicitly from the onboarding completion screen or Settings.
 
   const [tempDate, setTempDate] = useState("");
   const [toastMessage, setToastMessage] = useState("");
@@ -860,7 +842,9 @@ const Dashboard = React.memo(function Dashboard() {
     let customPomo = 25;
     let customDeep = 50;
     try {
-      const savedSettings = localStorage.getItem("app_settings_extended");
+      const savedSettings =
+        localStorage.getItem(getActiveExtendedSettingsKey()) ||
+        localStorage.getItem("app_settings_extended");
       if (savedSettings) {
         const parsed = JSON.parse(savedSettings);
         if (parsed.pomoTime) customPomo = parsed.pomoTime;
@@ -1397,13 +1381,10 @@ const Dashboard = React.memo(function Dashboard() {
     e.preventDefault();
     if (tempDate) {
       setClass11EndDate(tempDate);
-      const end = new Date(tempDate).getTime();
-      const days = !isNaN(end) && end > Date.now()
-        ? Math.max(1, Math.ceil((end - Date.now()) / (1000 * 3600 * 24)))
-        : 300;
-      const eightHourGoal = Math.round(days * 8 * 300 + Math.max(0, xp || 0));
+      const days = computeDaysRemaining(tempDate);
+      const eightHourGoal = calculateGoalXpForDailyHours(8, days, xp || 0);
       setTotalXpGoal(eightHourGoal);
-      setDailyTarget((prev) => (prev && prev <= 500 ? prev : 100));
+      setDailyTarget((prev) => (prev && prev > 0 ? prev : 100));
     }
     setIsClass11SetupDone(true);
   };
@@ -1413,12 +1394,7 @@ const Dashboard = React.memo(function Dashboard() {
   };
 
   const isBoostActive = activeBoost && activeBoost.expiresAt > Date.now();
-  const daysLeft = class11EndDate
-    ? Math.ceil(
-        (new Date(class11EndDate).getTime() - Date.now()) /
-          (1000 * 60 * 60 * 24),
-      )
-    : 0;
+  const daysLeft = class11EndDate ? computeDaysRemaining(class11EndDate) : 0;
 
   const currentLevelStartXp = Math.floor(
     totalXpGoal * Math.pow((level - 1) / 99, 2),
@@ -1577,7 +1553,7 @@ const Dashboard = React.memo(function Dashboard() {
 
       {createPortal(
         <AnimatePresence>
-          {!isClass11SetupDone && (
+          {!isClass11SetupDone && !isNewUser && (
             <motion.div
               key="class11SetupModalPortal"
               initial={{ opacity: 0 }}
@@ -1595,8 +1571,7 @@ const Dashboard = React.memo(function Dashboard() {
                   INITIALIZE TRACKER
                 </h2>
                 <p className="dark:text-slate-400 text-slate-600 mb-6 text-sm">
-                  Please enter the end date of your Class 11th academic year to
-                  calibrate the time tracking system.
+                  Please enter your target syllabus end date to calibrate your {targetExam || "exam"} pace tracker.
                 </p>
                 <form onSubmit={handleSetDate} className="space-y-6">
                   <div>
@@ -3879,7 +3854,7 @@ const Dashboard = React.memo(function Dashboard() {
 
       {createPortal(
         <AnimatePresence>
-          {!hasSeenRules && isLoaded && (
+          {!hasSeenRules && isLoaded && !isNewUser && (
             <div className="fixed inset-0 dark:bg-black/80 bg-slate-950/75 backdrop-blur-md z-[99999] flex items-center justify-center p-4 overflow-y-auto">
               <motion.div
                 initial={{ opacity: 0, scale: 0.9 }}
@@ -3900,38 +3875,13 @@ const Dashboard = React.memo(function Dashboard() {
                       Welcome to LevelUp Study
                     </h2>
                     <span className="text-[10px] font-mono dark:text-cyan-400 text-cyan-700 uppercase tracking-widest font-black">
-                      JEE RPG Study Deck
+                      {targetExam || "JEE"} Study Deck
                     </span>
                   </div>
                 </div>
 
-                <div className="mb-5 bg-slate-950/40 p-4 border dark:border-slate-800 border-slate-200 rounded-xl">
-                  <label className="block text-[10px] font-mono font-black dark:text-cyan-400 text-cyan-700 uppercase tracking-widest mb-1.5">
-                    Choose Your Cadet Codename
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    className="w-full bg-slate-950 border dark:border-cyan-500/30 border-cyan-300/40 rounded-lg px-3 py-2 dark:text-white text-slate-900 font-bold focus:border-cyan-400 hover:border-cyan-400/50 outline-none transition-all text-sm font-mono shadow-md"
-                    value={playerName || ""}
-                    onChange={(e) => {
-                      setPlayerName(e.target.value);
-                    }}
-                    onBlur={() => {
-                      if (!playerName || !playerName.trim()) {
-                        setPlayerName("Player 1");
-                      }
-                    }}
-                    placeholder="Enter your hero name..."
-                  />
-                  <p className="text-[10px] dark:text-slate-500 text-slate-600 font-mono mt-1">
-                    *Equip custom prestige titles in the Profile tab after
-                    unlocks.
-                  </p>
-                </div>
-
                 <div className="space-y-4 dark:text-slate-300 text-slate-900 text-sm mb-6">
-                  <p>Rules of the Game to Conquer your JEE Rank:</p>
+                  <p>Rules of the Game to Conquer your {targetExam || "exam"} Rank:</p>
 
                   <ul className="space-y-3 font-medium">
                     <li className="flex gap-2 text-xs">

@@ -598,13 +598,13 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
     }
   };
 
-  if (hidden || typeof document === 'undefined') return null;
-
   const offlineSnapshotSummary = useMemo(
     () => buildOfflineFallbackBriefing(snapshot),
     [snapshot],
   );
   const rm = snapshot.raceMetrics;
+
+  if (hidden || typeof document === 'undefined') return null;
 
   const renderSidebarContent = () => (
     <div className="flex flex-col h-full">
@@ -716,6 +716,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
       {/* Draggable Floating AI Mentor Icon (hidden while full-page chat is open) */}
       {!isOpen && (
         <button
+          id="floating-ai-mentor-btn"
           ref={fabRef}
           type="button"
           data-no-swipe="true"
