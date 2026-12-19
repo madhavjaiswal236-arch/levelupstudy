@@ -1,5 +1,14 @@
 import React, { useMemo, useState } from "react";
-import { AlertTriangle, Check, CheckCircle2, ChevronDown, SlidersHorizontal, Zap } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Minus,
+  Plus,
+  SlidersHorizontal,
+  Zap,
+} from "lucide-react";
 import {
   buildAchievableGoalCards,
   calculateGoalXpForDailyHours,
@@ -229,67 +238,91 @@ export function GoalPaceSelector({
         role="radio"
         aria-checked={isEightHourSelected}
         onClick={() => handlePresetClick(recommendedCard.hoursPerDay, recommendedCard.goalXp)}
-        className={`w-full text-left rounded-2xl border transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 active:scale-[0.99] ${
-          compact ? "p-3.5" : "p-4 md:p-5"
-        } ${
+        className={`w-full text-left rounded-2xl border transition-all cursor-pointer overflow-hidden active:scale-[0.99] ${
           isEightHourSelected
             ? "bg-emerald-500/10 border-emerald-500 text-slate-900 dark:text-white ring-1 ring-emerald-500/30"
             : "bg-slate-50/75 dark:bg-white/[0.03] border-slate-200/80 dark:border-white/[0.09] hover:border-emerald-500/50 text-slate-700 dark:text-slate-300"
         }`}
       >
-        <div className="flex items-start sm:items-center gap-3">
-          <div
-            className={`p-2.5 rounded-xl shrink-0 ${
-              isEightHourSelected
-                ? "bg-emerald-500 text-white"
-                : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-            }`}
-          >
-            <Zap className="w-4 h-4 sm:w-5 sm:h-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-sm sm:text-base font-bold tracking-tight text-slate-900 dark:text-white">
-                {recommendedCard.title} Target
-              </span>
-              <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                {recommendedCard.difficultyLabel} · Recommended
-              </span>
+        <div className={`flex items-center justify-between gap-3 ${compact ? "px-3.5 py-3" : "px-4 py-3.5 md:px-5 md:py-4"}`}>
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                isEightHourSelected
+                  ? "bg-emerald-500 text-white"
+                  : "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
+              }`}
+            >
+              <Zap className="w-4.5 h-4.5" />
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-              {daysRemaining} days until {formattedExamDate} · {recommendedCard.dailyXp.toLocaleString()} XP/day
-            </p>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[15px] sm:text-base font-bold tracking-tight text-slate-900 dark:text-white">
+                  {recommendedCard.title} Target
+                </span>
+                <span className="text-[10.5px] font-mono uppercase tracking-[0.06em] font-semibold text-emerald-600 dark:text-emerald-400">
+                  · Best Pace
+                </span>
+              </div>
+              <p className="text-[11.5px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                {daysRemaining}d left · until {formattedExamDate}
+              </p>
+            </div>
           </div>
-        </div>
 
-        <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pl-10 sm:pl-0">
-          <div className="sm:text-right tabular-nums">
-            <div className="text-base sm:text-lg font-bold font-mono text-emerald-600 dark:text-emerald-400">
-              {(recommendedCard.goalXp / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })}k XP
-            </div>
-            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              {recommendedCard.totalHoursRemaining.toLocaleString()}h total
-            </div>
-          </div>
           <div
-            className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+            className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition ${
               isEightHourSelected
                 ? "border-emerald-500 bg-emerald-500 text-white"
-                : "border-slate-300 dark:border-slate-700"
+                : "border-slate-300 dark:border-slate-600"
             }`}
           >
             {isEightHourSelected && <CheckCircle2 className="w-3.5 h-3.5" />}
+          </div>
+        </div>
+
+        {/* Clean centered 3-column data strip */}
+        <div
+          className={`grid grid-cols-3 divide-x text-center border-t tabular-nums ${
+            isEightHourSelected
+              ? "divide-emerald-500/20 border-emerald-500/20 bg-emerald-500/[0.06]"
+              : "divide-slate-200/80 dark:divide-white/[0.07] border-slate-200/80 dark:border-white/[0.07] bg-white/40 dark:bg-white/[0.015]"
+          } ${compact ? "py-2" : "py-2.5"}`}
+        >
+          <div className="px-2">
+            <div className="text-[9.5px] font-mono uppercase tracking-[0.08em] text-slate-500 dark:text-slate-400">
+              Total XP
+            </div>
+            <div className="text-xs sm:text-sm font-bold font-mono text-emerald-600 dark:text-emerald-400 mt-0.5">
+              {(recommendedCard.goalXp / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })}k
+            </div>
+          </div>
+          <div className="px-2">
+            <div className="text-[9.5px] font-mono uppercase tracking-[0.08em] text-slate-500 dark:text-slate-400">
+              XP / Day
+            </div>
+            <div className="text-xs sm:text-sm font-bold font-mono text-slate-900 dark:text-white mt-0.5">
+              {recommendedCard.dailyXp.toLocaleString()}
+            </div>
+          </div>
+          <div className="px-2">
+            <div className="text-[9.5px] font-mono uppercase tracking-[0.08em] text-slate-500 dark:text-slate-400">
+              Total Hrs
+            </div>
+            <div className="text-xs sm:text-sm font-bold font-mono text-slate-900 dark:text-white mt-0.5">
+              {recommendedCard.totalHoursRemaining.toLocaleString()}h
+            </div>
           </div>
         </div>
       </button>
 
       {/* Achievable Pace Grid + Custom Card */}
       <div className="space-y-2.5">
-        <div className="flex items-center justify-between flex-wrap gap-2">
-          <span className="text-[11px] font-mono font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-            Other daily paces ({daysRemaining} days left)
+        <div className="flex items-center justify-between flex-wrap gap-1.5 px-0.5">
+          <span className="text-[10.5px] font-mono font-semibold uppercase tracking-[0.08em] text-slate-500 dark:text-slate-400">
+            All paces · {daysRemaining}d horizon
           </span>
-          <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+          <span className="text-[10.5px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
             Active:{" "}
             <strong
               className={
@@ -299,16 +332,15 @@ export function GoalPaceSelector({
               }
             >
               {isCustomSelected ? clampedCustomHours.toFixed(1) : currentRequiredDaily.toFixed(1)} h/d
-            </strong>{" "}
-            · Max {MAX_ACHIEVABLE_DAILY_HOURS} h/d
+            </strong>
           </span>
         </div>
 
         <div
-          className={`grid gap-2.5 ${
+          className={`grid gap-2 sm:gap-2.5 ${
             compact
               ? "grid-cols-2 sm:grid-cols-3"
-              : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
+              : "grid-cols-2 lg:grid-cols-3"
           }`}
         >
           {otherCards.map((card) => {
@@ -322,49 +354,56 @@ export function GoalPaceSelector({
                 role="radio"
                 aria-checked={isSelected}
                 onClick={() => handlePresetClick(card.hoursPerDay, card.goalXp)}
-                className={`text-left rounded-xl border transition-all cursor-pointer flex flex-col justify-between gap-1.5 min-h-[44px] active:scale-[0.99] ${
-                  compact ? "p-2.5 sm:p-3" : "p-4"
-                } ${
+                className={`text-left rounded-2xl border transition-all cursor-pointer flex flex-col justify-between overflow-hidden min-h-[44px] active:scale-[0.99] ${
                   isSelected
                     ? style.selectedCard
                     : `bg-slate-50/75 dark:bg-white/[0.03] border-slate-200/80 dark:border-white/[0.09] ${style.hoverBorder} text-slate-700 dark:text-slate-300`
                 }`}
               >
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                <div className={compact ? "px-3 pt-2.5 pb-2 space-y-1.5" : "p-3.5 pb-2.5 space-y-1.5"}>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[9.5px] sm:text-[10px] font-mono font-semibold uppercase tracking-[0.06em] text-slate-500 dark:text-slate-400 truncate">
                       {card.difficultyLabel}
                     </span>
                     <div
-                      className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                      className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 transition ${
                         isSelected
                           ? style.checkRing
-                          : "border-slate-300 dark:border-slate-700"
+                          : "border-slate-300 dark:border-slate-600"
                       }`}
                     >
                       {isSelected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
                     </div>
                   </div>
-                  <div className="flex items-baseline justify-between gap-2 tabular-nums">
-                    <span className="text-sm sm:text-base font-bold font-mono text-slate-900 dark:text-white">
-                      {card.hoursPerDay} h/d
+
+                  <div className="flex items-baseline justify-between gap-1.5 tabular-nums">
+                    <span className="text-base sm:text-lg font-bold font-mono text-slate-900 dark:text-white leading-none">
+                      {card.hoursPerDay}
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 ml-0.5">
+                        h/d
+                      </span>
                     </span>
-                    <span className={`text-xs sm:text-sm font-bold font-mono ${style.accentText}`}>
+                    <span className={`text-xs sm:text-[13px] font-bold font-mono ${style.accentText}`}>
                       {(card.goalXp / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })}k
                     </span>
                   </div>
+
                   {!compact && (
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                       {card.subtitle}
                     </p>
                   )}
                 </div>
-                {!compact && (
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-200/70 dark:border-slate-800/80 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                    <span>{card.totalHoursRemaining.toLocaleString()}h total</span>
-                    <span>{card.dailyXp.toLocaleString()} XP/d</span>
-                  </div>
-                )}
+
+                {/* Compact hairline data footer visible on both mobile and desktop */}
+                <div
+                  className={`flex items-center justify-between gap-1 border-t border-slate-200/70 dark:border-white/[0.06] bg-white/40 dark:bg-white/[0.015] text-[10px] sm:text-[10.5px] font-mono tabular-nums text-slate-500 dark:text-slate-400 ${
+                    compact ? "px-3 py-1.5" : "px-3.5 py-2"
+                  }`}
+                >
+                  <span>{card.dailyXp.toLocaleString()} XP/d</span>
+                  <span>{card.totalHoursRemaining.toLocaleString()}h</span>
+                </div>
               </button>
             );
           })}
@@ -375,94 +414,139 @@ export function GoalPaceSelector({
             role="radio"
             aria-checked={isCustomSelected}
             onClick={handleCustomToggle}
-            className={`text-left rounded-xl border transition-all cursor-pointer flex flex-col justify-between gap-2 min-h-[44px] active:scale-[0.99] ${
-              compact ? "p-3 col-span-2 sm:col-span-3" : "p-4"
+            className={`text-left rounded-2xl border transition-all cursor-pointer flex flex-col justify-between overflow-hidden min-h-[44px] active:scale-[0.99] ${
+              compact ? "col-span-2 sm:col-span-3" : "col-span-2 lg:col-span-3"
             } ${
               isCustomSelected
                 ? "bg-indigo-500/10 border-indigo-500 ring-1 ring-indigo-500/25"
                 : "bg-slate-50/75 dark:bg-white/[0.03] border-dashed border-slate-300 dark:border-white/15 hover:border-indigo-500/55 text-slate-700 dark:text-slate-300"
             }`}
           >
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">
-                  <SlidersHorizontal className="w-3 h-3" />
-                  Custom Pace
-                </span>
+            <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <div
-                  className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                  className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
                     isCustomSelected
-                      ? "border-indigo-500 bg-indigo-500 text-white"
-                      : "border-slate-300 dark:border-slate-700"
+                      ? "bg-indigo-500 text-white"
+                      : "bg-indigo-500/12 text-indigo-600 dark:text-indigo-400"
                   }`}
                 >
-                  {isCustomSelected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                  <SlidersHorizontal className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[13px] sm:text-sm font-bold text-slate-900 dark:text-white leading-tight">
+                    Custom Pace
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    Dial in 1–{MAX_ACHIEVABLE_DAILY_HOURS} h/day in 0.5h steps
+                  </div>
                 </div>
               </div>
-              <div className="flex items-baseline justify-between gap-2 tabular-nums">
-                <span className="text-sm sm:text-base font-bold font-mono text-slate-900 dark:text-white">
-                  {clampedCustomHours.toFixed(1)} h/d
-                </span>
-                <span className="text-xs sm:text-sm font-bold font-mono text-indigo-600 dark:text-indigo-400">
-                  {(customGoalXp / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })}k XP
-                </span>
+
+              <div
+                className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition ${
+                  isCustomSelected
+                    ? "border-indigo-500 bg-indigo-500 text-white"
+                    : "border-slate-300 dark:border-slate-600"
+                }`}
+              >
+                {isCustomSelected && <Check className="w-3 h-3 stroke-[3]" />}
               </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                Pick any daily target from 1 to {MAX_ACHIEVABLE_DAILY_HOURS} hours (0.5h steps).
-              </p>
+            </div>
+
+            <div className="grid grid-cols-3 divide-x divide-slate-200/70 dark:divide-white/[0.06] border-t border-slate-200/70 dark:border-white/[0.06] bg-white/40 dark:bg-white/[0.015] py-1.5 text-center tabular-nums font-mono">
+              <div className="px-2">
+                <div className="text-[9.5px] uppercase tracking-[0.08em] text-slate-500 dark:text-slate-400">
+                  Daily
+                </div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  {clampedCustomHours.toFixed(1)} h/d
+                </div>
+              </div>
+              <div className="px-2">
+                <div className="text-[9.5px] uppercase tracking-[0.08em] text-slate-500 dark:text-slate-400">
+                  XP / Day
+                </div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  {customDailyXp.toLocaleString()}
+                </div>
+              </div>
+              <div className="px-2">
+                <div className="text-[9.5px] uppercase tracking-[0.08em] text-slate-500 dark:text-slate-400">
+                  Total XP
+                </div>
+                <div className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                  {(customGoalXp / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })}k
+                </div>
+              </div>
             </div>
           </button>
         </div>
 
         {/* Custom Editor Panel */}
         {isCustomSelected && (
-          <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-50/85 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/[0.09] space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <label
-                htmlFor="custom-daily-hours-slider"
-                className="text-xs font-semibold text-slate-800 dark:text-slate-200"
+          <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-50/85 dark:bg-white/[0.03] border border-indigo-500/30 space-y-3.5">
+            {/* Centered tactile stepper readout */}
+            <div className="flex items-center justify-between gap-3">
+              <button
+                type="button"
+                aria-label="Decrease daily study hours"
+                onClick={() => handleCustomHoursChange(clampedCustomHours - 0.5)}
+                disabled={clampedCustomHours <= 1}
+                className="w-10 h-10 rounded-xl border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-slate-700 dark:text-white flex items-center justify-center hover:border-indigo-500/50 active:scale-95 disabled:opacity-35 cursor-pointer transition shrink-0"
               >
-                Daily study hours target
+                <Minus className="w-4 h-4" />
+              </button>
+
+              <div className="text-center tabular-nums">
+                <div className="text-2xl font-bold font-mono text-slate-900 dark:text-white leading-none">
+                  {clampedCustomHours.toFixed(1)}
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400 ml-1">
+                    h/day
+                  </span>
+                </div>
+                <div className="text-[10.5px] font-mono text-indigo-600 dark:text-indigo-400 mt-1">
+                  {customTotalHours.toLocaleString()}h over {daysRemaining} days
+                </div>
+              </div>
+
+              <button
+                type="button"
+                aria-label="Increase daily study hours"
+                onClick={() => handleCustomHoursChange(clampedCustomHours + 0.5)}
+                disabled={clampedCustomHours >= MAX_ACHIEVABLE_DAILY_HOURS}
+                className="w-10 h-10 rounded-xl border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-slate-700 dark:text-white flex items-center justify-center hover:border-indigo-500/50 active:scale-95 disabled:opacity-35 cursor-pointer transition shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="custom-daily-hours-slider" className="sr-only">
+                Daily study hours slider
               </label>
-              <div className="flex items-center gap-2 tabular-nums">
-                <input
-                  type="number"
-                  aria-label="Custom daily study hours"
-                  min={1}
-                  max={MAX_ACHIEVABLE_DAILY_HOURS}
-                  step={0.5}
-                  value={clampedCustomHours}
-                  onChange={(e) => handleCustomHoursChange(Number(e.target.value))}
-                  className="w-20 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-sm font-mono font-bold text-slate-900 dark:text-white text-right focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-                />
-                <span className="text-xs font-mono text-slate-500 dark:text-slate-400">h/day</span>
+              <input
+                id="custom-daily-hours-slider"
+                type="range"
+                min={1}
+                max={MAX_ACHIEVABLE_DAILY_HOURS}
+                step={0.5}
+                value={clampedCustomHours}
+                onChange={(e) => handleCustomHoursChange(Number(e.target.value))}
+                className="w-full accent-indigo-500 cursor-pointer h-2"
+              />
+              <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 tabular-nums">
+                <span>1 h/d</span>
+                <span>8 h/d</span>
+                <span>{MAX_ACHIEVABLE_DAILY_HOURS} h/d</span>
               </div>
             </div>
 
-            <input
-              id="custom-daily-hours-slider"
-              type="range"
-              min={1}
-              max={MAX_ACHIEVABLE_DAILY_HOURS}
-              step={0.5}
-              value={clampedCustomHours}
-              onChange={(e) => handleCustomHoursChange(Number(e.target.value))}
-              className="w-full accent-indigo-500 cursor-pointer h-2"
-            />
-
-            <div className="flex items-center justify-between flex-wrap gap-2 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
-              <span>{customDailyXp.toLocaleString()} XP/day</span>
-              <span>{customTotalHours.toLocaleString()}h total over {daysRemaining}d</span>
-              <span className="font-bold text-indigo-600 dark:text-indigo-400">
-                Goal: {customGoalXp.toLocaleString()} XP
-              </span>
-            </div>
-
-            <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800/80">
+            <div className="pt-2 border-t border-slate-200/70 dark:border-white/[0.07]">
               <button
                 type="button"
                 onClick={() => setShowRawXp((prev) => !prev)}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer transition"
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer transition"
               >
                 <ChevronDown
                   className={`w-3.5 h-3.5 transition-transform ${showRawXp ? "rotate-180" : ""}`}
@@ -478,7 +562,7 @@ export function GoalPaceSelector({
                     value={rawXpDraft}
                     onChange={(e) => handleRawXpChange(e.target.value)}
                     placeholder="e.g. 720000"
-                    className="flex-1 px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                    className="flex-1 px-3 py-2.5 min-h-[44px] rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-white/[0.12] text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                   />
                   <span className="text-xs font-mono text-slate-500 dark:text-slate-400 shrink-0">XP</span>
                 </div>

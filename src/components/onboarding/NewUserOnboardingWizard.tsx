@@ -303,17 +303,17 @@ export function NewUserOnboardingWizard({
 
   return (
     <div
-      className="fixed inset-0 z-[10000] flex items-end sm:items-center justify-center p-2.5 sm:p-6 bg-slate-950/75 backdrop-blur-md"
+      className="fixed inset-0 z-[10000] flex items-center justify-center p-3 sm:p-6 bg-slate-950/75 backdrop-blur-md overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="onboarding-wizard-title"
       onKeyDown={handleKeyDown}
     >
       <motion.div
-        initial={{ opacity: 0, y: 18, scale: 0.985 }}
+        initial={{ opacity: 0, y: 12, scale: 0.985 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-        className="relative w-full max-w-[620px] rounded-[26px] sm:rounded-3xl bg-white dark:bg-[#0B1120] border border-slate-200/90 dark:border-white/[0.1] shadow-[0_32px_90px_-16px_rgba(2,6,23,0.65)] overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[90vh]"
+        transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+        className="relative w-full max-w-[600px] my-auto rounded-3xl bg-white dark:bg-[#0B1120] border border-slate-200/90 dark:border-white/[0.1] shadow-[0_32px_90px_-16px_rgba(2,6,23,0.65)] overflow-hidden flex flex-col max-h-[88dvh]"
       >
         {/* Subtle ambient top sheen */}
         <div
@@ -371,7 +371,7 @@ export function NewUserOnboardingWizard({
         {/* Scrollable Step Content */}
         <div
           ref={scrollBodyRef}
-          className="relative px-4 sm:px-7 py-5 sm:py-6 overflow-y-auto overscroll-contain flex-1"
+          className="relative px-4 sm:px-7 py-4 sm:py-6 overflow-y-auto overscroll-contain flex-1"
         >
           <AnimatePresence mode="wait" custom={direction}>
             {finished ? (
@@ -462,7 +462,7 @@ export function NewUserOnboardingWizard({
               >
                 {step === 1 && (
                   <div className="space-y-5 sm:space-y-6">
-                    <div className="space-y-1.5">
+                    <div className="space-y-1.5 text-center sm:text-left">
                       <div className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold uppercase tracking-[0.08em] text-emerald-600 dark:text-emerald-400">
                         <User className="w-3.5 h-3.5" />
                         Welcome to LevelUp
@@ -475,7 +475,7 @@ export function NewUserOnboardingWizard({
                       >
                         What should we call you?
                       </h2>
-                      <p className="text-[13px] sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                      <p className="text-[13px] sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-md mx-auto sm:mx-0">
                         Used on your dashboard greeting, daily study logs, and personal performance briefings.
                       </p>
                     </div>
@@ -521,7 +521,7 @@ export function NewUserOnboardingWizard({
 
                 {step === 2 && (
                   <div className="space-y-4 sm:space-y-5">
-                    <div className="space-y-1.5">
+                    <div className="space-y-1.5 text-center sm:text-left">
                       <div className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold uppercase tracking-[0.08em] text-amber-600 dark:text-amber-400">
                         <ShieldCheck className="w-3.5 h-3.5" />
                         Ground rules
@@ -534,7 +534,7 @@ export function NewUserOnboardingWizard({
                       >
                         Six habits that make this work
                       </h2>
-                      <p className="text-[13px] sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                      <p className="text-[13px] sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-md mx-auto sm:mx-0">
                         A quick promise between you and your future exam score.
                       </p>
                     </div>
@@ -574,7 +574,7 @@ export function NewUserOnboardingWizard({
 
                 {step === 3 && (
                   <div className="space-y-5">
-                    <div className="space-y-1.5">
+                    <div className="space-y-1.5 text-center sm:text-left">
                       <div className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold uppercase tracking-[0.08em] text-indigo-600 dark:text-indigo-400">
                         <GraduationCap className="w-3.5 h-3.5" />
                         Academic stage
@@ -587,7 +587,7 @@ export function NewUserOnboardingWizard({
                       >
                         Which class are you in?
                       </h2>
-                      <p className="text-[13px] sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                      <p className="text-[13px] sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-md mx-auto sm:mx-0">
                         Personalizes your dashboard labels, pace benchmarks, and mentor briefings.
                       </p>
                     </div>
@@ -617,13 +617,13 @@ export function NewUserOnboardingWizard({
                                 {opt.title}
                               </span>
                               <span
-                                className={`w-4.5 h-4.5 rounded-full border-2 flex items-center justify-center shrink-0 mt-0.5 transition ${
+                                className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 mt-0.5 transition ${
                                   active
                                     ? "border-indigo-500 bg-indigo-500 text-white"
                                     : "border-slate-300 dark:border-slate-600"
                                 }`}
                               >
-                                {active && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                                {active && <Check className="w-3 h-3 stroke-[3]" />}
                               </span>
                             </div>
                             <span className="text-[11.5px] sm:text-xs text-slate-500 dark:text-slate-400">
@@ -642,7 +642,7 @@ export function NewUserOnboardingWizard({
 
                 {step === 4 && (
                   <div className="space-y-5">
-                    <div className="space-y-1.5">
+                    <div className="space-y-1.5 text-center sm:text-left">
                       <div className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold uppercase tracking-[0.08em] text-emerald-600 dark:text-emerald-400">
                         <Target className="w-3.5 h-3.5" />
                         Target exam
@@ -655,7 +655,7 @@ export function NewUserOnboardingWizard({
                       >
                         What exam are you preparing for?
                       </h2>
-                      <p className="text-[13px] sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                      <p className="text-[13px] sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-md mx-auto sm:mx-0">
                         Tailors countdown reminders, guidance tone, and subject balance analysis.
                       </p>
                     </div>
@@ -717,7 +717,7 @@ export function NewUserOnboardingWizard({
 
                 {step === 5 && (
                   <div className="space-y-5">
-                    <div className="space-y-1.5">
+                    <div className="space-y-1.5 text-center sm:text-left">
                       <div className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold uppercase tracking-[0.08em] text-cyan-600 dark:text-cyan-400">
                         <Calendar className="w-3.5 h-3.5" />
                         Timeline
@@ -730,7 +730,7 @@ export function NewUserOnboardingWizard({
                       >
                         Target syllabus completion date
                       </h2>
-                      <p className="text-[13px] sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                      <p className="text-[13px] sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-md mx-auto sm:mx-0">
                         Drives your countdown bar and daily pace calculation. You can edit or skip this anytime.
                       </p>
                     </div>
@@ -799,8 +799,8 @@ export function NewUserOnboardingWizard({
                 )}
 
                 {step === 6 && (
-                  <div className="space-y-4">
-                    <div className="space-y-1.5">
+                  <div className="space-y-3.5 sm:space-y-4">
+                    <div className="space-y-1 text-center sm:text-left">
                       <div className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold uppercase tracking-[0.08em] text-emerald-600 dark:text-emerald-400">
                         <Flame className="w-3.5 h-3.5" />
                         Daily commitment
@@ -813,8 +813,8 @@ export function NewUserOnboardingWizard({
                       >
                         Pick your daily study pace
                       </h2>
-                      <p className="text-[13px] sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
-                        Choose a sustainable preset or tap Custom to dial in 1–16 hours/day.
+                      <p className="text-[12.5px] sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-md mx-auto sm:mx-0">
+                        Choose a realistic preset or customize 1–16 hours/day.
                       </p>
                     </div>
 
@@ -836,7 +836,7 @@ export function NewUserOnboardingWizard({
 
         {/* Footer Navigation */}
         {!finished && (
-          <footer className="relative px-4 sm:px-7 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t border-slate-200/70 dark:border-white/[0.07] bg-slate-50/70 dark:bg-white/[0.02] flex items-center justify-between gap-2 shrink-0">
+          <footer className="relative px-4 sm:px-7 py-3.5 border-t border-slate-200/70 dark:border-white/[0.07] bg-slate-50/70 dark:bg-white/[0.02] flex items-center justify-between gap-2 shrink-0">
             <button
               type="button"
               onClick={handleBack}
