@@ -23,7 +23,7 @@ const MISTAKE_TYPES = [
 const COLORS = ['#ef4444', '#f59e0b', '#3b82f6', '#a855f7', '#10b981'];
 
 const Analytics = React.memo(function Analytics() {
- const { isLoaded, hasSeenRules, accuracy: globalAccuracy, speedScore: globalSpeedScore, logSession, history, practiceSessions, syllabus, todos, habits } = useAppContext();
+ const { isLoaded, hasSeenRules, accuracy: globalAccuracy, speedScore: globalSpeedScore, logSession, history, practiceSessions, syllabus, todos, habits, targetExam, xpGainedToday = 0, hoursStudiedToday = 0 } = useAppContext();
  
  const { activeStep } = useTour();
  void activeStep;
@@ -49,8 +49,12 @@ const Analytics = React.memo(function Analytics() {
  }, [isChapterModalOpen]);
 
  const [activeTab, setActiveTab] = useState<'Tracker'|'Insights'|'Trends'>('Tracker');
- const [chartSubject, setChartSubject] = useState<'All'|'Physics'|'Chemistry'|'Mathematics'>('All');
+ const [chartSubject, setChartSubject] = useState<'All'|'Physics'|'Chemistry'|'Mathematics'|'Biology'>('All');
  const [chapterSearch, setChapterSearch] = useState('');
+ const availableSubjects = useMemo<Array<keyof SyllabusData>>(
+   () => (targetExam === 'NEET' ? ['Physics', 'Chemistry', 'Biology'] : ['Physics', 'Chemistry', 'Mathematics']),
+   [targetExam]
+ );
 
  // Dynamically compute syllabus and consistency data
  const { totalChapters, completedChapters, activeBacklogs, consistencyYield } = useMemo(() => {
@@ -95,21 +99,25 @@ const Analytics = React.memo(function Analytics() {
  return { totalChapters: tot, completedChapters: comp, activeBacklogs: backlog, consistencyYield: yieldPer };
  }, [syllabus, todos, habits]);
 
- // Real data for Contribution Skyline Heatmap
+ // Real data for Contribution Skyline Heatmap (including today's live hours)
  const skylineData = useMemo(() => {
- if (!history || history.length === 0) return [];
  const map = new Map<string, number>();
- history.forEach(h => {
- if (!h.date) return;
+ (history || []).forEach(h => {
+ if (!h?.date) return;
  const dateStr = getStandardDateKey(h.date);
  if (!dateStr || dateStr.length !== 10) return;
  const hrs = Math.round((h.hoursStudied || 0) * 10) / 10;
  map.set(dateStr, (map.get(dateStr) || 0) + hrs);
  });
+ const todayKey = getLocalDateString(getLogicalDate());
+ const liveHrs = Number.isFinite(hoursStudiedToday) ? Math.round(Math.max(0, hoursStudiedToday) * 10) / 10 : 0;
+ if (liveHrs > 0) {
+ map.set(todayKey, Math.max(map.get(todayKey) || 0, liveHrs));
+ }
  return Array.from(map.entries()).map(([date, count]) => ({ date, count }));
- }, [history]);
+ }, [history, hoursStudiedToday]);
 
- // Timezone-safe aggregation of history entries keyed by YYYY-MM-DD
+ // Timezone-safe aggregation of history entries keyed by YYYY-MM-DD (including live today totals)
  const historyByDateKey = useMemo(() => {
    const map = new Map<string, { hoursStudied: number; xpEarned: number; isMissed: boolean; missedReason?: string }>();
    (history || []).forEach(e => {
@@ -135,8 +143,20 @@ const Analytics = React.memo(function Analytics() {
        });
      }
    });
+   const todayKey = getLocalDateString(getLogicalDate());
+   const liveHrs = Number.isFinite(hoursStudiedToday) ? Math.max(0, hoursStudiedToday) : 0;
+   const liveXp = Number.isFinite(xpGainedToday) ? Math.max(0, xpGainedToday) : 0;
+   if (liveHrs > 0 || liveXp > 0) {
+     const existingToday = map.get(todayKey);
+     map.set(todayKey, {
+       hoursStudied: Math.min(24, Math.max(existingToday?.hoursStudied || 0, liveHrs)),
+       xpEarned: Math.max(existingToday?.xpEarned || 0, liveXp),
+       isMissed: false,
+       missedReason: existingToday?.missedReason,
+     });
+   }
    return map;
- }, [history]);
+ }, [history, hoursStudiedToday, xpGainedToday]);
 
  // Dynamically compute XP trends for the sparkline (last 7 logical days)
  const xpTrendData = useMemo(() => {
@@ -226,12 +246,12 @@ const Analytics = React.memo(function Analytics() {
  const chapterTrends = useMemo(() => {
  const activeChapters: {name: string, accuracy: number, subject: string, totalAtt: number, speed: number}[] = [];
  
- // Calculate stats per chapter from filteredPracticeSessions
- const chapStats: Record<string, { att: number, time: number, corr: number, name: string }> = {};
+ // Calculate stats per subject:chapter from filteredPracticeSessions to avoid cross-subject collisions
+ const chapStats: Record<string, { att: number, time: number, corr: number, name: string, subject: string }> = {};
  
  filteredPracticeSessions.forEach(ps => {
- const key = ps.chapter;
- if (!chapStats[key]) chapStats[key] = { att: 0, time: 0, corr: 0, name: key };
+ const key = `${ps.subject || 'Unknown'}:${ps.chapter}`;
+ if (!chapStats[key]) chapStats[key] = { att: 0, time: 0, corr: 0, name: ps.chapter, subject: ps.subject || '' };
  chapStats[key].att += ps.attempted;
  chapStats[key].time += ps.timeSpent;
  chapStats[key].corr += ps.correct;
@@ -242,7 +262,7 @@ const Analytics = React.memo(function Analytics() {
  const acc = Math.round((st.corr / st.att) * 100);
  const minsPerQ = st.time / st.att;
  const spd = Math.max(0, Math.min(100, Math.round(100 - (minsPerQ - 1) * 25)));
- activeChapters.push({ name: st.name, accuracy: acc, subject: '', totalAtt: st.att, speed: spd });
+ activeChapters.push({ name: st.name, accuracy: acc, subject: st.subject, totalAtt: st.att, speed: spd });
  }
  });
 
@@ -406,9 +426,14 @@ const Analytics = React.memo(function Analytics() {
  const avgSpd = minsPerQ > 0 ? Math.round(60 / minsPerQ) : 0;
  
  let speedInsight = `Current rate: ${avgSpd} Qs/hour from last session in ${recentSess.chapter}. `;
- if (avgSpd < 15) speedInsight += "This is too slow for JEE standards. Work on time-bound practice.";
- else if (avgSpd > 30) speedInsight += "Excellent speed! Ensure accuracy isn't dropping.";
- else speedInsight += "Good pacing. Target 25 Qs/hour for optimal performance.";
+ const isNeet = targetExam === 'NEET';
+ const slowFloor = isNeet ? 45 : 15;
+ const fastCeil = isNeet ? 75 : 30;
+ const targetPace = isNeet ? 60 : 25;
+ const examLabel = isNeet ? 'NEET' : (targetExam || 'JEE');
+ if (avgSpd < slowFloor) speedInsight += `This is too slow for ${examLabel} standards. Work on time-bound practice.`;
+ else if (avgSpd > fastCeil) speedInsight += "Excellent speed! Ensure accuracy isn't dropping.";
+ else speedInsight += `Good pacing. Target ${targetPace} Qs/hour for optimal ${examLabel} performance.`;
 
  // Action
  const weakChaps = chapterTrends.filter(c => c.accuracy < 60);
@@ -551,14 +576,14 @@ const Analytics = React.memo(function Analytics() {
  }}
  className="w-full dark:bg-black bg-slate-50 border dark:border-slate-700 border-slate-300 rounded-md p-2 dark:text-white text-slate-900 focus:border-blue-500 outline-none text-sm"
  >
- <option value="Physics">Physics</option>
- <option value="Chemistry">Chemistry</option>
- <option value="Mathematics">Mathematics</option>
+ {availableSubjects.map(sub => (
+ <option key={sub} value={sub}>{sub}</option>
+ ))}
  </select>
  </div>
  <div>
  <label className="text-xs font-bold dark:text-slate-400 text-slate-600 uppercase tracking-wider mb-2 block">Select Chapter(s)</label>
- <Button type="button" onClick={() => setIsChapterModalOpen(true)} className="w-full dark:bg-slate-800 bg-slate-100/50 border dark:border-slate-700 border-slate-300 hover:bg-slate-700 dark:text-slate-300 text-slate-600 justify-start font-normal h-10">
+ <Button type="button" onClick={() => setIsChapterModalOpen(true)} className="w-full dark:bg-slate-800 bg-white/80 border dark:border-slate-700 border-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 dark:text-slate-300 text-slate-700 justify-start font-normal h-10">
  {selectedChapters.length > 0 ? `${selectedChapters.length} Chapters Selected` : 'Select Chapters...'}
  </Button>
  </div>
@@ -677,14 +702,14 @@ const Analytics = React.memo(function Analytics() {
  Performance Trends
  </h2>
  <div className="flex items-center gap-1 dark:bg-slate-800 bg-slate-100/50 p-1 rounded-lg">
- {['All', 'Physics', 'Chemistry', 'Mathematics'].map(sub => (
+ {(['All', ...availableSubjects] as const).map(sub => (
  <button
  key={sub}
  onClick={() => setChartSubject(sub as any)}
  className={`px-3 py-1 rounded text-xs font-bold transition-all ${
  chartSubject === sub
- ? 'bg-blue-600 dark:text-white text-slate-900 shadow-sm'
- : 'bg-transparent dark:text-slate-400 text-slate-600 hover:dark:text-slate-200 text-slate-900 hover:bg-slate-700'
+ ? 'bg-blue-600 text-white shadow-sm'
+ : 'bg-transparent dark:text-slate-400 text-slate-600 hover:dark:text-slate-200 hover:text-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700'
  }`}
  >
  {sub}
@@ -992,13 +1017,13 @@ const Analytics = React.memo(function Analytics() {
              </div>
              <div className="p-4 overflow-y-auto flex-1 custom-scrollbar">
                <div className="flex flex-wrap gap-2">
-                 {syllabus[subject]
+                 {(syllabus[subject] || [])
                    .filter((c: any) => c.name.toLowerCase().includes(chapterSearch.toLowerCase()))
                    .map((c: any) => {
                      const isSelected = selectedChapters.includes(c.name);
                      return (
                        <div 
-                         key={`${c.subject || Math.random()}-${c.name}`}
+                         key={`${subject}-${c.name}`}
                          onClick={() => setSelectedChapters(prev => isSelected ? prev.filter(x => x !== c.name) : [...prev, c.name])}
                          className={`text-xs px-3 py-2 rounded-lg border cursor-pointer transition-all ${isSelected ? 'bg-blue-600/20 dark:text-blue-300 dark:text-blue-400 text-blue-700 border-blue-500 scale-105 shadow-lg' : 'dark:bg-slate-800 bg-slate-100/50 dark:text-slate-400 text-slate-600 dark:border-slate-700 border-slate-300 hover:border-slate-500 hover:dark:bg-slate-800 bg-slate-100'}`}
                        >

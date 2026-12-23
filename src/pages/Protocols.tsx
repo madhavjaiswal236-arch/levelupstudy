@@ -75,9 +75,10 @@ const Protocols = React.memo(function Protocols() {
    const safeXp = Number.isFinite(xp) ? xp : 0;
    const safeToday = Number.isFinite(xpGainedToday) ? xpGainedToday : 0;
    const remainingXp = Math.max(0, safeGoal - (safeXp - safeToday));
+   if (remainingXp <= 0) return 0;
    const calculatedHours = remainingXp / Math.max(1, daysLeft) / 300;
    if (!Number.isFinite(calculatedHours)) return 8;
-   return Math.min(14, Math.max(8, Math.round(calculatedHours)));
+   return Math.min(14, Math.max(1, Math.round(calculatedHours)));
  }, [totalXpGoal, xp, xpGainedToday, daysLeft]);
 
  const handleApplyAutoGoal = () => {
@@ -133,6 +134,7 @@ const Protocols = React.memo(function Protocols() {
  };
 
  const toggleHabitDay = (habitId: string, day: number) => {
+ if (day > currentLogicalDate.getDate()) return;
  setHabits((prev) =>
    prev.map((h) => {
      if (h.id === habitId) {
@@ -181,15 +183,18 @@ const Protocols = React.memo(function Protocols() {
  const value = Math.min(24, Math.max(0, Number(rawValue.toFixed(1))));
 
  setLifeMetrics(prev => {
-    const exists = prev.some(m => m.date ? isSameLogicalDay((m as any).date, todayDateKey) : false);
+   const matchesToday = (m: any) =>
+     m.date ? isSameLogicalDay(m.date, todayDateKey) : m.day === day;
+   const exists = prev.some(matchesToday);
    if (exists) {
-     return prev.map(m => 
-        (m.date && isSameLogicalDay((m as any).date, todayDateKey))
+     return prev.map(m =>
+       matchesToday(m)
          ? { ...m, [field]: value, date: (m as any).date || todayDateKey }
          : m
      );
    }
-   return [...prev, { day, sleep: field === 'sleep' ? value : 0, screenTime: field === 'screenTime' ? value : 0, date: todayDateKey }];
+   const next = [...prev, { day, sleep: field === 'sleep' ? value : 0, screenTime: field === 'screenTime' ? value : 0, date: todayDateKey }];
+   return next.length > 366 ? next.slice(-366) : next;
  });
 
  // Also update history for today so History page matches perfectly!

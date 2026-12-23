@@ -49,24 +49,29 @@ export class ErrorBoundary extends Component<Props, State> {
             <button
               onClick={() => {
                 try {
-                  const stateStr = localStorage.getItem("jee_tracker_state");
-                  if (stateStr) {
-                    const parsed = JSON.parse(stateStr);
-                    if (Array.isArray(parsed.todos)) {
-                      parsed.todos = parsed.todos.map((t: any) => {
-                        if (!t) return t;
-                        if (t.startTime && (String(t.startTime).includes("NaN") || isNaN(new Date(t.startTime).getTime()))) {
-                          delete t.startTime;
-                        }
-                        if (t.endTime && (String(t.endTime).includes("NaN") || isNaN(new Date(t.endTime).getTime()))) {
-                          delete t.endTime;
-                        }
-                        if (t.dateScheduled && String(t.dateScheduled).includes("NaN")) {
-                          delete t.dateScheduled;
-                        }
-                        return t;
-                      });
-                      localStorage.setItem("jee_tracker_state", JSON.stringify(parsed));
+                  const uid = localStorage.getItem("levelup_active_uid") || localStorage.getItem("levelup_active_namespace") || "guest";
+                  const candidates = [uid && uid !== "guest" ? `jee_tracker_state_${uid}` : "jee_tracker_state_guest", "jee_tracker_state"];
+                  const key = candidates.find((k) => Boolean(localStorage.getItem(k)));
+                  if (key) {
+                    const stateStr = localStorage.getItem(key);
+                    if (stateStr) {
+                      const parsed = JSON.parse(stateStr);
+                      if (Array.isArray(parsed.todos)) {
+                        parsed.todos = parsed.todos.map((t: any) => {
+                          if (!t || typeof t !== 'object') return t;
+                          if (t.startTime && (String(t.startTime).includes("NaN") || isNaN(new Date(t.startTime).getTime()))) {
+                            delete t.startTime;
+                          }
+                          if (t.endTime && (String(t.endTime).includes("NaN") || isNaN(new Date(t.endTime).getTime()))) {
+                            delete t.endTime;
+                          }
+                          if (t.dateScheduled && String(t.dateScheduled).includes("NaN")) {
+                            delete t.dateScheduled;
+                          }
+                          return t;
+                        });
+                        localStorage.setItem(key, JSON.stringify(parsed));
+                      }
                     }
                   }
                 } catch (e) {
@@ -91,12 +96,17 @@ export class ErrorBoundary extends Component<Props, State> {
               onClick={() => {
                 try {
                   sessionStorage.clear();
-                  const stateStr = localStorage.getItem("jee_tracker_state");
-                  if (stateStr) {
-                    const parsed = JSON.parse(stateStr);
-                    if (parsed.todos) {
-                      parsed.todos = (parsed.todos || []).filter((t: any) => t && !String(t.startTime).includes("NaN"));
-                      localStorage.setItem("jee_tracker_state", JSON.stringify(parsed));
+                  const uid = localStorage.getItem("levelup_active_uid") || localStorage.getItem("levelup_active_namespace") || "guest";
+                  const candidates = [uid && uid !== "guest" ? `jee_tracker_state_${uid}` : "jee_tracker_state_guest", "jee_tracker_state"];
+                  const key = candidates.find((k) => Boolean(localStorage.getItem(k)));
+                  if (key) {
+                    const stateStr = localStorage.getItem(key);
+                    if (stateStr) {
+                      const parsed = JSON.parse(stateStr);
+                      if (Array.isArray(parsed.todos)) {
+                        parsed.todos = parsed.todos.filter((t: any) => t && !String(t.startTime).includes("NaN"));
+                        localStorage.setItem(key, JSON.stringify(parsed));
+                      }
                     }
                   }
                 } catch (e) {}

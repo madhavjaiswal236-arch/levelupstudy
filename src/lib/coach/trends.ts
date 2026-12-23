@@ -274,13 +274,19 @@ export function computeTrends(
   currentScreen: number,
 ): TemporalTrends {
   const recent = (history || []).slice(-6).filter((h) => !h.isMissed);
+  const pickNum = (v: unknown, fallback: number): number =>
+    typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : fallback;
   const dataPoints = [
     ...recent.map((h) => ({
-      hours: h.hoursStudied || 0,
-      sleep: h.sleepTime || 6.0,
-      screen: h.screenTime || 3.5,
+      hours: pickNum(h.hoursStudied, 0),
+      sleep: pickNum(h.sleepTime, 7.0),
+      screen: pickNum(h.screenTime, 0),
     })),
-    { hours: currentHours, sleep: currentSleep, screen: currentScreen },
+    {
+      hours: pickNum(currentHours, 0),
+      sleep: pickNum(currentSleep, 0),
+      screen: pickNum(currentScreen, 0),
+    },
   ];
 
   if (dataPoints.length < 2) {

@@ -23,8 +23,13 @@ export const BANNED_PHRASES = [
 ];
 
 export function containsBannedPhrase(text: string): boolean {
-  const lower = text.toLowerCase();
-  return BANNED_PHRASES.some((bp) => lower.includes(bp));
+  const sanitized = String(text || "")
+    .toLowerCase()
+    .replace(/\bweak\s+(chapter|chapters|topic|topics|area|areas|subject|subjects|spot|spots)\b/g, "");
+  return BANNED_PHRASES.some((bp) => {
+    const escaped = bp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`\\b${escaped}\\b`, "i").test(sanitized);
+  });
 }
 
 function simpleHash(str: string): number {

@@ -41,8 +41,11 @@ const Profile = React.memo(function Profile() {
     playerName = "Player", setPlayerName, xp = 0, level = 1, streakDays = 0, syllabus = {}, todos = [], setTodos, 
     pendingTasks = [], setPendingTasks, firebaseUser, setFirebaseUser, hasToken, setHasToken, 
     resetApp, logoutUser, equippedTitle = "", setEquippedTitle, equippedAura = "", setEquippedAura, history = [], questionsSolved = 0,
-    notificationSettings, setNotificationSettings, forceFetchAndRestoreFromCloud, saveStateToCloudNow, backlogPlan
+    notificationSettings, setNotificationSettings, forceFetchAndRestoreFromCloud, saveStateToCloudNow, backlogPlan,
+    totalXpGoal = 800000, targetExam
   } = useAppContext();
+  const safeGoalXp = Number.isFinite(totalXpGoal) && totalXpGoal > 0 ? totalXpGoal : 800000;
+  const isMaxLevel = level >= 100 || xp >= safeGoalXp;
   const todosRef = useRef(todos);
   todosRef.current = todos;
   const pendingTasksRef = useRef(pendingTasks);
@@ -165,10 +168,12 @@ const Profile = React.memo(function Profile() {
  }, [streakDays, stats, questionsSolved, level]);
 
  const [resetProgress, setResetProgress] = useState(0);
+ const [resetConfirmText, setResetConfirmText] = useState('');
  const resetIntervalRef = React.useRef<NodeJS.Timeout | null>(null);
+ const canTriggerReset = resetConfirmText.trim().toUpperCase() === 'DELETE';
 
  const startResetTimer = () => {
- if (resetIntervalRef.current) return;
+ if (!canTriggerReset || resetIntervalRef.current) return;
  setResetProgress(0);
  resetIntervalRef.current = setInterval(() => {
  setResetProgress(prev => {
@@ -192,6 +197,15 @@ const Profile = React.memo(function Profile() {
  }
  setResetProgress(0);
  };
+
+ useEffect(() => {
+   return () => {
+     if (resetIntervalRef.current) {
+       clearInterval(resetIntervalRef.current);
+       resetIntervalRef.current = null;
+     }
+   };
+ }, []);
 
  useEffect(() => {
  const timer = setInterval(() => setCurrentTimeDate(new Date()), 60000);
@@ -621,17 +635,18 @@ const Profile = React.memo(function Profile() {
 
   const rankInfo = getRankInfo(Number(level) || 1);
 
+  const activeSubjects = useMemo(
+    () => (targetExam === 'NEET' ? ['Physics', 'Chemistry', 'Biology'] : ['Physics', 'Chemistry', 'Mathematics']),
+    [targetExam]
+  );
+
   // Calculate performance data from actual syllabus
   const performanceData = useMemo(() => {
     if (!syllabus || typeof syllabus !== 'object') {
-      return [
-        { subject: 'Physics', chapter: 'No Data Yet', score: 0 },
-        { subject: 'Chemistry', chapter: 'No Data Yet', score: 0 },
-        { subject: 'Mathematics', chapter: 'No Data Yet', score: 0 },
-      ];
+      return activeSubjects.map((sub) => ({ subject: sub, chapter: 'No Data Yet', score: 0 }));
     }
     const data: { subject: string, chapter: string, score: number }[] = [];
-    ['Physics', 'Chemistry', 'Mathematics'].forEach(sub => {
+    activeSubjects.forEach(sub => {
       const chapters = (syllabus as any)[sub];
       if (!Array.isArray(chapters)) return;
       
@@ -653,16 +668,12 @@ const Profile = React.memo(function Profile() {
     
     // If no data, provide some empty state or placeholders
     if (data.length === 0) {
-      return [
-        { subject: 'Physics', chapter: 'No Data Yet', score: 0 },
-        { subject: 'Chemistry', chapter: 'No Data Yet', score: 0 },
-        { subject: 'Mathematics', chapter: 'No Data Yet', score: 0 },
-      ];
+      return activeSubjects.map((sub) => ({ subject: sub, chapter: 'No Data Yet', score: 0 }));
     }
     
     // Sort by score descending and take top 10 to avoid overcrowding
     return data.sort((a, b) => b.score - a.score).slice(0, 10);
-  }, [syllabus]);
+  }, [syllabus, activeSubjects]);
 
 const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
@@ -755,7 +766,12 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
  <span className={`text-xs font-bold ${rankInfo.color}`}>Rank {rankInfo.rank}</span>
  </div>
  <p className={`text-sm font-bold mt-1 ${rankInfo.color}`}>{rankInfo.title}</p>
- <p className="text-xs font-mono dark:text-slate-400 text-slate-600 mt-1">Level {level}</p>
+ <p className="text-xs font-mono dark:text-slate-400 text-slate-600 mt-1 flex items-center gap-1.5">
+   <span>Level {isMaxLevel ? 100 : level}</span>
+   {isMaxLevel && (
+     <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">MAX</span>
+   )}
+ </p>
  </div>
  </div>
 
@@ -811,6 +827,7 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
  <Cell key={`cell-${index}`} fill={
  entry.subject === 'Physics' ? '#3b82f6' : 
  entry.subject === 'Chemistry' ? '#10b981' : 
+ entry.subject === 'Biology' ? '#f59e0b' :
  '#8b5cf6'
  } />
  ))}
@@ -818,10 +835,14 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
  </BarChart>
  </ResponsiveContainer>
  </div>
- <div className="flex justify-center gap-6 mt-6">
+ <div className="flex flex-wrap justify-center gap-6 mt-6">
  <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-blue-500"></div><span className="text-xs dark:text-slate-400 text-slate-600">Physics</span></div>
  <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-emerald-500"></div><span className="text-xs dark:text-slate-400 text-slate-600">Chemistry</span></div>
- <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-purple-500"></div><span className="text-xs dark:text-slate-400 text-slate-600">Mathematics</span></div>
+ {targetExam === 'NEET' ? (
+   <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-amber-500"></div><span className="text-xs dark:text-slate-400 text-slate-600">Biology</span></div>
+ ) : (
+   <div className="flex items-center gap-2"><div className="w-3 h-3 rounded-full bg-purple-500"></div><span className="text-xs dark:text-slate-400 text-slate-600">Mathematics</span></div>
+ )}
  </div>
  </CardContent>
  </Card>
@@ -1181,23 +1202,36 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
  <p className="text-sm dark:text-slate-400 text-slate-600">Irreversible, destructive actions. Proceed with extreme caution.</p>
  </CardHeader>
  <CardContent>
- <div className="flex flex-col md:flex-row items-start md:items-center justify-between p-4 bg-rose-950/20 rounded-xl border border-rose-900/50 gap-4">
- <div>
- <h3 className="text-rose-100 font-bold tracking-wide">Factory Reset Profile</h3>
- <p className="text-sm dark:text-rose-400 text-rose-700">Purges all local state, history, syllabus progress, and starts completely fresh as a Level 1 user. Press and hold button for 20 seconds to confirm.</p>
+ <div className="flex flex-col md:flex-row items-start md:items-center justify-between p-4 bg-rose-500/10 dark:bg-rose-950/20 rounded-xl border border-rose-500/30 dark:border-rose-900/50 gap-4">
+ <div className="space-y-2 flex-1">
+ <h3 className="dark:text-rose-100 text-rose-800 font-bold tracking-wide">Factory Reset Profile</h3>
+ <p className="text-sm dark:text-rose-400 text-rose-700">Purges all local state, history, syllabus progress, and starts completely fresh as a Level 1 user. Type DELETE below, then press and hold for 20 seconds.</p>
+ <Input
+   value={resetConfirmText}
+   onChange={(e) => setResetConfirmText(e.target.value)}
+   placeholder="Type DELETE to unlock reset"
+   aria-label="Type DELETE to confirm factory reset"
+   className="max-w-xs dark:bg-black/60 bg-white border-rose-500/40 font-mono text-sm"
+ />
  </div>
  <button
+ disabled={!canTriggerReset}
  onPointerDown={startResetTimer}
  onPointerUp={cancelResetTimer}
  onPointerLeave={cancelResetTimer}
  onPointerCancel={cancelResetTimer}
- className="relative overflow-hidden bg-rose-950 border-2 border-rose-600 dark:text-rose-400 text-rose-700 uppercase font-black whitespace-nowrap rounded-md font-mono select-none px-6 py-3 transition-colors shadow-md"
+ onTouchCancel={cancelResetTimer}
+ className={`relative overflow-hidden border-2 uppercase font-black whitespace-nowrap rounded-md font-mono select-none px-6 py-3 transition-colors shadow-md ${
+   canTriggerReset
+     ? 'bg-rose-950 border-rose-600 text-rose-200 cursor-pointer'
+     : 'bg-slate-200 dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-500 cursor-not-allowed opacity-60'
+ }`}
  >
  <div 
  className="absolute inset-0 bg-rose-600 origin-left transition-transform duration-100 ease-linear"
  style={{ transform: `scaleX(${resetProgress / 100})` }}
  />
- <span className={`relative z-10 flex items-center justify-center gap-2 ${resetProgress > 0 ? "dark:text-white text-slate-900" : ""}`}>
+ <span className={`relative z-10 flex items-center justify-center gap-2 ${resetProgress > 0 ? "text-white" : ""}`}>
  <Shield className="w-4 h-4" />
  {resetProgress > 0 ? `HOLD: ${Math.floor(resetProgress)}% (${Math.max(0, 20 - resetProgress * 0.2).toFixed(1)}s)` : "NUKE ACCOUNT DATA (20s)"}
  </span>

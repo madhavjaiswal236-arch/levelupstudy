@@ -1,10 +1,60 @@
 import { Capacitor } from '@capacitor/core';
+import { getActiveStorageNamespace } from '../utils';
 
 export const GEMINI_KEY_STORAGE = 'levelup_gemini_api_key';
 export const AI_CONFIG_STORAGE = 'levelup_ai_mentor_config_v1';
 export const AI_BRIEFING_CACHE_STORAGE = 'levelup_ai_daily_briefing_v1';
 export const AI_FAB_POSITION_STORAGE = 'levelup_ai_fab_pos_v1';
 export const AI_CONFIG_CHANGED_EVENT = 'levelup:ai-config-changed';
+
+export function getScopedAiStorageKey(baseKey: string, uid?: string | null): string {
+  const trimmed = typeof uid === 'string' ? uid.trim() : '';
+  const safeUid = trimmed && /^[A-Za-z0-9_-]{3,128}$/.test(trimmed) ? trimmed : getActiveStorageNamespace();
+  return safeUid && safeUid !== 'local' ? `${baseKey}_${safeUid}` : baseKey;
+}
+
+function readScopedItem(baseKey: string): string | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  const scopedKey = getScopedAiStorageKey(baseKey);
+  const scopedVal = window.localStorage.getItem(scopedKey);
+  if (scopedVal !== null) return scopedVal;
+  // Fall back to legacy unscoped key only when running in local namespace
+  if (scopedKey === baseKey) {
+    return window.localStorage.getItem(baseKey);
+  }
+  return null;
+}
+
+function writeScopedItem(baseKey: string, value: string): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  window.localStorage.setItem(getScopedAiStorageKey(baseKey), value);
+}
+
+function removeScopedItem(baseKey: string, uid?: string | null): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  window.localStorage.removeItem(getScopedAiStorageKey(baseKey, uid));
+}
+
+export function clearUserAiStorage(uid?: string | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    removeScopedItem(GEMINI_KEY_STORAGE, uid);
+    removeScopedItem(AI_BRIEFING_CACHE_STORAGE, uid);
+    removeScopedItem(AI_CONFIG_STORAGE, uid);
+    removeScopedItem(AI_FAB_POSITION_STORAGE, uid);
+    // Also remove unscoped legacy briefing/key caches when signing out cleanly
+    if (!uid || uid === 'local') {
+      window.localStorage.removeItem(GEMINI_KEY_STORAGE);
+      window.localStorage.removeItem(AI_BRIEFING_CACHE_STORAGE);
+      window.localStorage.removeItem(AI_CONFIG_STORAGE);
+      window.localStorage.removeItem(AI_FAB_POSITION_STORAGE);
+    }
+  } catch {
+    // ignore
+  }
+  briefingResetVersion += 1;
+  dispatchConfigChanged();
+}
 
 export interface AiMentorConfig {
   enabled: boolean;
@@ -68,8 +118,7 @@ export function cleanClientApiKey(rawKey: string): string {
 
 export function getStoredGeminiApiKey(): string {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return '';
-    return cleanClientApiKey(window.localStorage.getItem(GEMINI_KEY_STORAGE) || '');
+    return cleanClientApiKey(readScopedItem(GEMINI_KEY_STORAGE) || '');
   } catch {
     return '';
   }
@@ -80,12 +129,12 @@ export function saveGeminiApiKey(rawKey: string): string {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       if (cleaned) {
-        window.localStorage.setItem(GEMINI_KEY_STORAGE, cleaned);
+        writeScopedItem(GEMINI_KEY_STORAGE, cleaned);
       } else {
-        window.localStorage.removeItem(GEMINI_KEY_STORAGE);
+        removeScopedItem(GEMINI_KEY_STORAGE);
       }
       // Clear cached daily briefing whenever key changes so fresh AI evaluation can run
-      window.localStorage.removeItem(AI_BRIEFING_CACHE_STORAGE);
+      removeScopedItem(AI_BRIEFING_CACHE_STORAGE);
     }
   } catch {
     // ignore storage quota errors
@@ -97,10 +146,10 @@ export function saveGeminiApiKey(rawKey: string): string {
 export function clearGeminiApiKey(): void {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.removeItem(GEMINI_KEY_STORAGE);
-      window.localStorage.removeItem(AI_BRIEFING_CACHE_STORAGE);
+      removeScopedItem(GEMINI_KEY_STORAGE);
+      removeScopedItem(AI_BRIEFING_CACHE_STORAGE);
       const cfg = getAiMentorConfig();
-      window.localStorage.setItem(
+      writeScopedItem(
         AI_CONFIG_STORAGE,
         JSON.stringify({ ...cfg, lastVerifiedAt: null, lastModelUsed: null }),
       );
@@ -113,8 +162,7 @@ export function clearGeminiApiKey(): void {
 
 export function getAiMentorConfig(): AiMentorConfig {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return DEFAULT_CONFIG;
-    const raw = window.localStorage.getItem(AI_CONFIG_STORAGE);
+    const raw = readScopedItem(AI_CONFIG_STORAGE);
     if (!raw) return DEFAULT_CONFIG;
     const parsed = JSON.parse(raw);
     return {
@@ -130,9 +178,7 @@ export function getAiMentorConfig(): AiMentorConfig {
 export function updateAiMentorConfig(patch: Partial<AiMentorConfig>): AiMentorConfig {
   const next: AiMentorConfig = { ...getAiMentorConfig(), ...patch };
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(AI_CONFIG_STORAGE, JSON.stringify(next));
-    }
+    writeScopedItem(AI_CONFIG_STORAGE, JSON.stringify(next));
   } catch {
     // ignore
   }
@@ -159,8 +205,7 @@ export function getAiConfigTriggerSignature(): string {
 
 export function getCachedDailyBriefing(dateKey: string, sleepTier?: string): DailyAiBriefing | null {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return null;
-    const raw = window.localStorage.getItem(AI_BRIEFING_CACHE_STORAGE);
+    const raw = readScopedItem(AI_BRIEFING_CACHE_STORAGE);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as DailyAiBriefing;
     if (!parsed || parsed.dateKey !== dateKey || parsed.source !== 'ai') return null;
@@ -190,9 +235,7 @@ export function getCachedDailyBriefing(dateKey: string, sleepTier?: string): Dai
 
 export function saveCachedDailyBriefing(briefing: DailyAiBriefing): void {
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(AI_BRIEFING_CACHE_STORAGE, JSON.stringify(briefing));
-    }
+    writeScopedItem(AI_BRIEFING_CACHE_STORAGE, JSON.stringify(briefing));
   } catch {
     // ignore
   }
@@ -201,9 +244,7 @@ export function saveCachedDailyBriefing(briefing: DailyAiBriefing): void {
 export function clearCachedDailyBriefing(): void {
   briefingResetVersion += 1;
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.removeItem(AI_BRIEFING_CACHE_STORAGE);
-    }
+    removeScopedItem(AI_BRIEFING_CACHE_STORAGE);
   } catch {
     // ignore
   }

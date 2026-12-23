@@ -8,21 +8,28 @@ export function cn(...inputs: ClassValue[]) {
 const sanitizeXpGoal = (totalXpGoal: number): number =>
   Number.isFinite(totalXpGoal) && totalXpGoal > 0 ? totalXpGoal : 800000;
 
+export const MAX_LEVEL = 100;
+
 export const getXpForLevel = (level: number, totalXpGoal: number = 800000) => {
   const safeLevel = Number.isFinite(level) ? Math.floor(level) : 1;
   if (safeLevel <= 1) return 0;
   const safeGoal = sanitizeXpGoal(totalXpGoal);
-  const clampedLevel = Math.min(safeLevel, 100);
-  return Math.floor(safeGoal * Math.pow((clampedLevel - 1) / 99, 2));
+  const clampedLevel = Math.min(safeLevel, MAX_LEVEL);
+  const raw = Math.floor(safeGoal * Math.pow((clampedLevel - 1) / 99, 2));
+  // Ensure strict monotonicity on small goals (e.g., 1,000 XP) so 1 XP never jumps straight from Lvl 1 to Lvl 5
+  const minMonotonic = Math.min(clampedLevel - 1, Math.floor(safeGoal));
+  return Math.min(Math.floor(safeGoal), Math.max(minMonotonic, raw));
 };
 
 export const getLevelFromXp = (xp: number, totalXpGoal: number = 800000) => {
-  const safeXp = Number.isFinite(xp) ? Math.floor(xp) : 0;
-  if (safeXp <= 0) return 1;
+  if (xp === Infinity) return MAX_LEVEL;
+  if (!Number.isFinite(xp) || xp <= 0) return 1;
+  const safeXp = Math.floor(xp);
   const safeGoal = sanitizeXpGoal(totalXpGoal);
-  let lvl = Math.min(100, Math.max(1, Math.floor(Math.pow(safeXp / safeGoal, 0.5) * 99) + 1));
+  if (safeXp >= safeGoal) return MAX_LEVEL;
+  let lvl = Math.min(MAX_LEVEL, Math.max(1, Math.floor(Math.pow(safeXp / safeGoal, 0.5) * 99) + 1));
   // Enforce exact monotonic bijection: safeXp >= getXpForLevel(L) <=> getLevelFromXp(safeXp) >= L
-  while (lvl < 100 && safeXp >= getXpForLevel(lvl + 1, safeGoal)) {
+  while (lvl < MAX_LEVEL && safeXp >= getXpForLevel(lvl + 1, safeGoal)) {
     lvl++;
   }
   while (lvl > 1 && safeXp < getXpForLevel(lvl, safeGoal)) {
@@ -169,11 +176,13 @@ export function getRolloverOffsetHours(customRolloverTime?: string | number): nu
   }
 
   if (timeStr) {
-    const [hours] = timeStr.split(":");
+    const [hours, minutes] = timeStr.split(":");
     if (hours !== undefined) {
       const parsedHours = parseInt(hours, 10);
+      const parsedMinutes = minutes !== undefined ? parseInt(minutes, 10) : 0;
       if (Number.isFinite(parsedHours)) {
-        offset = Math.min(12, Math.max(0, parsedHours));
+        const safeMins = Number.isFinite(parsedMinutes) ? Math.min(59, Math.max(0, parsedMinutes)) : 0;
+        offset = Math.min(12, Math.max(0, parsedHours + safeMins / 60));
       }
     }
   }
@@ -340,7 +349,9 @@ export function filterTodayTasks<T extends {
 export function getActiveStorageNamespace(): string {
   try {
     if (typeof window !== "undefined" && window.localStorage) {
-      const saved = localStorage.getItem("levelup_active_namespace");
+      const saved =
+        localStorage.getItem("levelup_active_uid") ||
+        localStorage.getItem("levelup_active_namespace");
       if (saved && (saved === "guest" || /^[A-Za-z0-9_-]{3,128}$/.test(saved))) {
         return saved;
       }

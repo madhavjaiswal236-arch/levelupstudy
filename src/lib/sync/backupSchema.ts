@@ -18,6 +18,8 @@ const EXACT_SENSITIVE_KEYS = new Set([
   'id_token',
   'client_secret',
   'levelup_active_uid',
+  'levelup_active_namespace',
+  'levelup_legacy_owner_uid',
   'levelup_gemini_api_key',
   'levelup_ai_mentor_config_v1',
   'levelup_ai_chat_threads_v1',
@@ -36,6 +38,9 @@ const SENSITIVE_KEY_PREFIXES = [
   'levelup_gemini_',
   'levelup_ai_chat_',
   'levelup_ai_mentor_',
+  'levelup_ai_daily_briefing_',
+  'levelup_active_',
+  'levelup_legacy_owner',
 ];
 
 const FORBIDDEN_PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -51,6 +56,9 @@ export function isSensitiveStorageKey(key: string): boolean {
   if (
     lower.includes('refresh_token') ||
     lower.includes('access_token') ||
+    lower.includes('oauth_token') ||
+    lower.includes('auth_token') ||
+    lower.includes('id_token') ||
     lower.includes('client_secret') ||
     lower.includes('api_key') ||
     lower.includes('apikey')
@@ -103,7 +111,13 @@ function clampFiniteNumber(val: unknown, min: number, max: number, fallback: num
 function sanitizeTodoEntry(raw: unknown): Record<string, any> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const item = raw as Record<string, any>;
-  if (typeof item.id !== 'string' && typeof item.id !== 'number') return null;
+  if (typeof item.id === 'number') {
+    if (!Number.isFinite(item.id)) return null;
+  } else if (typeof item.id === 'string') {
+    if (!item.id.trim()) return null;
+  } else {
+    return null;
+  }
   if (typeof item.text !== 'string') return null;
 
   const clean: Record<string, any> = {};
@@ -165,7 +179,7 @@ export function validateAndSanitizeBackupPayload(raw: unknown): BackupValidation
     sanitized.xp = Math.round(clampFiniteNumber(sanitized.xp, 0, 100_000_000, 0));
   }
   if (sanitized.level !== undefined) {
-    sanitized.level = Math.round(clampFiniteNumber(sanitized.level, 1, 10_000, 1));
+    sanitized.level = Math.round(clampFiniteNumber(sanitized.level, 1, 100, 1));
   }
   if (sanitized.streakDays !== undefined) {
     sanitized.streakDays = Math.round(clampFiniteNumber(sanitized.streakDays, 0, 36_500, 0));
@@ -311,17 +325,25 @@ export function validateAndSanitizeBackupPayload(raw: unknown): BackupValidation
       return { valid: false, error: 'Backup rejected: invalid history array.' };
     }
     sanitized.history = sanitized.history
-      .filter(
-        (h: unknown): h is Record<string, any> =>
-          Boolean(h && typeof h === 'object' && !Array.isArray(h) && typeof (h as any).date === 'string'),
-      )
+      .filter((h: unknown): h is Record<string, any> => {
+        if (!h || typeof h !== 'object' || Array.isArray(h)) return false;
+        const d = (h as any).date;
+        if (typeof d === 'string' && d.trim().length > 0) return true;
+        if (typeof d === 'number' && Number.isFinite(d) && d > 0) return true;
+        return false;
+      })
       .map((h: Record<string, any>) => {
         const cleanDay: Record<string, any> = {};
         for (const [k, v] of Object.entries(h)) {
           if (FORBIDDEN_PROTOTYPE_KEYS.has(k) || isSensitiveStorageKey(k)) continue;
           cleanDay[k] = v;
         }
-        cleanDay.date = String(h.date).slice(0, 64);
+        if (typeof h.date === 'number') {
+          const parsedDate = new Date(h.date);
+          cleanDay.date = !isNaN(parsedDate.getTime()) ? parsedDate.toISOString() : '';
+        } else {
+          cleanDay.date = String(h.date).slice(0, 64);
+        }
         if (h.hoursStudied !== undefined) {
           cleanDay.hoursStudied = clampFiniteNumber(h.hoursStudied, 0, 24, 0);
         }
@@ -530,6 +552,18 @@ export function validateAndSanitizeBackupPayload(raw: unknown): BackupValidation
           if (ch.backlog !== undefined) cleanChap.backlog = Math.round(clampFiniteNumber(ch.backlog, 0, 1000, 0));
           if (ch.lastLectureNumber !== undefined) {
             cleanChap.lastLectureNumber = Math.round(clampFiniteNumber(ch.lastLectureNumber, 0, 1000, 0));
+          }
+          if (Array.isArray(ch.awardedLectureNumbers)) {
+            cleanChap.awardedLectureNumbers = Array.from(
+              new Set(
+                ch.awardedLectureNumbers.filter(
+                  (n: unknown): n is number =>
+                    typeof n === 'number' && Number.isInteger(n) && n > 0 && n <= 1000
+                )
+              )
+            ).slice(0, 1000);
+          } else if (ch.awardedLectureNumbers !== undefined) {
+            delete cleanChap.awardedLectureNumbers;
           }
           return cleanChap;
         });

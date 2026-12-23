@@ -41,7 +41,7 @@ export function ShaderAnimation() {
 
       void main(void) {
         // Center-aligned aspect-correct coordinates
-        vec2 uv = (gl_FragCoord.xy * 2.0 - resolution.xy) / min(resolution.x, resolution.y);
+        vec2 uv = (gl_FragCoord.xy * 2.0 - resolution.xy) / max(min(resolution.x, resolution.y), 1.0);
         vec2 uv0 = uv;
         vec3 finalColor = vec3(0.0);
         
@@ -65,7 +65,7 @@ export function ShaderAnimation() {
             d = abs(d);
 
             // Double the glow power and range for a super enhanced, radiant look
-            d = pow(0.024 / d, 1.35);
+            d = pow(0.024 / max(d, 0.002), 1.35);
 
             finalColor += col * d;
         }
@@ -105,10 +105,16 @@ export function ShaderAnimation() {
     const mesh = new THREE.Mesh(geometry, material)
     scene.add(mesh)
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true })
-    renderer.setPixelRatio(window.devicePixelRatio)
-
-    container.appendChild(renderer.domElement)
+    let renderer: THREE.WebGLRenderer
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true })
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+      container.appendChild(renderer.domElement)
+    } catch {
+      geometry.dispose()
+      material.dispose()
+      return
+    }
 
     // Handle window resize
     const onWindowResize = () => {

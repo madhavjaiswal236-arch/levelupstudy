@@ -9,7 +9,7 @@ service cloud.firestore {
     // Document ID: {userId} (must match request.auth.uid)
     // Fields:
     //   - xp: number [0..10000000] (optional on partial merge, never null; max +2500 delta per update)
-    //   - level: number [1..200] (never null)
+    //   - level: number [1..100] (never null)
     //   - streakDays: number [0..5000] (never null)
     //   - questionsSolved: number [0..500000] (never null)
     //   - playerName: string (<= 80 chars)
@@ -34,7 +34,7 @@ service cloud.firestore {
         && data.updatedAt == request.time
         && (!('uid' in data) || data.uid == userId)
         && (!('xp' in data) || (data.xp is number && data.xp >= 0 && data.xp <= 100000000))
-        && (!('level' in data) || (data.level is number && data.level >= 1 && data.level <= 10000))
+        && (!('level' in data) || (data.level is number && data.level >= 1 && data.level <= 100))
         && (!('streakDays' in data) || (data.streakDays is number && data.streakDays >= 0 && data.streakDays <= 36500))
         && (!('questionsSolved' in data) || (data.questionsSolved is number && data.questionsSolved >= 0 && data.questionsSolved <= 10000000))
         && (!('playerName' in data) || (data.playerName is string && data.playerName.size() <= 120))

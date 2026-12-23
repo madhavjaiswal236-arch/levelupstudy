@@ -85,18 +85,20 @@ export function computeBaseline(history: any[]): StudentBaseline {
   }
 
   const alpha = 0.2;
-  let emaHours = valid[0].hoursStudied || 0;
-  let emaSleep = valid[0].sleepTime || 7;
-  let emaScreen = valid[0].screenTime || 3.5;
+  const pickNum = (v: unknown, fallback: number): number =>
+    typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : fallback;
+  let emaHours = pickNum(valid[0].hoursStudied, 0);
+  let emaSleep = pickNum(valid[0].sleepTime, 7);
+  let emaScreen = pickNum(valid[0].screenTime, 3.5);
   let emaCompletionRate = 0.75;
   let totalQuestionsCount = 0;
   let daysWithQuestions = 0;
 
   for (let i = 0; i < valid.length; i++) {
     const h = valid[i];
-    const hrs = Math.max(0, h.hoursStudied || 0);
-    const slp = Math.max(0, h.sleepTime || 7);
-    const scr = Math.max(0, h.screenTime || 3.5);
+    const hrs = pickNum(h.hoursStudied, 0);
+    const slp = pickNum(h.sleepTime, 7);
+    const scr = pickNum(h.screenTime, 3.5);
 
     const planned = h.plannedTasks?.length || 0;
     const completed = h.completedTasks?.length || 0;

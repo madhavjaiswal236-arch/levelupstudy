@@ -136,7 +136,7 @@ async function fetchGoogleApi(
       // Handle 401 Unauthorized with token refresh (once)
       if (res.status === 401 && !hasRefreshedToken) {
         hasRefreshedToken = true;
-        const newToken = await refreshGoogleToken();
+        const newToken = await refreshGoogleToken({ forceRefresh: true });
         if (newToken) {
           token = newToken;
           continue;
@@ -670,7 +670,7 @@ export async function createGoogleTask(title: string, dueDate?: Date, _isRetry =
     title: title,
     status: "needsAction",
   };
-  if (dueDate) {
+  if (dueDate && !isNaN(dueDate.getTime())) {
     taskBody.due = dueDate.toISOString();
   }
 
@@ -737,13 +737,13 @@ export async function updateCalendarEventTime(
   summary?: string,
   colorId?: string
 ): Promise<boolean> {
-  if (!eventId || eventId.startsWith('local-')) return true;
+  if (!eventId || eventId.startsWith('local-')) return false;
   const token = await getValidToken();
   if (!token) return false;
 
   const patchBody: any = {};
-  if (startTime) patchBody.start = { dateTime: startTime.toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
-  if (endTime) patchBody.end = { dateTime: endTime.toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+  if (startTime && !isNaN(startTime.getTime())) patchBody.start = { dateTime: startTime.toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+  if (endTime && !isNaN(endTime.getTime())) patchBody.end = { dateTime: endTime.toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
   if (summary) patchBody.summary = summary;
   if (colorId) patchBody.colorId = colorId;
 
@@ -776,6 +776,9 @@ export async function fetchGoogleCalendarEventsDetailed(
   timeMin: Date,
   timeMax: Date
 ): Promise<CalendarEventsFetchResult> {
+  if (!timeMin || isNaN(timeMin.getTime()) || !timeMax || isNaN(timeMax.getTime()) || timeMax.getTime() < timeMin.getTime()) {
+    return { events: [], complete: false, error: 'Invalid calendar query date range.' };
+  }
   const token = await getValidToken();
   if (!token) {
     return { events: [], complete: false, error: 'Google Calendar is not connected.' };

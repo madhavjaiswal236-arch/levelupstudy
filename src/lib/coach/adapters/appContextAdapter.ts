@@ -82,44 +82,67 @@ export function inferDayTypeFromDate(
   return "COACHING_DAY";
 }
 
+function toSafeDateStr(raw: unknown, fallback: string): string {
+  if (!raw) return fallback;
+  if (typeof raw === "string") {
+    return raw.includes("T") ? raw.split("T")[0] : raw.slice(0, 10);
+  }
+  if (typeof (raw as any)?.toDate === "function") {
+    try {
+      return (raw as any).toDate().toISOString().split("T")[0];
+    } catch {
+      return fallback;
+    }
+  }
+  if (typeof (raw as any)?.seconds === "number") {
+    return new Date((raw as any).seconds * 1000).toISOString().split("T")[0];
+  }
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return new Date(raw).toISOString().split("T")[0];
+  }
+  return fallback;
+}
+
 export function adaptAppContextToCoachInput(
   payload: AppContextDataPayload,
   nowDateStr?: ISODate,
 ): CoachInput {
-  const today =
-    payload.today ||
-    nowDateStr ||
-    new Date().toISOString().split("T")[0];
+  const defaultToday = new Date().toISOString().split("T")[0];
+  const today = toSafeDateStr(payload.today || nowDateStr, defaultToday);
 
   const dayType = inferDayTypeFromDate(today, payload.scheduleProfile);
 
-  const rawHistory = payload.history || [];
+  const rawHistory = Array.isArray(payload.history) ? payload.history : [];
   const dailyHistory: DayRecord[] = rawHistory.map((h) => {
-    const rawDate = h.date.includes("T") ? h.date.split("T")[0] : h.date;
+    const rawDate = toSafeDateStr(h.date, today);
     const hDayType = inferDayTypeFromDate(rawDate, payload.scheduleProfile);
 
     return {
       date: rawDate,
       dayType: hDayType,
-      hours: h.isMissed ? 0 : typeof h.hoursStudied === "number" ? h.hoursStudied : null,
-      sleep: typeof h.sleepTime === "number" && h.sleepTime > 0 ? h.sleepTime : null,
-      screen: typeof h.screenTime === "number" ? h.screenTime : null,
-      xp: h.xpEarned || 0,
-      completedTasksCount: (h.completedTasks || []).length,
-      plannedTasksCount: (h.plannedTasks || []).length,
+      hours: h.isMissed ? null : typeof h.hoursStudied === "number" && Number.isFinite(h.hoursStudied) ? Math.max(0, h.hoursStudied) : null,
+      sleep: typeof h.sleepTime === "number" && Number.isFinite(h.sleepTime) && h.sleepTime >= 0 ? h.sleepTime : null,
+      screen: typeof h.screenTime === "number" && Number.isFinite(h.screenTime) && h.screenTime >= 0 ? h.screenTime : null,
+      xp: Number.isFinite(h.xpEarned) ? Math.max(0, h.xpEarned) : 0,
+      completedTasksCount: Array.isArray(h.completedTasks) ? h.completedTasks.length : 0,
+      plannedTasksCount: Array.isArray(h.plannedTasks) ? h.plannedTasks.length : 0,
     };
   });
 
-  const practiceSessions: PracticeSessionExt[] = (payload.practiceSessions || []).map((p) => {
-    const rawDate = p.date.includes("T") ? p.date.split("T")[0] : p.date;
+  const practiceSessions: PracticeSessionExt[] = (Array.isArray(payload.practiceSessions) ? payload.practiceSessions : []).map((p) => {
+    const rawDate = toSafeDateStr(p.date, today);
+    const safeAttempted = Number.isFinite(p.attempted) ? Math.max(0, Math.floor(p.attempted)) : 0;
+    const safeCorrect = Number.isFinite(p.correct)
+      ? Math.min(safeAttempted, Math.max(0, Math.floor(p.correct)))
+      : 0;
     return {
       id: p.id,
       date: rawDate,
       subject: p.subject as any,
       chapter: p.chapter,
-      attempted: p.attempted || 0,
-      correct: p.correct || 0,
-      timeSpent: p.timeSpent || 0,
+      attempted: safeAttempted,
+      correct: safeCorrect,
+      timeSpent: Number.isFinite(p.timeSpent) ? Math.max(0, p.timeSpent) : 0,
       mistakes: p.mistakes,
       errorCounts: p.errorCounts,
       confidencePre: p.confidencePre,
@@ -133,10 +156,10 @@ export function adaptAppContextToCoachInput(
   return {
     today,
     dayType,
-    hoursToday: payload.hoursStudiedToday ?? 0,
-    sleepLastNight: payload.sleepLastNight ?? null,
-    screenToday: payload.screenToday ?? null,
-    targetSleepHours: payload.targetSleepHours ?? 6.0,
+    hoursToday: Number.isFinite(payload.hoursStudiedToday) ? Math.max(0, payload.hoursStudiedToday as number) : 0,
+    sleepLastNight: typeof payload.sleepLastNight === "number" && Number.isFinite(payload.sleepLastNight) ? Math.max(0, payload.sleepLastNight) : null,
+    screenToday: typeof payload.screenToday === "number" && Number.isFinite(payload.screenToday) ? Math.max(0, payload.screenToday) : null,
+    targetSleepHours: typeof payload.targetSleepHours === "number" && Number.isFinite(payload.targetSleepHours) ? payload.targetSleepHours : 6.0,
     examDate: payload.examDate,
     dailyHistory,
     practiceSessions,

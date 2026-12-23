@@ -6,7 +6,7 @@ const Card = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElemen
  <div
  ref={ref}
  className={cn(
- "rounded-xl border dark:border-white/10 border-black/10 dark:bg-black bg-slate-50 dark:text-slate-100 text-slate-900 dark:shadow-lg dark:shadow-black/50 shadow-[0_10px_25px_-5px_rgba(0,0,0,0.15),_0_8px_10px_-6px_rgba(0,0,0,0.15),_0_0_25px_rgba(34,211,238,0.22)] transition-all duration-300",
+ "rounded-xl border dark:border-white/10 border-slate-200/80 dark:bg-black bg-white/80 backdrop-blur-md dark:text-slate-100 text-slate-900 dark:shadow-lg dark:shadow-black/50 shadow-[inset_0_2px_6px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.95),0_10px_28px_-6px_rgba(15,23,42,0.09),0_2px_6px_-2px_rgba(15,23,42,0.05)] transition-all duration-300",
  className
  )}
  {...props}

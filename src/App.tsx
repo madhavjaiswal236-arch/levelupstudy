@@ -372,11 +372,12 @@ function AppContent() {
 
   useEffect(() => {
     if (!effectiveLoaded || showWelcomeHero) return;
+    if (firebaseUser && !isCloudSyncComplete) return;
     if (isNewUser && !onboardingModalActive) {
       setOnboardingModalActive(true);
       setMorningStep(null);
     }
-  }, [effectiveLoaded, showWelcomeHero, isNewUser, onboardingModalActive]);
+  }, [effectiveLoaded, showWelcomeHero, firebaseUser, isCloudSyncComplete, isNewUser, onboardingModalActive]);
 
   const handleEnterApp = () => {
     dismissWelcomeHero();
@@ -1555,7 +1556,7 @@ function AppContent() {
       case "backlog":
         return <BacklogHQ />;
       case "rivals":
-        return <BacklogHQ />;
+        return <Rivals onNavigate={setActiveTab} />;
       case "profile":
         return <Profile />;
       default:
@@ -1564,7 +1565,7 @@ function AppContent() {
   };
 
   return (
-    <div className="min-h-[100dvh] dark:bg-black bg-slate-50 dark:text-slate-200 text-slate-900 font-sans selection:bg-cyan-400 flex flex-col relative w-full overflow-x-hidden">
+    <div className="min-h-[100dvh] dark:bg-black bg-white dark:text-slate-200 text-slate-900 font-sans selection:bg-cyan-400 flex flex-col relative w-full overflow-x-hidden">
       <NotificationToastContainer />
       {/* Immersive Grid Background */}
       <div className="fixed -inset-10 pointer-events-none z-0 subtle-bg-grid" />
@@ -1659,7 +1660,7 @@ function AppContent() {
                       const DEEP_FOCUS_BONUS = 500;
                       const remainingXpAtStartOfDay = Math.max(
                         0,
-                        (totalXpGoal || 50000) - ((xp || 0) - (xpGainedToday || 0)),
+                        (totalXpGoal || 800000) - ((xp || 0) - (xpGainedToday || 0)),
                       );
                       const remainingDaysForCalc = Math.max(1, morningDaysLeft);
                       const dailyXpRequired = remainingXpAtStartOfDay / remainingDaysForCalc;

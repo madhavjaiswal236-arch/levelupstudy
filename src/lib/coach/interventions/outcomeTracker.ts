@@ -10,11 +10,15 @@ import type { MissionId, MissionRecord, ISODate } from "../types";
 export const COOLDOWN_DAYS = 14;
 
 export function daysBetween(a: ISODate, b: ISODate): number {
-  const [ya, ma, da] = a.split("-").map(Number);
-  const [yb, mb, db] = b.split("-").map(Number);
-  return Math.round(
+  const matchA = typeof a === "string" ? a.trim().match(/^(\d{4})-(\d{2})-(\d{2})/) : null;
+  const matchB = typeof b === "string" ? b.trim().match(/^(\d{4})-(\d{2})-(\d{2})/) : null;
+  if (!matchA || !matchB) return 0;
+  const [, ya, ma, da] = matchA.map(Number);
+  const [, yb, mb, db] = matchB.map(Number);
+  const diff = Math.round(
     (Date.UTC(yb, mb - 1, db) - Date.UTC(ya, ma - 1, da)) / 86400000,
   );
+  return Number.isFinite(diff) ? diff : 0;
 }
 
 // Record an offered mission idempotently by key `${offeredOn}:${missionId}`

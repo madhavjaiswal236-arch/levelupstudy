@@ -209,7 +209,7 @@ export function GoalPaceSelector({
 
   return (
     <div className={compact ? "space-y-3" : "space-y-4"} role="radiogroup" aria-label="Daily study pace goal">
-      {exceedsMaxLimit && !compact && (
+      {exceedsMaxLimit && (
         <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 text-xs">
             <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />

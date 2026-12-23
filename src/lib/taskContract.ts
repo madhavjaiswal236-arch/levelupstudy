@@ -21,6 +21,22 @@ export interface TaskCompletionResult {
   isFirstCompletion: boolean;
 }
 
+function getAwardedLecturesSet(chap: any): Set<number> {
+  const arr = Array.isArray(chap?.awardedLectureNumbers) ? chap.awardedLectureNumbers : [];
+  const set = new Set<number>();
+  for (const n of arr) {
+    const parsed = Math.floor(Number(n));
+    if (Number.isFinite(parsed) && parsed > 0) set.add(parsed);
+  }
+  return set;
+}
+
+function matchesExactLectureText(text: string | undefined, lecNum: number): boolean {
+  if (!text) return false;
+  const regex = new RegExp(`\\b(?:Lecture|Lec)\\s+${lecNum}\\b`, 'i');
+  return regex.test(text);
+}
+
 /**
  * Authoritative canonical task completion helper.
  * Synchronizes dashboard tasks, backlog roadmap items, and syllabus chapter lectures.
@@ -42,7 +58,8 @@ export function processCanonicalTaskToggle(
   let linkedLectureNum: number | undefined;
   let resolvedNextCompleted: boolean | undefined;
 
-  const safeDefaultXp = Number.isFinite(xpAwardedDefault) && xpAwardedDefault > 0 ? xpAwardedDefault : 50;
+  const safeDefaultXp =
+    Number.isFinite(xpAwardedDefault) && xpAwardedDefault >= 0 ? Math.round(xpAwardedDefault) : 50;
 
   const updatedTodos: Todo[] = todos.map((todo) => {
     if (String(todo.id) !== String(toggledId)) return todo;
@@ -53,20 +70,22 @@ export function processCanonicalTaskToggle(
 
     linkedSubject = todo.subject;
     linkedChapter = todo.chapter;
-    if (todo.lectureNumber !== undefined && todo.lectureNumber !== null) {
+    if (todo.lectureNumber !== undefined && todo.lectureNumber !== null && todo.lectureNumber !== ("" as any)) {
       const parsedLec =
         typeof todo.lectureNumber === "number"
           ? todo.lectureNumber
-          : parseInt(String(todo.lectureNumber), 10);
-      if (Number.isFinite(parsedLec) && parsedLec > 0) {
-        linkedLectureNum = Math.floor(parsedLec);
+          : Number(String(todo.lectureNumber).trim());
+      if (Number.isFinite(parsedLec) && parsedLec > 0 && Math.floor(parsedLec) === parsedLec) {
+        linkedLectureNum = parsedLec;
       }
     }
 
     // Strict XP Idempotency: only award XP once per task lifetime (xpAwarded persists even if unchecked)
     const alreadyAwarded = Boolean(todo.xpAwarded || todo.completedAt);
     if (nextCompleted && !wasAlreadyCompleted && !alreadyAwarded) {
-      const reward = Number.isFinite(todo.xpReward) && todo.xpReward > 0 ? todo.xpReward : safeDefaultXp;
+      const hasExplicitReward =
+        typeof todo.xpReward === "number" && Number.isFinite(todo.xpReward) && todo.xpReward >= 0;
+      const reward = hasExplicitReward ? todo.xpReward : safeDefaultXp;
       xpToGrant = Math.round(reward);
       isFirstCompletion = true;
     }
@@ -87,10 +106,12 @@ export function processCanonicalTaskToggle(
     resolvedNextCompleted !== undefined &&
     linkedSubject &&
     linkedChapter &&
-    updatedSyllabus[linkedSubject as keyof SyllabusData]
+    Array.isArray(updatedSyllabus[linkedSubject as keyof SyllabusData])
   ) {
     const subjectList = [...updatedSyllabus[linkedSubject as keyof SyllabusData]];
-    const chapIndex = subjectList.findIndex((c) => c.name.toLowerCase() === linkedChapter!.toLowerCase());
+    const chapIndex = subjectList.findIndex(
+      (c) => c.name.trim().toLowerCase() === linkedChapter!.trim().toLowerCase()
+    );
 
     if (chapIndex >= 0) {
       const chap = { ...subjectList[chapIndex] };
@@ -137,8 +158,8 @@ export function processCanonicalTaskToggle(
 
 /**
  * When a lecture is toggled directly inside Syllabus.tsx or ChapterDetailModal.tsx,
- * this function toggles the lecture, updates chapter mastery, awards XP idempotently,
- * and marks any matching task in `todos` as completed.
+ * this function toggles the lecture, updates chapter mastery, awards XP idempotently
+ * using an awarded-lecture ledger, and marks matching tasks in `todos` as completed.
  */
 export function processSyllabusLectureToggle(
   todos: Todo[],
@@ -154,51 +175,85 @@ export function processSyllabusLectureToggle(
 } {
   const updatedSyllabus: SyllabusData = { ...syllabus };
   const subjectChapters = [...(updatedSyllabus[subject as keyof SyllabusData] || [])];
-  const chapIndex = subjectChapters.findIndex((c) => c.name === chapterName);
+  const chapIndex = subjectChapters.findIndex(
+    (c) => c.name.trim().toLowerCase() === chapterName.trim().toLowerCase()
+  );
 
   if (chapIndex === -1) {
     return { updatedTodos: todos, updatedSyllabus: syllabus, xpToGrant: 0 };
   }
 
-  const chap = { ...subjectChapters[chapIndex] };
+  if (lectureNumber === null || lectureNumber === undefined || !Number.isFinite(Number(lectureNumber))) {
+    return { updatedTodos: todos, updatedSyllabus: syllabus, xpToGrant: 0 };
+  }
+  const safeLecNum = Math.floor(Number(lectureNumber));
+  if (safeLecNum <= 0) {
+    return { updatedTodos: todos, updatedSyllabus: syllabus, xpToGrant: 0 };
+  }
+
+  const chap = { ...subjectChapters[chapIndex] } as any;
   const totalLecs =
     Number.isFinite(chap.lectures) && chap.lectures > 0 ? Math.floor(chap.lectures) : 8;
   const currentLast =
     Number.isFinite(chap.lastLectureNumber) && (chap.lastLectureNumber as number) > 0
       ? Math.floor(chap.lastLectureNumber as number)
       : 0;
-  const safeLecNum = Math.max(1, Math.floor(Number.isFinite(lectureNumber) ? lectureNumber : 1));
-  const safeXpPerLec = Number.isFinite(xpAwardAmount) && xpAwardAmount > 0 ? xpAwardAmount : 50;
+  const safeXpPerLec =
+    Number.isFinite(xpAwardAmount) && xpAwardAmount >= 0 ? Math.round(xpAwardAmount) : 50;
 
   const newLast = Math.max(0, currentLast === safeLecNum ? safeLecNum - 1 : safeLecNum);
   const isAdvancing = newLast > currentLast;
-  const xpToGrant = isAdvancing ? (newLast - currentLast) * safeXpPerLec : 0;
+
+  // Idempotent ledger: each lecture number can only award XP once
+  const awardedSet = getAwardedLecturesSet(chap);
+  // Seed already-completed range only when ledger was absent so existing users aren't double-paid
+  if (!Array.isArray(chap.awardedLectureNumbers) && currentLast > 0) {
+    for (let i = 1; i <= currentLast; i++) awardedSet.add(i);
+  }
+  let newlyAwardedCount = 0;
+  if (isAdvancing) {
+    for (let i = currentLast + 1; i <= newLast; i++) {
+      if (!awardedSet.has(i)) {
+        awardedSet.add(i);
+        newlyAwardedCount += 1;
+      }
+    }
+  }
+  const xpToGrant = newlyAwardedCount * safeXpPerLec;
   const mastery = Math.min(100, Math.max(0, Math.round((newLast / totalLecs) * 100)));
 
   chap.lastLectureNumber = newLast;
   chap.mastery = mastery;
+  chap.awardedLectureNumbers = Array.from(awardedSet).sort((a, b) => a - b);
   if (mastery >= 100) chap.status = "green";
   else if (newLast > 0) chap.status = "yellow";
-  else chap.status = "red";
+  else chap.status = "gray";
 
   subjectChapters[chapIndex] = chap;
   updatedSyllabus[subject as keyof SyllabusData] = subjectChapters;
 
   const now = Date.now();
   const todayDate = getLocalDateString();
+  const normalizedChapter = chap.name.trim().toLowerCase();
 
   const updatedTodos: Todo[] = todos.map((todo) => {
+    const todoSubjectMatches = (todo.subject || "").trim().toLowerCase() === subject.trim().toLowerCase();
+    const todoChapterMatches = (todo.chapter || "").trim().toLowerCase() === normalizedChapter;
+    const hasValidTodoLec =
+      todo.lectureNumber !== undefined &&
+      todo.lectureNumber !== null &&
+      Number.isFinite(Number(todo.lectureNumber)) &&
+      Number(todo.lectureNumber) > 0;
     const isMatchingTodo =
       !todo.isDeleted &&
-      todo.subject === subject &&
-      todo.chapter === chapterName &&
-      (todo.lectureNumber !== undefined
+      todoSubjectMatches &&
+      todoChapterMatches &&
+      (hasValidTodoLec
         ? Number(todo.lectureNumber) <= Math.max(newLast, currentLast)
-        : todo.text.includes(`Lecture ${safeLecNum}`) || todo.text.includes(`Lec ${safeLecNum}`));
+        : matchesExactLectureText(todo.text, safeLecNum));
 
     if (isMatchingTodo) {
-      const markCompleted =
-        todo.lectureNumber !== undefined ? Number(todo.lectureNumber) <= newLast : isAdvancing;
+      const markCompleted = hasValidTodoLec ? Number(todo.lectureNumber) <= newLast : isAdvancing;
       return {
         ...todo,
         completed: markCompleted,

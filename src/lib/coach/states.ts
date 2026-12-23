@@ -22,8 +22,10 @@ export function classifyMultiState(
   let performance: PerformanceState = "STABLE";
   const baselineHrs = baseline.confidence !== "NONE" ? baseline.avgHours : 5.0;
 
-  if (data.hours < 1.5) {
+  if (data.hours < 1.5 && (baseline.dataPoints >= 3 || data.sleep < 5.5 || data.screenTime > 5.5)) {
     performance = "TOTAL_COLLAPSE";
+  } else if (data.hours < 1.5 && baseline.dataPoints < 3) {
+    performance = "MILD_DECLINE";
   } else if (data.hours < baselineHrs - 2.5) {
     performance = "SEVERE_DECLINE";
   } else if (data.hours < baselineHrs - 1.0) {
@@ -64,7 +66,9 @@ export function classifyMultiState(
 
   // 4. Practice State
   let practice: PracticeState = "BALANCED";
-  if (metrics.neglectedSubjects.length >= 1 && data.hours >= 3) {
+  if (metrics.totalQuestions >= 10 && metrics.accuracyOverall < 40) {
+    practice = "LOW_ACCURACY_WARNING";
+  } else if (metrics.neglectedSubjects.length >= 1 && data.hours >= 3) {
     practice = "SUBJECT_AVOIDANCE";
   } else if (metrics.totalQuestions > 0 && metrics.accuracyOverall < 50) {
     practice = "LOW_ACCURACY_WARNING";

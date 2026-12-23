@@ -122,18 +122,26 @@ export function CoachAnalysisModal({ isOpen, onClose }: CoachAnalysisModalProps)
     setStep(2); // Reveal Coach Report after taking sleep & screen
   };
 
+  // Parse numeric inputs strictly without falsy coercion so 0h sleep is preserved accurately
+  const parseMetric = (raw: string, fallback: number): number => {
+    const trimmed = String(raw ?? "").trim();
+    if (trimmed === "") return fallback;
+    const n = parseFloat(trimmed);
+    return Number.isFinite(n) ? Math.max(0, n) : fallback;
+  };
+
   // Compute Live Canonical Coach Report
   const personalReport: CoachReport = useMemo(() => {
-    const sH = parseFloat(sleepHrs) || 7;
-    const sM = parseFloat(sleepMins) || 0;
-    const scH = parseFloat(screenHrs) || 3;
-    const scM = parseFloat(screenMins) || 0;
+    const sH = parseMetric(sleepHrs, 0);
+    const sM = parseMetric(sleepMins, 0);
+    const scH = parseMetric(screenHrs, 0);
+    const scM = parseMetric(screenMins, 0);
 
     const adapted = adaptAppContextToCoachInput(
       {
         hoursStudiedToday: hoursStudiedToday || 0,
-        sleepLastNight: Number((sH + sM / 60).toFixed(2)),
-        screenToday: Number((scH + scM / 60).toFixed(2)),
+        sleepLastNight: Number(Math.min(24, sH + sM / 60).toFixed(2)),
+        screenToday: Number(Math.min(24, scH + scM / 60).toFixed(2)),
         history,
         practiceSessions,
       },
@@ -143,8 +151,12 @@ export function CoachAnalysisModal({ isOpen, onClose }: CoachAnalysisModalProps)
     return runCoach(adapted, adapted.today);
   }, [hoursStudiedToday, sleepHrs, sleepMins, screenHrs, screenMins, history, practiceSessions]);
 
-  const parsedSleepOverride = Number(((parseFloat(sleepHrs) || 7) + (parseFloat(sleepMins) || 0) / 60).toFixed(2));
-  const parsedScreenOverride = Number(((parseFloat(screenHrs) || 3) + (parseFloat(screenMins) || 0) / 60).toFixed(2));
+  const parsedSleepOverride = Number(
+    Math.min(24, parseMetric(sleepHrs, 0) + parseMetric(sleepMins, 0) / 60).toFixed(2),
+  );
+  const parsedScreenOverride = Number(
+    Math.min(24, parseMetric(screenHrs, 0) + parseMetric(screenMins, 0) / 60).toFixed(2),
+  );
 
   const {
     briefing: aiBriefing,

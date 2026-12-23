@@ -62,8 +62,10 @@ export function LiveDayOverlay({ onClose }: LiveDayOverlayProps) {
     history,
     syllabus,
     accuracy,
+    totalXpGoal = 800000,
   } = useAppContext();
 
+  const safeGoalXp = Number.isFinite(totalXpGoal) && totalXpGoal > 0 ? totalXpGoal : 800000;
   const class11EndTimestamp = class11EndDate
     ? new Date(class11EndDate).getTime()
     : 0;
@@ -71,9 +73,9 @@ export function LiveDayOverlay({ onClose }: LiveDayOverlayProps) {
     1,
     Math.ceil((class11EndTimestamp - Date.now()) / (1000 * 3600 * 24)),
   );
-  const totalXpRequired = 800000 - xp;
+  const totalXpRequired = Math.max(0, safeGoalXp - xp);
   const dailyXpRequired = class11EndDate
-    ? Math.max(100, Math.ceil(totalXpRequired / daysUntilExam))
+    ? (totalXpRequired <= 0 ? 0 : Math.max(100, Math.ceil(totalXpRequired / daysUntilExam)))
     : dailyTarget;
 
   const todayStr = useMemo(() => getLocalDateString(), []);
@@ -140,10 +142,11 @@ export function LiveDayOverlay({ onClose }: LiveDayOverlayProps) {
     return todayTasks.filter((t) => t.completed);
   }, [todayTasks]);
 
-  // AI Coach Analysis logic (Canonical Engine)
-  const todayMetric = lifeMetrics.find(
-    (m) => m.day === new Date().getDate(),
-  ) || { sleep: 0, screenTime: 0 };
+  // AI Coach Analysis logic (Canonical Engine) — match strictly by YYYY-MM-DD date key
+  const todayMetric =
+    lifeMetrics.find((m) => m.date === todayStr) ||
+    lifeMetrics.find((m) => !m.date && m.day === new Date().getDate()) ||
+    { sleep: 0, screenTime: 0 };
   const sleep = todayMetric.sleep;
   const screen = todayMetric.screenTime;
 

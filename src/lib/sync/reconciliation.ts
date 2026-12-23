@@ -65,7 +65,7 @@ export function hasMeaningfulUserData(state: any): boolean {
     return true;
   }
   if (state.syllabus && typeof state.syllabus === "object") {
-    for (const subj of ["Physics", "Chemistry", "Mathematics"]) {
+    for (const subj of ["Physics", "Chemistry", "Mathematics", "Biology"]) {
       const chaps = state.syllabus[subj];
       if (
         Array.isArray(chaps) &&
@@ -361,7 +361,7 @@ export function mergeSyllabusData(
   if (!localSyllabus && !cloudSyllabus) return undefined;
 
   const result: any = { ...localSyllabus };
-  const subjects: (keyof SyllabusData)[] = ["Physics", "Chemistry", "Mathematics"];
+  const subjects: (keyof SyllabusData)[] = ["Physics", "Chemistry", "Mathematics", "Biology"];
 
   for (const subj of subjects) {
     const localChaps = localSyllabus?.[subj] || [];
@@ -376,6 +376,12 @@ export function mergeSyllabusData(
       if (c && c.name) {
         const existing = map.get(c.name);
         if (existing) {
+          const mergedAwardedLectures = Array.from(
+            new Set([
+              ...(Array.isArray(existing.awardedLectureNumbers) ? existing.awardedLectureNumbers : []),
+              ...(Array.isArray(c.awardedLectureNumbers) ? c.awardedLectureNumbers : []),
+            ].filter((n) => typeof n === "number" && Number.isInteger(n) && n > 0))
+          );
           map.set(c.name, {
             ...existing,
             ...c,
@@ -387,6 +393,7 @@ export function mergeSyllabusData(
             confidence: c.confidence || existing.confidence || "Not Started",
             status: c.status || existing.status || "gray",
             lastLectureNumber: Math.max(existing.lastLectureNumber || 0, c.lastLectureNumber || 0),
+            ...(mergedAwardedLectures.length > 0 ? { awardedLectureNumbers: mergedAwardedLectures } : {}),
           });
         } else {
           map.set(c.name, { ...c });
@@ -479,14 +486,25 @@ export function mergeLifeMetrics(
   const map = new Map<string, LifeMetric>();
 
   const getMetricKey = (m: LifeMetric): string => {
-    if ((m as any).date) return String((m as any).date);
+    const rawDate = (m as any).date;
+    if (typeof rawDate === "string" && /^\d{4}-\d{2}-\d{2}/.test(rawDate.trim())) {
+      return rawDate.trim().slice(0, 10);
+    }
+    if (rawDate) return String(rawDate);
     if (m.day) return `day_${m.day}`;
     return `unknown_${Math.random()}`;
   };
 
+  const normalizeDateField = (key: string, fallback: unknown): string =>
+    /^\d{4}-\d{2}-\d{2}$/.test(key) ? key : String(fallback ?? '');
+
   (Array.isArray(cloudMetrics) ? cloudMetrics : []).forEach((m) => {
     if (m && (m.day || (m as any).date)) {
-      map.set(getMetricKey(m), { ...m });
+      const key = getMetricKey(m);
+      map.set(key, {
+        ...m,
+        ...((m as any).date ? { date: normalizeDateField(key, (m as any).date) } : {}),
+      });
     }
   });
 
@@ -497,7 +515,7 @@ export function mergeLifeMetrics(
       if (existing) {
         map.set(key, {
           day: m.day || existing.day,
-          date: (m as any).date || (existing as any).date,
+          date: normalizeDateField(key, (m as any).date || (existing as any).date),
           sleep:
             typeof m.sleep === "number" && Number.isFinite(m.sleep) && m.sleep >= 0
               ? m.sleep
@@ -508,7 +526,10 @@ export function mergeLifeMetrics(
               : finiteNum(existing.screenTime, 0),
         });
       } else {
-        map.set(key, { ...m });
+        map.set(key, {
+          ...m,
+          ...((m as any).date ? { date: normalizeDateField(key, (m as any).date) } : {}),
+        });
       }
     }
   });
@@ -526,16 +547,24 @@ export function reconcileState(
   localState: any,
   cloudState: any
 ): ReconcileResult {
+  const sanitizeBranchState = (state: any) => {
+    if (!state || typeof state !== "object" || state.localStorageDump === undefined) return state;
+    return {
+      ...state,
+      localStorageDump: stripSensitiveStorageKeys(state.localStorageDump),
+    };
+  };
+
   if (!cloudState && localState) {
     return {
-      mergedState: localState,
+      mergedState: sanitizeBranchState(localState),
       needsCloudUpload: true,
       localWasNewer: true,
     };
   }
   if (!localState && cloudState) {
     return {
-      mergedState: cloudState,
+      mergedState: sanitizeBranchState(cloudState),
       needsCloudUpload: false,
       localWasNewer: false,
     };
@@ -564,12 +593,12 @@ export function reconcileState(
     const preservedTodos = mergeTaskArrays(localState.todos, [], true);
     const preservedHistory = mergeHistoryEntries(localState.history, []);
     return {
-      mergedState: {
+      mergedState: sanitizeBranchState({
         ...localState,
         todos: preservedTodos,
         history: preservedHistory,
         lastSyncTimestamp: Math.max(localTs, cloudTs, Date.now()),
-      },
+      }),
       needsCloudUpload: true,
       localWasNewer: true,
     };
@@ -609,7 +638,7 @@ export function reconcileState(
   const lifeMetrics = mergeLifeMetrics(localState.lifeMetrics, cloudState.lifeMetrics);
 
   const xp = Math.max(finiteNum(localState.xp, 0), finiteNum(cloudState.xp, 0));
-  const level = Math.max(finiteNum(localState.level, 1), finiteNum(cloudState.level, 1));
+  const level = Math.min(100, Math.max(1, Math.max(finiteNum(localState.level, 1), finiteNum(cloudState.level, 1))));
   const questionsSolved = localIsNewer
     ? finiteNum(localState.questionsSolved, finiteNum(cloudState.questionsSolved, 0))
     : finiteNum(cloudState.questionsSolved, finiteNum(localState.questionsSolved, 0));
@@ -784,10 +813,28 @@ export function reconcileState(
       ...(cloudState.ongoingChapters || {}),
       ...(localState.ongoingChapters || {})
     },
-    unlockedItems: Array.from(new Set([
-      ...(Array.isArray(cloudState.unlockedItems) ? cloudState.unlockedItems : []),
-      ...(Array.isArray(localState.unlockedItems) ? localState.unlockedItems : [])
-    ])),
+    unlockedItems: (() => {
+      const merged = Array.from(new Set([
+        ...(Array.isArray(cloudState.unlockedItems) ? cloudState.unlockedItems : []),
+        ...(Array.isArray(localState.unlockedItems) ? localState.unlockedItems : [])
+      ].filter((item): item is string => typeof item === "string" && item.trim().length > 0)));
+      const disposedCodes = new Set(
+        merged
+          .filter((item) => item.startsWith("disposed_key:"))
+          .map((item) => item.slice("disposed_key:".length).trim().toUpperCase())
+          .filter(Boolean)
+      );
+      if (disposedCodes.size === 0) return merged;
+      return merged.filter((item) => {
+        if (item.startsWith("disposed_key:")) return true;
+        if (item.startsWith("key:")) {
+          const code = item.split(":")[1]?.trim().toUpperCase();
+          if (code && disposedCodes.has(code)) return false;
+        }
+        if (disposedCodes.has(item.trim().toUpperCase())) return false;
+        return true;
+      });
+    })(),
     equippedTitle: localState.equippedTitle || cloudState.equippedTitle || "",
     equippedAura: localState.equippedAura || cloudState.equippedAura || "",
     notificationSettings: localState.notificationSettings || cloudState.notificationSettings || null,

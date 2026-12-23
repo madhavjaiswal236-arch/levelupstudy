@@ -44,9 +44,17 @@ const Syllabus = React.memo(function Syllabus() {
     loggedTasksToday,
     updateChapterStats,
     addXp,
+    targetExam,
   } = useAppContext();
+  const availableSubjects = useMemo<Array<"Physics" | "Chemistry" | "Mathematics" | "Biology">>(
+    () =>
+      targetExam === "NEET"
+        ? ["Physics", "Chemistry", "Biology"]
+        : ["Physics", "Chemistry", "Mathematics"],
+    [targetExam],
+  );
   const [activeSubject, setActiveSubject] = useState<
-    "Physics" | "Chemistry" | "Mathematics"
+    "Physics" | "Chemistry" | "Mathematics" | "Biology"
   >("Physics");
   const [selectedChapterDetail, setSelectedChapterDetail] = useState<any>(null);
   const [showBacklogs, setShowBacklogs] = useState(false);
@@ -193,7 +201,7 @@ const Syllabus = React.memo(function Syllabus() {
         (backlogPriorities[task.id] || "Review") === priorityFilter;
       const cFilterMatch =
         categoryFilter === "All" ||
-        (["Physics", "Chemistry", "Mathematics"].includes(categoryFilter) &&
+        (["Physics", "Chemistry", "Mathematics", "Biology"].includes(categoryFilter) &&
           task.subject === categoryFilter) ||
         (["Lecture", "DPP"].includes(categoryFilter) &&
           task.type === categoryFilter);
@@ -359,14 +367,14 @@ const Syllabus = React.memo(function Syllabus() {
 
       {/* Subject Navigation */}
       <div className="flex gap-2 overflow-x-auto pb-2 custom-scrollbar">
-        {(["Physics", "Chemistry", "Mathematics"] as const).map((subject) => (
+        {availableSubjects.map((subject) => (
           <button
             key={subject}
             onClick={() => setActiveSubject(subject)}
             className={`px-4 py-2 sm:px-6 sm:py-2.5 rounded-lg text-xs sm:text-sm font-bold tracking-wider transition-all whitespace-nowrap ${
               activeSubject === subject
-                ? "bg-slate-100 text-slate-900 shadow-md"
-                : "dark:bg-black bg-slate-50 dark:text-slate-400 text-slate-600 border dark:border-white/10 border-black/10 hover:bg-white"
+                ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-md"
+                : "dark:bg-black bg-white/80 dark:text-slate-400 text-slate-600 border dark:border-white/10 border-slate-200 hover:bg-slate-100 dark:hover:bg-white/10"
             }`}
           >
             {subject.toUpperCase()}
@@ -388,7 +396,7 @@ const Syllabus = React.memo(function Syllabus() {
           viewport={{ once: true, margin: "-50px" }}
           className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4 md:gap-5"
         >
-          {syllabus[activeSubject].map((chapter, idx) => (
+          {(syllabus[activeSubject] || []).map((chapter, idx) => (
             <motion.div
               key={chapter.name}
               initial={{ opacity: 0, y: 20 }}
@@ -587,7 +595,11 @@ const Syllabus = React.memo(function Syllabus() {
                         ...pendingTasks,
                         ...history.flatMap((h) => h.completedTasks || []),
                         ...loggedTasksToday,
-                      ].filter((t) => t.chapter === selectedChapterDetail.name);
+                      ].filter(
+                        (t) =>
+                          t.chapter === selectedChapterDetail.name &&
+                          (!t.subject || t.subject === activeSubject),
+                      );
                       const lectureTasks = allTasksForChapter.filter(
                         (t) => t.type === "Lecture" || t.type === "Theory",
                       );
@@ -602,11 +614,13 @@ const Syllabus = React.memo(function Syllabus() {
                       const lectureBacklogs = pendingTasks.filter(
                         (t) =>
                           t.chapter === selectedChapterDetail.name &&
+                          (!t.subject || t.subject === activeSubject) &&
                           (t.type === "Lecture" || t.type === "Theory"),
                       ).length;
                       const dppTodos = [...todos, ...pendingTasks].filter(
                         (t) =>
                           t.chapter === selectedChapterDetail.name &&
+                          (!t.subject || t.subject === activeSubject) &&
                           (t.type === "DPP" ||
                             (t.text && t.text.toLowerCase().includes("dpp"))),
                       );
@@ -616,6 +630,7 @@ const Syllabus = React.memo(function Syllabus() {
                       ].filter(
                         (t) =>
                           t.chapter === selectedChapterDetail.name &&
+                          (!t.subject || t.subject === activeSubject) &&
                           (t.type === "DPP" ||
                             (t.text && t.text.toLowerCase().includes("dpp"))),
                       );
@@ -629,12 +644,15 @@ const Syllabus = React.memo(function Syllabus() {
                       const dppBacklogs = pendingTasks.filter(
                         (t) =>
                           t.chapter === selectedChapterDetail.name &&
+                          (!t.subject || t.subject === activeSubject) &&
                           (t.type === "DPP" ||
                             (t.text && t.text.toLowerCase().includes("dpp"))),
                       ).length;
 
                       const chapterSessions = practiceSessions.filter(
-                        (ps) => ps.chapter === selectedChapterDetail.name,
+                        (ps) =>
+                          ps.chapter === selectedChapterDetail.name &&
+                          ps.subject === activeSubject,
                       );
                       const completedPYQs = chapterSessions.reduce(
                         (sum, ps) => sum + ps.attempted,
@@ -833,23 +851,39 @@ const Syllabus = React.memo(function Syllabus() {
                                 ? "yellow"
                                 : "red";
 
+                            const awardedSet = new Set<number>(
+                              Array.isArray(selectedChapterDetail.awardedLectureNumbers)
+                                ? selectedChapterDetail.awardedLectureNumbers
+                                : [],
+                            );
                             if (newLast > currentLast) {
-                              const xpAward = (newLast - currentLast) * 50;
-                              addXp(xpAward);
+                              let newlyAwardedCount = 0;
+                              for (let n = currentLast + 1; n <= newLast; n++) {
+                                if (!awardedSet.has(n)) {
+                                  awardedSet.add(n);
+                                  newlyAwardedCount++;
+                                }
+                              }
+                              if (newlyAwardedCount > 0) {
+                                addXp(newlyAwardedCount * 50);
+                              }
                             }
+                            const nextAwarded = Array.from(awardedSet).sort((a, b) => a - b);
 
                             updateChapterStats(activeSubject, selectedChapterDetail.name, {
                               lastLectureNumber: newLast,
                               lectures: totalLecs,
                               mastery: newMastery,
                               status: newStatus,
+                              awardedLectureNumbers: nextAwarded,
                             });
 
-                            // Sync matching todos
+                            // Sync matching todos scoped strictly by subject + chapter
                             setTodos((prevTodos) =>
                               prevTodos.map((todo) => {
                                 if (
                                   todo.chapter === selectedChapterDetail.name &&
+                                  (!todo.subject || todo.subject === activeSubject) &&
                                   (todo.type === "Lecture" || todo.backlogTaskType === "lecture") &&
                                   todo.lectureNumber !== undefined
                                 ) {
@@ -864,6 +898,7 @@ const Syllabus = React.memo(function Syllabus() {
                               lastLectureNumber: newLast,
                               mastery: newMastery,
                               status: newStatus,
+                              awardedLectureNumbers: nextAwarded,
                             }));
                           }}
                           className={`p-2 rounded-xl text-xs font-mono font-bold flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
@@ -994,8 +1029,8 @@ const Syllabus = React.memo(function Syllabus() {
                       {[
                         "All",
                         "Physics",
-                        "Mathematics",
                         "Chemistry",
+                        ...(targetExam === "NEET" ? ["Biology"] : ["Mathematics"]),
                         "Lecture",
                         "DPP",
                       ].map((filter) => (

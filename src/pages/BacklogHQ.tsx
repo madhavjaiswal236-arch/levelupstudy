@@ -477,23 +477,18 @@ export default function BacklogHQ() {
     newPlan.roadmap = roadmap;
 
     const newTodos = generateTodosFromRoadmap(roadmap, newPlan.id);
+    if (newTodos.length === 0) {
+      showSyncStatus('Add at least one chapter with lectures before launching a roadmap.', 'error');
+      return;
+    }
     setBacklogPlan(newPlan);
 
     const planStartDate = roadmap[0]?.date || newSettings.startDate || getLocalDateString();
     const planEndDate = roadmap[roadmap.length - 1]?.date || planStartDate;
 
-    // Collect all previous tasks scheduled between planStartDate and planEndDate
-    // or any old backlog tasks so the new plan gets a 100% clean schedule
+    // Only clear previous backlog tasks — NEVER delete personal/non-backlog tasks or their Google Calendar events
     const liveTodos = todosRef.current;
-    const tasksToClear = liveTodos.filter((t) => {
-      if (t.isDeleted) return false;
-      if (t.isBacklogTask) return true;
-      const taskDate = t.dateScheduled || (t.startTime ? t.startTime.split("T")[0] : null);
-      if (taskDate && taskDate >= planStartDate && taskDate <= planEndDate) {
-        return true;
-      }
-      return false;
-    });
+    const tasksToClear = liveTodos.filter((t) => !t.isDeleted && Boolean(t.isBacklogTask));
 
     const calendarEventIdsToDelete = tasksToClear
       .filter((t) => t.calendarEventId && !t.calendarEventId.startsWith("local-"))

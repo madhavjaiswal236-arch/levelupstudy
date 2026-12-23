@@ -242,7 +242,7 @@ function getIsSecureRequest(req: express.Request): boolean {
 
 googleAuthRouter.post('/exchange', async (req: express.Request, res: express.Response) => {
   try {
-    const { code, redirect_uri, client_id, code_verifier, client_platform } = req.body || {};
+    const { code, redirect_uri, client_id, code_verifier } = req.body || {};
     if (!code || typeof code !== 'string') {
       return res.status(400).json({ error: 'Missing or invalid authorization code' });
     }
@@ -267,7 +267,13 @@ googleAuthRouter.post('/exchange', async (req: express.Request, res: express.Res
     }
 
     const { tokens } = await oauth2Client.getToken(tokenRequest);
-    const isNativeCapacitor = client_platform === 'capacitor';
+    const hasBrowserOriginHeaders = Boolean(req.headers.origin || req.headers.referer);
+    const configuredNativeSecret = String(process.env.NATIVE_CLIENT_SECRET || '').trim();
+    const providedNativeSecret = String(req.headers['x-native-client-secret'] || '').trim();
+    const isNativeCapacitor =
+      Boolean(configuredNativeSecret) &&
+      !hasBrowserOriginHeaders &&
+      providedNativeSecret === configuredNativeSecret;
 
     // Seal refresh token into an AES-256-GCM encrypted HttpOnly cookie for web sessions (FORT-006)
     if (tokens.refresh_token) {
@@ -384,8 +390,11 @@ app.use('/api', (req, res, next) => {
     const hasBody = Number(req.headers['content-length'] || 0) > 0 || Boolean(req.headers['transfer-encoding']);
     const rawCt = String(req.headers['content-type'] || '');
     const mediaType = rawCt.split(';')[0].trim().toLowerCase();
-    if ((hasBody || mediaType) && mediaType && mediaType !== 'application/json' && !mediaType.endsWith('+json')) {
-      return res.status(400).json({ code: 'UNSUPPORTED_CONTENT_TYPE', error: 'Unsupported Content-Type; expected application/json.' });
+    if (hasBody && (!mediaType || (mediaType !== 'application/json' && !mediaType.endsWith('+json')))) {
+      return res.status(415).json({ code: 'UNSUPPORTED_CONTENT_TYPE', error: 'Unsupported Content-Type; expected application/json.' });
+    }
+    if (mediaType && mediaType !== 'application/json' && !mediaType.endsWith('+json')) {
+      return res.status(415).json({ code: 'UNSUPPORTED_CONTENT_TYPE', error: 'Unsupported Content-Type; expected application/json.' });
     }
   }
   return next();

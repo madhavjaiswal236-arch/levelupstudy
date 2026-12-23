@@ -30,6 +30,8 @@ import { Preferences } from '@capacitor/preferences';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import { firebaseAppletConfig } from './firebaseConfig';
 import { isSensitiveStorageKey } from './sync/backupSchema';
+import { clearUserAiStorage } from './ai/aiConfigStore';
+import { clearAllChatThreads } from './ai/chatHistoryStore';
 
 const metaEnv = (import.meta as any).env || {};
 
@@ -396,7 +398,7 @@ const TARGET_GOOGLE_OAUTH_CLIENT_ID =
   '807015900608-gagaqm29c2ol637rvqp0a0p14ovft8po.apps.googleusercontent.com';
 
 const KNOWN_OFFLINE_REDIRECT_URIS: Record<string, string> = {
-  'https://levelupstudy.vercel.app': 'https://levelupstudy.vercel.app',
+  'https://levelupstudy.vercel.app': 'https://levelupstudy.vercel.app/api/auth/google/callback',
   'https://ais-dev-2euhcrau4rvk3hkgfjrppb-413884331750.asia-southeast1.run.app':
     'https://ais-dev-2euhcrau4rvk3hkgfjrppb-413884331750.asia-southeast1.run.app/api/auth/callback',
 };
@@ -881,7 +883,12 @@ export const getAccessToken = async (): Promise<string | null> => {
 
 let refreshPromise: Promise<string | null> | null = null;
 
-export const refreshGoogleToken = async (): Promise<string | null> => {
+export const refreshGoogleToken = async (options?: { forceRefresh?: boolean }): Promise<string | null> => {
+  const forceRefresh = Boolean(options?.forceRefresh);
+  if (forceRefresh) {
+    cachedAccessToken = null;
+    cachedTokenExpiresAt = 0;
+  }
   if (refreshPromise) {
     console.log("Token refresh already in progress, waiting...");
     return refreshPromise;
@@ -889,8 +896,8 @@ export const refreshGoogleToken = async (): Promise<string | null> => {
 
   refreshPromise = (async () => {
     try {
-      // 1. If in-memory token is still fresh, return it immediately
-      if (Date.now() < cachedTokenExpiresAt && cachedAccessToken) {
+      // 1. If in-memory token is still fresh (with 30s safety buffer), return it immediately unless forced
+      if (!forceRefresh && Date.now() < cachedTokenExpiresAt - 30000 && cachedAccessToken) {
         return cachedAccessToken;
       }
 
@@ -981,7 +988,10 @@ export const connectGoogleCalendarOffline = async (
     const res = await fetch('/api/auth/google/exchange', {
       method: 'POST',
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(isNative ? { 'x-capacitor-native': '1' } : {}),
+      },
       body: JSON.stringify({
         code,
         redirect_uri: redirectUri,
@@ -1018,7 +1028,8 @@ export const connectGoogleCalendarOffline = async (
         } catch (e) {}
       }
 
-      let fbUser: User | null = auth.currentUser;
+      const previousUid = auth.currentUser?.uid || null;
+      let fbUser: User | null = null;
       if (data.id_token) {
         try {
           const credential = GoogleAuthProvider.credential(data.id_token, data.access_token);
@@ -1030,9 +1041,21 @@ export const connectGoogleCalendarOffline = async (
             const fbResult = await signInWithCredential(auth, idOnlyCredential);
             fbUser = fbResult.user;
           } catch (fallbackErr) {
-            console.warn('Firebase signInWithCredential note:', credErr, fallbackErr);
+            // Never retain Account A's Firebase session paired with Account B's OAuth tokens
+            await invalidateOAuthToken();
+            if (isNative) {
+              await persistRefreshToken(null);
+            }
+            console.warn('Firebase signInWithCredential failed; cleared temporary tokens:', credErr, fallbackErr);
+            throw new Error('Could not complete sign-in with your Google account. Please try again.');
           }
         }
+      } else {
+        fbUser = auth.currentUser;
+      }
+
+      if (previousUid && fbUser && fbUser.uid !== previousUid) {
+        hasWebRefreshCookieHint = Boolean(data.has_refresh_cookie);
       }
 
       return {
@@ -1206,6 +1229,7 @@ export const startGoogleOfflineAuthFlow = async (
 };
 
 export const logout = async () => {
+  const activeUid = auth.currentUser?.uid || null;
   if (Capacitor.isNativePlatform()) {
     try {
       await FirebaseAuthentication.signOut();
@@ -1213,6 +1237,10 @@ export const logout = async () => {
   }
   await auth.signOut();
   await invalidateOAuthToken();
+  try {
+    clearUserAiStorage(activeUid);
+    clearAllChatThreads(activeUid);
+  } catch (e) {}
 };
 
 /**
@@ -1251,16 +1279,13 @@ export const deleteUserAccountAndCloudData = async (
         }
       }
       const uid = user.uid;
+      // Fail closed: do not swallow Firestore or Auth deletion failures
+      await deleteDoc(doc(db, 'users', uid));
+      await user.delete();
       try {
-        await deleteDoc(doc(db, 'users', uid));
-      } catch (err) {
-        console.warn('Could not delete user Firestore document:', err);
-      }
-      try {
-        await user.delete();
-      } catch (err) {
-        console.warn('Could not delete user auth record:', err);
-      }
+        clearUserAiStorage(uid);
+        clearAllChatThreads(uid);
+      } catch {}
     }
     await logout();
     return true;

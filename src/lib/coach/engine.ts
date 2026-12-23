@@ -229,6 +229,9 @@ export function generateDeterministicCoachReport(
       hoursStudiedToday: input.hours,
       sleepLastNight: input.sleep,
       screenToday: input.screenTime,
+      examDate: input.examDate,
+      targetSleepHours: (input as any).targetSleepHours,
+      scheduleProfile: (input as any).scheduleProfile,
       history: input.history,
       practiceSessions: input.practiceSessions,
     },
@@ -244,7 +247,12 @@ export function generateDeterministicCoachReport(
   if (canonicalReport.meta?.recoveryOnly || canonicalReport.telemetry?.sleepTier === "RED") {
     todayMission = `MISSION: ${canonicalReport.mission.title}. ${canonicalReport.mission.ifThen}`;
     verdict = "VERDICT: CRITICAL RECOVERY PROTOCOL ACTIVE. Acute sleep deficit overrides standard study targets.";
-    rawReport = `Sleep deficit detected (${canonicalReport.telemetry?.sleepLastNight ?? 4}h sleep logged). All cognitive capacity throttled to protect neural consolidation.`;
+    const loggedSleep =
+      typeof canonicalReport.telemetry?.sleepLastNight === "number" &&
+      Number.isFinite(canonicalReport.telemetry.sleepLastNight)
+        ? `${canonicalReport.telemetry.sleepLastNight}h`
+        : "insufficient";
+    rawReport = `Sleep deficit detected (${loggedSleep} sleep logged). All cognitive capacity throttled to protect neural consolidation.`;
   }
 
   return {

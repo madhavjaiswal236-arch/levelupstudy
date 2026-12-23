@@ -55,8 +55,16 @@ export function migrateMentorState(rawState: any): VersionedMentorState {
       const rawEv = Number((val as any).evidenceCount);
       const rawDays = Number((val as any).distinctDays);
       const rawHalfLife = Number((val as any).halfLifeDays);
+      const [keySub, ...keyChapParts] = key.split(":");
+      const inferredChapter = keyChapParts.join(":");
       sanitizedMasteries[key] = {
         key,
+        subject: typeof (val as any).subject === "string" && (val as any).subject.trim()
+          ? (val as any).subject.trim()
+          : (keySub || "Physics"),
+        chapter: typeof (val as any).chapter === "string" && (val as any).chapter.trim()
+          ? (val as any).chapter.trim()
+          : (inferredChapter || key),
         pL: Math.min(0.99, Math.max(0.01, Number.isFinite(rawPL) ? rawPL : 0.2)),
         evidenceCount: Number.isFinite(rawEv) ? Math.max(0, Math.floor(rawEv)) : 0,
         distinctDays: Number.isFinite(rawDays) ? Math.max(0, Math.floor(rawDays)) : 0,
@@ -83,7 +91,15 @@ export function sanitizeHistoryArray(history: any[]): { clean: any[]; quarantine
   const clean: any[] = [];
   const quarantined: any[] = [];
 
-  for (const item of history) {
+  for (const item of Array.isArray(history) ? history : []) {
+    if (!item || typeof item !== "object") {
+      quarantined.push({
+        reason: "Null or non-object history entry",
+        payload: item ?? null,
+        timestamp: new Date().toISOString(),
+      });
+      continue;
+    }
     const sanity = validateSanityBounds({
       hours: item.hoursStudied ?? item.hours,
       sleep: item.sleepTime ?? item.sleep,

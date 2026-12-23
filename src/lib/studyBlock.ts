@@ -49,7 +49,12 @@ export function parseDateKeySafely(rawKey?: string | null): Date {
       const m = parseInt(match[2], 10);
       const d = parseInt(match[3], 10);
       const dt = new Date(y, m - 1, d, 0, 0, 0, 0);
-      if (!isNaN(dt.getTime())) return dt;
+      if (!isNaN(dt.getTime()) && dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) {
+        return dt;
+      }
+      // Reject impossible calendar dates (e.g. 2026-02-31, 2025-02-29) instead of letting Date silently roll them over
+      const fallbackNow = new Date();
+      return new Date(fallbackNow.getFullYear(), fallbackNow.getMonth(), fallbackNow.getDate(), 0, 0, 0, 0);
     }
     const directDate = new Date(rawKey);
     if (!isNaN(directDate.getTime())) {
@@ -335,13 +340,14 @@ export function calculateNextAvailableStudySlot(
   }
 
   let finalStartMins = candidateStart;
+  const maxAllowedStart = Math.max(windowStartMins, windowEndMins - taskDuration);
   if (finalStartMins + taskDuration > windowEndMins) {
-    // Window is full; fit at windowStartMins or after the last task
+    // Window is full or shorter than taskDuration; fit cleanly at or after windowStartMins without going negative
     if (occupiedIntervals.length === 0) {
       finalStartMins = windowStartMins;
     } else {
       const last = occupiedIntervals[occupiedIntervals.length - 1];
-      finalStartMins = Math.min(last.end + 5, windowEndMins - taskDuration);
+      finalStartMins = Math.min(last.end + 5, maxAllowedStart);
       if (finalStartMins < windowStartMins) finalStartMins = windowStartMins;
     }
   }
@@ -371,8 +377,10 @@ export function realignTasksToStudyBlock(
   const [sH, sM] = (studyBlockStart || "06:00").split(":").map(Number);
   const [eH, eM] = (studyBlockEnd || "22:00").split(":").map(Number);
 
-  const startTotalMins = (isNaN(sH) ? 6 : sH) * 60 + (isNaN(sM) ? 0 : sM);
-  let endTotalMins = (isNaN(eH) ? 22 : eH) * 60 + (isNaN(eM) ? 0 : eM);
+  const clampHour = (h: number, fb: number) => (Number.isFinite(h) && h >= 0 && h <= 23 ? Math.floor(h) : fb);
+  const clampMin = (m: number) => (Number.isFinite(m) && m >= 0 && m <= 59 ? Math.floor(m) : 0);
+  const startTotalMins = clampHour(sH, 6) * 60 + clampMin(sM);
+  let endTotalMins = clampHour(eH, 22) * 60 + clampMin(eM);
   if (endTotalMins <= startTotalMins) {
     endTotalMins += 24 * 60; // Spans across 2 days (overnight schedule)
   }

@@ -63,8 +63,8 @@
 }
 
 :root {
-  --background: oklch(0 0 0);
-  --foreground: oklch(0.985 0 0);
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.145 0 0);
   --popover: oklch(1 0 0);
@@ -404,14 +404,14 @@
   -webkit-user-select: none !important;
 }
 
-/* ========================================================
-   UNIVERSAL SCROLL STABILIZATION & HIGH-PERFORMANCE ENGINE
-   Freezes hover triggers, 3D shifts, and layout micro-translations
-   during active scrolling, ensuring rock-solid stability and 60fps.
-   ======================================================== */
-body.is-scrolling,
-body.is-scrolling * {
-  pointer-events: none !important;
+/* Keep scroll performance smooth without blocking click/tap events during scroll */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* ==========================================
@@ -601,14 +601,15 @@ body.is-scrolling * {
    ========================================================================== */
 
 .liquid-glass {
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.75) 0%, rgba(248, 250, 252, 0.6) 100%);
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.86) 0%, rgba(248, 250, 252, 0.74) 100%);
   backdrop-filter: blur(18px) saturate(180%);
   -webkit-backdrop-filter: blur(18px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.25);
   box-shadow: 
-    0 8px 30px 0 rgba(15, 23, 42, 0.04),
-    inset 0 1px 1px 0 rgba(255, 255, 255, 0.9),
-    inset 0 -1px 1px 0 rgba(0, 0, 0, 0.02);
+    0 12px 30px -8px rgba(15, 23, 42, 0.09),
+    0 2px 6px -1px rgba(15, 23, 42, 0.04),
+    inset 0 2px 6px 0 rgba(15, 23, 42, 0.055),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.96);
 }
 
 .dark .liquid-glass {

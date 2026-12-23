@@ -170,9 +170,13 @@ export function buildTodosFromRoadmapPreservingProgress(
     return sortedCandidates.find((t) => {
       if (claimedExistingIds.has(String(t.id)) || hasSubtypeConflict(t)) return false;
       if (!t.isBacklogTask) return false;
+      const sameSubject =
+        !t.subject ||
+        !task.subject ||
+        t.subject.trim().toLowerCase() === task.subject.trim().toLowerCase();
       const sameChapter =
         (t.backlogChapterId && t.backlogChapterId === task.chapterId) ||
-        (t.chapter && t.chapter.trim().toLowerCase() === task.chapter.trim().toLowerCase());
+        (sameSubject && t.chapter && t.chapter.trim().toLowerCase() === task.chapter.trim().toLowerCase());
       const sameType = (t.backlogTaskType || t.type?.toLowerCase()) === task.type;
       const sameLec =
         task.type !== 'lecture' ||

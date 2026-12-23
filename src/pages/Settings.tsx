@@ -58,6 +58,7 @@ import {
   getLocalDateString,
   isCurrentDayTask,
   getActiveExtendedSettingsKey,
+  setCachedRolloverTime,
 } from "../lib/utils";
 import {
   requestNotificationPermissions,
@@ -292,6 +293,15 @@ const Settings = React.memo(function Settings() {
     setNukeProgress(0);
   };
 
+  useEffect(() => {
+    return () => {
+      if (nukeTimerRef.current) {
+        clearInterval(nukeTimerRef.current);
+        nukeTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const handleForceRestore = async () => {
     setIsRestoringCloud(true);
     setCloudStatusMsg(null);
@@ -406,6 +416,7 @@ const Settings = React.memo(function Settings() {
           mainGoal,
         }),
       );
+      setCachedRolloverTime(rolloverTime);
       setSaveSuccessMsg("Configuration saved successfully!");
       setTimeout(() => setSaveSuccessMsg(null), 3500);
     } catch (e) {
@@ -574,8 +585,8 @@ const Settings = React.memo(function Settings() {
                       })}
                     </div>
                     {targetExam === "NEET" && (
-                      <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1">
-                        Biology chapters are coming soon — Physics &amp; Chemistry are ready now.
+                      <p className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-1">
+                        Biology chapters are enabled across Syllabus, Analytics, and AI Mentor.
                       </p>
                     )}
                   </div>
@@ -1463,6 +1474,7 @@ const Settings = React.memo(function Settings() {
                     onMouseLeave={cancelNukeTimer}
                     onTouchStart={startNukeTimer}
                     onTouchEnd={cancelNukeTimer}
+                    onTouchCancel={cancelNukeTimer}
                     className={`relative z-10 w-full py-2 text-center text-xs font-mono font-bold border rounded-lg transition-all select-none ${
                       isWipeConfirmed
                         ? "text-rose-600 dark:text-rose-400 hover:text-rose-500 active:text-white bg-rose-500/10 hover:bg-rose-500/20 border-rose-500/30 cursor-pointer"

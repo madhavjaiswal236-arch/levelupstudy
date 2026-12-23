@@ -155,11 +155,24 @@ export function selectPrimaryMission(ctx: PlannerContext): {
       }
     }
 
-    // Build the mission
+    const masteryEntries = Object.values(chapterMasteries || {}).filter(
+      (m) => m && typeof m.pL === "number" && Number.isFinite(m.pL),
+    );
+    const weakestMastery = [...masteryEntries].sort((a, b) => a.pL - b.pL)[0] || null;
+    const hypTargetVal = hyp.supporting.find(
+      (s) => s.label === "Chapter" || s.label === "Novice Chapter Mastery" || s.label === "Due Chapter",
+    )?.value;
+    const hypTargetKey = hypTargetVal ? String(hypTargetVal) : "";
+    const matchedMastery =
+      (hypTargetKey && chapterMasteries[hypTargetKey]) ||
+      masteryEntries.find((m) => m.chapter === hypTargetKey || m.key === hypTargetKey) ||
+      weakestMastery;
+
+    // Build the mission using real student subject & chapter instead of hardcoded placeholders
     const mission = buildMission(missionId, {
       today: input.today,
-      subject: "Physics",
-      chapter: "Laws of Motion",
+      subject: matchedMastery?.subject || "Physics",
+      chapter: matchedMastery?.chapter || "Core Concepts",
       startTime: "16:00",
       lightsOutTime,
       availableHours: Math.round(baselineHours),
@@ -185,11 +198,19 @@ export function selectPrimaryMission(ctx: PlannerContext): {
     });
   }
 
-  // Candidate: Deliberate Stretch Set M10 (if GREEN and high accuracy and mastery)
+  // Candidate: Deliberate Stretch Set M10 (only when GREEN, high accuracy, AND mastered pL >= 0.75)
+  const masteryValues = Object.values(chapterMasteries || {}).filter(
+    (m) => m && Number.isFinite(m.pL),
+  );
+  const hasHighMastery =
+    masteryValues.length === 0
+      ? true
+      : masteryValues.some((m) => m.pL >= 0.75);
   const isEligibleForStretch =
     sleepTier === "GREEN" &&
     ctx.accuracyOverall >= 85 &&
     ctx.totalAttempts >= 20 &&
+    hasHighMastery &&
     (!input.examDate || daysBetween(input.today, input.examDate) > 21);
 
   if (isEligibleForStretch) {

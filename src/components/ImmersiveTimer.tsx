@@ -49,6 +49,12 @@ export function ImmersiveTimer({
   
   const endTimeRef = useRef<number | null>(null);
   const completedRef = useRef<boolean>(false);
+  const onCompleteRef = useRef(onComplete);
+  const breachesRef = useRef(breaches);
+  const isBreachedRef = useRef(isBreached);
+  onCompleteRef.current = onComplete;
+  breachesRef.current = breaches;
+  isBreachedRef.current = isBreached;
 
   // Hold-to-exit state
   const [holdProgress, setHoldProgress] = useState(0);
@@ -93,7 +99,7 @@ export function ImmersiveTimer({
                sessionStorage.removeItem(timerStorageKey);
              } catch (e) {}
              vibrate(HAPTIC_PATTERNS.SUCCESS);
-             onComplete(safeInitialSeconds, taskId, breaches);
+             onCompleteRef.current(safeInitialSeconds, taskId, breachesRef.current);
              if (document.fullscreenElement) {
                document.exitFullscreen().catch(() => {});
              }
@@ -104,7 +110,7 @@ export function ImmersiveTimer({
     return () => {
       if (interval) clearInterval(interval);
     };
-  }, [isActive, isPaused, isBreached, safeInitialSeconds, taskId, onComplete, breaches, timerStorageKey]);
+  }, [isActive, isPaused, isBreached, safeInitialSeconds, taskId, timerStorageKey]);
 
   useEffect(() => {
     if (!isStrictMode) return;
@@ -149,7 +155,8 @@ export function ImmersiveTimer({
   }, [isStrictMode]);
 
  const triggerBreach = (reason: string) => {
- if (!isBreached) {
+ if (!isBreachedRef.current) {
+ isBreachedRef.current = true;
  setIsPaused(true);
  setIsBreached(true);
  setBreachReason(reason);
@@ -358,6 +365,7 @@ export function ImmersiveTimer({
  onMouseLeave={handleHoldEnd}
  onTouchStart={handleHoldStart}
  onTouchEnd={handleHoldEnd}
+ onTouchCancel={handleHoldEnd}
  className="relative overflow-hidden px-10 py-5 rounded-xl font-bold uppercase tracking-[0.2em] text-sm transition-all dark:bg-slate-900 bg-white border border-rose-900 shadow-md group select-none"
  >
  <div 

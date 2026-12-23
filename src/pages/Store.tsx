@@ -8,6 +8,18 @@ import { ShoppingCart, BrainCircuit, Activity, Gamepad2, Coffee, Smartphone, Ale
 import { HAPTIC_PATTERNS, vibrate } from "@/lib/haptics";
 import { useAppContext } from '@/context/AppContext';
 import { TourStep, useTour } from '@/components/TourGuide';
+import { getActiveStorageNamespace, getLocalDateString } from '@/lib/utils';
+
+export function getStoreItemCost(baseCost: number, uses: number): number {
+  const safeBase = Number.isFinite(baseCost) && baseCost > 0 ? baseCost : 0;
+  const safeUses = Number.isFinite(uses) ? Math.min(20, Math.max(0, Math.floor(uses))) : 0;
+  return Math.floor(safeBase * Math.pow(1.5, safeUses));
+}
+
+function getStoreKey(base: string): string {
+  const ns = getActiveStorageNamespace();
+  return ns && ns !== 'local' ? `${base}_${ns}` : base;
+}
 
 interface StoreItem {
  id: number;
@@ -89,15 +101,26 @@ const Store = React.memo(function Store() {
  const spendableXP = Math.max(0, xpGainedToday - spentXpToday);
  const spendableTotalXP = Math.max(0, xp - totalSpentXp);
  const [currentTime, setCurrentTime] = useState(Date.now());
+ const spendingLockRef = React.useRef(false);
+ const todayKey = getLocalDateString();
  
  const [items, setItems] = useState<StoreItem[]>(() => {
     try {
-      const saved = localStorage.getItem('store_items');
+      const storeKey = getStoreKey('store_items');
+      const resetKey = getStoreKey('store_items_last_reset');
+      const lastReset = localStorage.getItem(resetKey);
+      const saved = localStorage.getItem(storeKey);
       if (saved) {
         const parsed = JSON.parse(saved) as StoreItem[];
+        const isNewDay = lastReset !== todayKey;
         return INITIAL_ITEMS.map(defaultItem => {
           const savedItem = parsed.find(s => s.id === defaultItem.id);
-          return savedItem ? { ...defaultItem, uses: savedItem.uses, cooldownUntil: savedItem.cooldownUntil } : defaultItem;
+          if (!savedItem) return defaultItem;
+          return {
+            ...defaultItem,
+            uses: isNewDay ? 0 : Math.max(0, Math.floor(Number(savedItem.uses) || 0)),
+            cooldownUntil: isNewDay ? null : savedItem.cooldownUntil,
+          };
         });
       }
     } catch {}
@@ -105,8 +128,11 @@ const Store = React.memo(function Store() {
   });
   
   useEffect(() => {
-    localStorage.setItem('store_items', JSON.stringify(items));
-  }, [items]);
+    try {
+      localStorage.setItem(getStoreKey('store_items'), JSON.stringify(items));
+      localStorage.setItem(getStoreKey('store_items_last_reset'), todayKey);
+    } catch {}
+  }, [items, todayKey]);
 
   // Guided tour is launched explicitly from onboarding or Settings.
 
@@ -122,21 +148,27 @@ const Store = React.memo(function Store() {
 
  const [arcadeKeys, setArcadeKeys] = useState<ArcadeKey[]>(() => {
     try {
-      const saved = localStorage.getItem('arcade_purchased_keys');
+      const saved = localStorage.getItem(getStoreKey('arcade_purchased_keys'));
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
     }
   });
 
-  // Hydrate arcade keys from cloud-synced unlockedItems if local storage was empty
+  // Hydrate arcade keys from cloud-synced unlockedItems while honoring disposed_key tombstones
   useEffect(() => {
     if (unlockedItems && unlockedItems.length > 0) {
+      const disposedCodes = new Set<string>();
+      unlockedItems.forEach((item) => {
+        if (typeof item === 'string' && item.startsWith('disposed_key:')) {
+          disposedCodes.add(item.slice('disposed_key:'.length));
+        }
+      });
       const cloudKeys: ArcadeKey[] = [];
       unlockedItems.forEach((item) => {
         if (typeof item === 'string' && item.startsWith('key:')) {
           const parts = item.split(':');
-          if (parts.length >= 4) {
+          if (parts.length >= 4 && !disposedCodes.has(parts[1])) {
             cloudKeys.push({
               code: parts[1],
               duration: parseInt(parts[2], 10) || 10,
@@ -145,22 +177,21 @@ const Store = React.memo(function Store() {
           }
         }
       });
-      if (cloudKeys.length > 0) {
-        setArcadeKeys((prev) => {
-          const existingCodes = new Set(prev.map((k) => k.code));
-          const toAdd = cloudKeys.filter((k) => !existingCodes.has(k.code));
-          if (toAdd.length > 0) {
-            return [...prev, ...toAdd];
-          }
-          return prev;
-        });
-      }
+      setArcadeKeys((prev) => {
+        const filteredPrev = prev.filter((k) => !disposedCodes.has(k.code));
+        const existingCodes = new Set(filteredPrev.map((k) => k.code));
+        const toAdd = cloudKeys.filter((k) => !existingCodes.has(k.code));
+        if (toAdd.length > 0 || filteredPrev.length !== prev.length) {
+          return [...filteredPrev, ...toAdd];
+        }
+        return prev;
+      });
     }
   }, [unlockedItems]);
 
   const [issuedCodes, setIssuedCodes] = useState<string[]>(() => {
     try {
-      const saved = localStorage.getItem('arcade_issued_codes');
+      const saved = localStorage.getItem(getStoreKey('arcade_issued_codes'));
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -190,15 +221,19 @@ const Store = React.memo(function Store() {
   }, [toastMessage]);
 
   useEffect(() => {
-    localStorage.setItem('arcade_purchased_keys', JSON.stringify(arcadeKeys));
+    try {
+      localStorage.setItem(getStoreKey('arcade_purchased_keys'), JSON.stringify(arcadeKeys));
+    } catch {}
   }, [arcadeKeys]);
 
   useEffect(() => {
-    localStorage.setItem('arcade_issued_codes', JSON.stringify(issuedCodes));
+    try {
+      localStorage.setItem(getStoreKey('arcade_issued_codes'), JSON.stringify(issuedCodes));
+    } catch {}
   }, [issuedCodes]);
 
   const handleCopyCode = (code: string) => {
-    navigator.clipboard.writeText(code);
+    navigator.clipboard?.writeText(code).catch(() => {});
     setCopiedCode(code);
     vibrate(HAPTIC_PATTERNS.TAP);
     showToast("Code copied to clipboard!", "success");
@@ -209,7 +244,11 @@ const Store = React.memo(function Store() {
 
   const handleDisposeKey = (code: string) => {
     setArcadeKeys(prev => prev.filter(k => k.code !== code));
-    setUnlockedItems(prev => (prev || []).filter(item => !item.startsWith(`key:${code}`)));
+    setUnlockedItems(prev => {
+      const cleaned = (prev || []).filter(item => !item.startsWith(`key:${code}`));
+      const tombstone = `disposed_key:${code}`;
+      return cleaned.includes(tombstone) ? cleaned : [...cleaned, tombstone];
+    });
     if (latestCodeCard?.code === code) {
       setLatestCodeCard(null);
     }
@@ -221,14 +260,19 @@ const Store = React.memo(function Store() {
   };
 
   const handlePurchaseArcadePass = (pass: typeof ARCADE_PASSES[0]) => {
-    vibrate(HAPTIC_PATTERNS.SUCCESS);
-    if (spendableXP >= pass.cost) {
-      setSpentXpToday(prev => prev + pass.cost);
+    if (spendingLockRef.current) return;
+    if (spendableXP < pass.cost) return;
+    spendingLockRef.current = true;
+    try {
+      vibrate(HAPTIC_PATTERNS.SUCCESS);
+      setSpentXpToday(prev => (Number.isFinite(prev) ? prev : 0) + pass.cost);
       
       let selectedCode = '';
+      let attempts = 0;
       do {
         selectedCode = generateArcadeCode(pass.duration);
-      } while (issuedCodes.includes(selectedCode));
+        attempts += 1;
+      } while (issuedCodes.includes(selectedCode) && attempts < 25);
 
       const newKey: ArcadeKey = {
         code: selectedCode,
@@ -241,41 +285,55 @@ const Store = React.memo(function Store() {
       setUnlockedItems(prev => [...(prev || []), `key:${selectedCode}:${pass.duration}:${newKey.purchasedAt}`]);
       setNewPurchase(newKey);
       setLatestCodeCard(newKey);
+    } finally {
+      setTimeout(() => { spendingLockRef.current = false; }, 120);
     }
   };
 
  const handlePurchase = (id: number) => {
+   if (spendingLockRef.current) return;
    const now = Date.now();
    const targetItem = items.find((item) => item.id === id);
    if (!targetItem) return;
 
-   const currentCost = Math.floor(targetItem.baseCost * Math.pow(1.5, Math.min(20, Math.max(0, targetItem.uses))));
+   const currentCost = getStoreItemCost(targetItem.baseCost, targetItem.uses);
    if (spendableXP < currentCost) return;
    if (targetItem.cooldownUntil && now < targetItem.cooldownUntil) return;
 
-   vibrate(HAPTIC_PATTERNS.DOUBLE_TAP);
-   const newUses = targetItem.uses + 1;
-   let newCooldown: number | null = null;
-   if (targetItem.type === 'high-stimulation' && newUses >= 3) {
-     newCooldown = now + 4 * 60 * 60 * 1000;
-   } else if (targetItem.type === 'high-stimulation') {
-     newCooldown = now + 1 * 60 * 60 * 1000;
-   }
+   spendingLockRef.current = true;
+   try {
+     vibrate(HAPTIC_PATTERNS.DOUBLE_TAP);
+     const newUses = targetItem.uses + 1;
+     let newCooldown: number | null = null;
+     if (targetItem.type === 'high-stimulation' && newUses >= 3) {
+       newCooldown = now + 4 * 60 * 60 * 1000;
+     } else if (targetItem.type === 'high-stimulation') {
+       newCooldown = now + 1 * 60 * 60 * 1000;
+     }
 
-   setCurrentTime(now);
-   setSpentXpToday((prev) => (Number.isFinite(prev) ? prev : 0) + currentCost);
-   setItems((prevItems) =>
-     prevItems.map((item) =>
-       item.id === id ? { ...item, uses: newUses, cooldownUntil: newCooldown } : item,
-     ),
-   );
+     setCurrentTime(now);
+     setSpentXpToday((prev) => (Number.isFinite(prev) ? prev : 0) + currentCost);
+     setItems((prevItems) =>
+       prevItems.map((item) =>
+         item.id === id ? { ...item, uses: newUses, cooldownUntil: newCooldown } : item,
+       ),
+     );
+   } finally {
+     setTimeout(() => { spendingLockRef.current = false; }, 120);
+   }
  };
 
  const handleEpicPurchase = (item: any) => {
- if (spendableTotalXP >= item.cost && !unlockedItems.includes(item.id)) {
- setTotalSpentXp(prev => prev + item.cost);
- setUnlockedItems(prev => [...prev, item.id]);
- }
+   if (spendingLockRef.current) return;
+   if (spendableTotalXP >= item.cost && !unlockedItems.includes(item.id)) {
+     spendingLockRef.current = true;
+     try {
+       setTotalSpentXp(prev => (Number.isFinite(prev) ? prev : 0) + item.cost);
+       setUnlockedItems(prev => (prev.includes(item.id) ? prev : [...prev, item.id]));
+     } finally {
+       setTimeout(() => { spendingLockRef.current = false; }, 120);
+     }
+   }
  };
 
  const handleEquip = (item: any) => {
@@ -362,7 +420,7 @@ const Store = React.memo(function Store() {
  <motion.div variants={containerVariants} initial="hidden" whileInView="show" viewport={{ once: true, margin: "-50px" }} className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5 md:gap-5">
  {items.map((item) => {
  const Icon = item.icon;
- const currentCost = Math.floor(item.baseCost * Math.pow(1.5, item.uses));
+ const currentCost = getStoreItemCost(item.baseCost, item.uses);
  const isAffordable = spendableXP >= currentCost;
  const isHighStimulation = item.type === 'high-stimulation';
  const isOnCooldown = item.cooldownUntil && currentTime < item.cooldownUntil;

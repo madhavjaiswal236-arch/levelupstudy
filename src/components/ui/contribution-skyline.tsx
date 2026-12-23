@@ -436,9 +436,11 @@ export default function ContributionSkyline({
 }: ContributionSkylineProps) {
   const endKey = endDate == null ? null : dayMs(endDate)
   const model = React.useMemo(() => {
-    const dates = (data ?? []).map((d) => dayMs(d.date)).filter(Number.isFinite)
-    const end = endKey ?? (dates.length ? Math.max(...dates) : dayMs(new Date()))
-    const days = data ?? generateContributions(end, seed)
+    const safeData = (data ?? []).filter((d): d is NonNullable<typeof d> => Boolean(d && d.date))
+    const dates = safeData.map((d) => dayMs(d.date)).filter(Number.isFinite)
+    const maxDate = dates.length ? dates.reduce((a, b) => (b > a ? b : a), dates[0]) : dayMs(new Date())
+    const end = endKey ?? maxDate
+    const days = data ? safeData : generateContributions(end, seed)
     const grid = buildGrid(days, end, weekStart)
     return { ...grid, stats: computeStats(grid.cells), months: monthLabels(grid.cells, grid.weeks, locale) }
   }, [data, endKey, seed, weekStart, locale])

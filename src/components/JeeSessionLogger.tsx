@@ -33,6 +33,14 @@ const XP_RATES = {
     Revision: 200,
     DPP: 300,
   },
+  Biology: {
+    Lecture: 250,
+    Theory: 250,
+    Practice: 300,
+    PYQs: 350,
+    Revision: 200,
+    DPP: 300,
+  },
 };
 
 type Subject = keyof typeof XP_RATES;
@@ -69,6 +77,7 @@ export default function JeeSessionLogger({
     history,
     getCurrentChapterForSubject,
     logSession,
+    targetExam,
   } = useAppContext();
   const { hapticSuccess } = useHaptic();
 
@@ -151,8 +160,21 @@ export default function JeeSessionLogger({
   useEffect(() => {
     if (pendingSessionLog) {
       setIsExpanded(true);
-      setSubject(pendingSessionLog.subject as Subject);
-      setChapter(pendingSessionLog.chapter);
+      const validSubjects: Subject[] = ["Physics", "Chemistry", "Mathematics", "Biology"];
+      const safeSubj = validSubjects.includes(pendingSessionLog.subject as Subject)
+        ? (pendingSessionLog.subject as Subject)
+        : "Physics";
+      setSubject(safeSubj);
+      setChapter(pendingSessionLog.chapter || "General");
+      setDppStatus("solved");
+      setDppMarksScored("");
+      setDppTotalMarks("");
+      setErrorCounts({
+        KNOWLEDGE_DEFICIT: 0,
+        PROCEDURAL_FLAW: 0,
+        ATTENTIONAL_SLIP: 0,
+        TRANSFER_FAILURE: 0,
+      });
       if (pendingSessionLog.taskId) {
         setPendingTaskId(pendingSessionLog.taskId);
       }
@@ -234,7 +256,8 @@ export default function JeeSessionLogger({
       ? Math.min(1000, Math.max(0, parsedQuestions))
       : 0;
 
-    const rate = XP_RATES[subject][sessionType];
+    const subjectRates = XP_RATES[subject] || XP_RATES.Physics;
+    const rate = subjectRates[sessionType] ?? 250;
     let earnedXp = Math.round(rate * numHours);
 
     if (sessionType === "Lecture" || sessionType === "Theory") {
@@ -249,8 +272,13 @@ export default function JeeSessionLogger({
       }
     }
 
-    const willRecordPracticeSession = numQuestions > 0 && Boolean(chapter);
-    const finalEarnedXp = addXp(earnedXp);
+    // Prevent double-awarding XP when logging a task that already granted XP
+    const linkedTodo = pendingTaskId
+      ? todos.find((t) => String(t.id) === String(pendingTaskId))
+      : undefined;
+    const alreadyAwardedTaskXp = Boolean(linkedTodo?.xpAwarded);
+    const willRecordPracticeSession = numQuestions > 0 && numHours > 0 && Boolean(chapter);
+    const finalEarnedXp = alreadyAwardedTaskXp ? 0 : addXp(earnedXp);
     // Avoid double-counting study hours when logSession below also adds timeSpentMinutes/60
     if (!willRecordPracticeSession && numHours > 0) {
       setHoursStudiedToday((prev) => {
@@ -259,7 +287,8 @@ export default function JeeSessionLogger({
       });
     }
 
-    const currentStats = syllabus[subject].find((c) => c.name === chapter);
+    const subjectChapters = Array.isArray(syllabus[subject]) ? syllabus[subject]! : [];
+    const currentStats = subjectChapters.find((c) => c.name === chapter);
     const currentAccuracy = Number.isFinite(currentStats?.accuracy) ? currentStats!.accuracy : 0;
     const currentPyq = Number.isFinite(currentStats?.pyq) ? currentStats!.pyq : 0;
     // Store lecture string name or number inside backlog? No, let's keep the percentage.
@@ -476,7 +505,7 @@ export default function JeeSessionLogger({
             </motion.div>
             <div>
               <h2 className="text-2xl font-heading font-black dark:text-white text-slate-900 tracking-widest uppercase drop-shadow-md">
-                Log JEE Session
+                Log {targetExam === "NEET" ? "NEET" : "JEE"} Session
               </h2>
               <p className="dark:text-cyan-400/70 text-cyan-700/70 text-xs font-bold tracking-widest uppercase mt-1">
                 Report output to update your AIR trajectory
@@ -506,7 +535,9 @@ export default function JeeSessionLogger({
                     </label>
                     <div className="grid grid-cols-3 gap-2">
                       {(
-                        ["Physics", "Chemistry", "Mathematics"] as Subject[]
+                        targetExam === "NEET"
+                          ? (["Physics", "Chemistry", "Biology"] as Subject[])
+                          : (["Physics", "Chemistry", "Mathematics"] as Subject[])
                       ).map((s) => {
                         const suggested = getCurrentChapterForSubject(s);
                         return (
@@ -1358,7 +1389,7 @@ export default function JeeSessionLogger({
 
                 <div className="overflow-y-auto custom-scrollbar pr-2 flex-1">
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                    {syllabus[subject].map((c) => {
+                    {(Array.isArray(syllabus[subject]) ? syllabus[subject]! : []).map((c) => {
                       const isRecommended =
                         getCurrentChapterForSubject(subject) === c.name;
                       return (

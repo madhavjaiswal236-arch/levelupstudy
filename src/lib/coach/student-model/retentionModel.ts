@@ -25,7 +25,8 @@ export function retrievability(
 ): number | null {
   if (!s.lastRetrievalDate) return null;
   const t = Math.max(0, daysBetween(s.lastRetrievalDate, today));
-  return Math.pow(2, -t / Math.max(s.halfLifeDays, MIN_H)); // R = 2^(-t/h)
+  const safeHalfLife = Number.isFinite(s.halfLifeDays) ? Math.max(s.halfLifeDays, MIN_H) : MIN_H;
+  return Math.pow(2, -t / safeHalfLife); // R = 2^(-t/h)
 }
 
 /**
@@ -40,14 +41,17 @@ export function onRetrieval(
   attempts: number,
   examDate?: ISODate,
 ): ChapterMastery {
+  const safeAttempts = Number.isFinite(attempts) ? Math.max(0, Math.floor(attempts)) : 0;
+  const safeEffAcc = Number.isFinite(effectiveAccuracy) ? clamp(effectiveAccuracy, 0, 1) : 0;
+  const safePl = Number.isFinite(s.pL) ? clamp(s.pL, 0, 1) : 0.2;
   const R = retrievability(s, today) ?? 0;
-  let h = s.halfLifeDays;
+  let h = Number.isFinite(s.halfLifeDays) ? Math.max(MIN_H, s.halfLifeDays) : MIN_H;
 
-  if (attempts >= 5 && effectiveAccuracy >= 0.6) {
+  if (safeAttempts >= 5 && safeEffAcc >= 0.6) {
     // Successful retrieval: lower R yields greater expansion
-    const M = 0.8 + 0.4 * s.pL;
+    const M = 0.8 + 0.4 * safePl;
     h = h * (1 + ALPHA * M * (1 - R));
-  } else if (attempts >= 5 && effectiveAccuracy < 0.4) {
+  } else if (safeAttempts >= 5 && safeEffAcc < 0.4) {
     // Failed retrieval: half-life is cut in half
     h = h * 0.5;
   }
@@ -70,10 +74,12 @@ export function reviewQueue(
   all: ChapterMastery[],
   today: ISODate,
 ): ChapterMastery[] {
-  return all
+  return (all || [])
     .filter(
       (c) =>
-        c.pL >= 0.35 && (retrievability(c, today) ?? 1) < RETRIEVAL_THRESHOLD,
+        Number.isFinite(c.pL) &&
+        c.pL >= 0.35 &&
+        (retrievability(c, today) ?? 1) < RETRIEVAL_THRESHOLD,
     )
     .sort(
       (a, b) =>

@@ -142,28 +142,49 @@ export function updateChapter(
   const tierW = TIER_W[s.tier ?? 2] ?? 1.0;
   const wW = wrongWeight(s.errorCounts, safeAttempted - safeCorrect);
 
-  let p = Number.isFinite(base.pL) ? clamp(base.pL, 0.01, 0.99) : P_L0;
+  const wrongTotal = safeAttempted - safeCorrect;
+  const startP = Number.isFinite(base.pL) ? clamp(base.pL, 0.01, 0.99) : P_L0;
+  let p = startP;
   for (const ok of buildSequence(safeAttempted, safeCorrect)) {
     const post = posterior(p, ok, params.pS, pG);
     const w = Math.min(1.1, tierW * (ok ? 1 : wW));
     const blended = p + w * (post - p);
-    p = clamp(blended + (1 - blended) * params.pT, 0.01, 0.99);
+    p = ok
+      ? clamp(blended + (1 - blended) * params.pT, 0.01, 0.99)
+      : clamp(blended, 0.01, 0.99);
+  }
+  if (safeCorrect === 0 && p > startP) {
+    p = startP;
   }
 
   const totals = { ...base.errorTotals };
+  let addedErrors = 0;
   (Object.keys(totals) as (keyof ErrorCounts)[]).forEach((k) => {
     const rawAdd = s.errorCounts?.[k];
     const safeAdd = Number.isFinite(rawAdd) ? Math.max(0, Math.floor(rawAdd as number)) : 0;
-    totals[k] = (Number.isFinite(totals[k]) ? totals[k] : 0) + safeAdd;
+    const allowedAdd = Math.max(0, Math.min(safeAdd, wrongTotal - addedErrors));
+    addedErrors += allowedAdd;
+    totals[k] = (Number.isFinite(totals[k]) ? totals[k] : 0) + allowedAdd;
   });
+
+  const dateKey = String(s.date || "").slice(0, 10);
+  const existingSeen = Array.isArray((base as any)._seenDates)
+    ? ((base as any)._seenDates as string[])
+    : base.lastRetrievalDate
+    ? [String(base.lastRetrievalDate).slice(0, 10)]
+    : [];
+  const seenSet = new Set(existingSeen.filter(Boolean));
+  const isNewDay = Boolean(dateKey && !seenSet.has(dateKey));
+  if (dateKey) seenSet.add(dateKey);
+  const updatedSeenDates = Array.from(seenSet).slice(-180);
 
   return {
     ...base,
     pL: Math.round(p * 1000) / 1000,
     evidenceCount: (Number.isFinite(base.evidenceCount) ? base.evidenceCount : 0) + Math.min(safeAttempted, MAX_OBS),
-    distinctDays:
-      (Number.isFinite(base.distinctDays) ? base.distinctDays : 0) + (base.lastRetrievalDate === s.date ? 0 : 1),
+    distinctDays: (Number.isFinite(base.distinctDays) ? base.distinctDays : 0) + (isNewDay ? 1 : 0),
     lastRetrievalDate: s.date,
     errorTotals: totals,
+    ...({ _seenDates: updatedSeenDates } as Record<string, unknown>),
   };
 }

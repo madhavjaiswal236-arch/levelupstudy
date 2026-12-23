@@ -48,7 +48,7 @@ export interface StudentTelemetryInput {
 }
 
 export interface SubjectSyllabusSummary {
-  subject: 'Physics' | 'Chemistry' | 'Mathematics';
+  subject: 'Physics' | 'Chemistry' | 'Mathematics' | 'Biology';
   totalChapters: number;
   completedChapters: number;
   inProgressChapters: number;
@@ -119,13 +119,37 @@ function isChapterInProgress(ch: Chapter): boolean {
   );
 }
 
-function summarizeSyllabus(syllabus?: SyllabusData): StudentContextSnapshot['syllabusSummary'] {
-  const subjects: ('Physics' | 'Chemistry' | 'Mathematics')[] = ['Physics', 'Chemistry', 'Mathematics'];
+function sanitizePromptField(value: unknown, maxLen = 140): string {
+  return String(value ?? '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/---+/g, '—')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function fmtPct(value: unknown): string {
+  const n = typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  const pct = n >= 0 && n <= 1 ? n * 100 : n;
+  return `${Math.round(Math.min(100, Math.max(0, pct)))}%`;
+}
+
+function summarizeSyllabus(
+  syllabus?: SyllabusData,
+  targetExam?: string | null,
+): StudentContextSnapshot['syllabusSummary'] {
+  const hasBiology = Array.isArray(syllabus?.Biology) && syllabus!.Biology!.length > 0;
+  const subjects: ('Physics' | 'Chemistry' | 'Mathematics' | 'Biology')[] =
+    targetExam === 'NEET' && hasBiology
+      ? ['Physics', 'Chemistry', 'Biology']
+      : hasBiology && targetExam === 'NEET'
+        ? ['Physics', 'Chemistry', 'Biology']
+        : ['Physics', 'Chemistry', 'Mathematics'];
   let totalAll = 0;
   let completedAll = 0;
 
   const subjectSummaries: SubjectSyllabusSummary[] = subjects.map((subject) => {
-    const list: Chapter[] = Array.isArray(syllabus?.[subject]) ? syllabus[subject] : [];
+    const list: Chapter[] = Array.isArray(syllabus?.[subject]) ? syllabus[subject]! : [];
     const totalChapters = list.length;
     let completedChapters = 0;
     let inProgressChapters = 0;
@@ -138,7 +162,9 @@ function summarizeSyllabus(syllabus?: SyllabusData): StudentContextSnapshot['syl
     for (const ch of list) {
       const m = Number.isFinite(ch.mastery) ? ch.mastery : 0;
       masterySum += m;
-      if (Number.isFinite(ch.accuracy) && ch.accuracy > 0) {
+      const attemptedOrStarted =
+        isChapterInProgress(ch) || isChapterComplete(ch) || (ch.pyq ?? 0) > 0;
+      if (Number.isFinite(ch.accuracy) && (ch.accuracy > 0 || (ch.accuracy === 0 && attemptedOrStarted && (ch.pyq ?? 0) > 0))) {
         accSum += ch.accuracy;
         accCount++;
       }
@@ -148,14 +174,14 @@ function summarizeSyllabus(syllabus?: SyllabusData): StudentContextSnapshot['syl
       } else {
         if (isChapterInProgress(ch)) {
           inProgressChapters++;
-          if ((ch.accuracy > 0 && ch.accuracy < 65) || (ch.backlog ?? 0) > 0 || m < 45) {
-            weakChapters.push(`${ch.name} (Tier ${ch.tier}, mastery ${Math.round(m)}%, acc ${Math.round(ch.accuracy || 0)}%)`);
+          if ((Number.isFinite(ch.accuracy) && ch.accuracy >= 0 && ch.accuracy < 65) || (ch.backlog ?? 0) > 0 || m < 45) {
+            weakChapters.push(`${sanitizePromptField(ch.name, 60)} (Tier ${ch.tier}, mastery ${Math.round(m)}%, acc ${Math.round(ch.accuracy || 0)}%)`);
           }
         } else if ((ch.backlog ?? 0) > 0) {
-          weakChapters.push(`${ch.name} (Tier ${ch.tier}, not started, backlog ${ch.backlog})`);
+          weakChapters.push(`${sanitizePromptField(ch.name, 60)} (Tier ${ch.tier}, not started, backlog ${ch.backlog})`);
         }
         if ((ch.tier === 'S' || ch.tier === 'A') && !isChapterComplete(ch)) {
-          highPriorityUnfinished.push(`${ch.name} (Tier ${ch.tier}, ${Math.round(m)}%)`);
+          highPriorityUnfinished.push(`${sanitizePromptField(ch.name, 60)} (Tier ${ch.tier}, ${Math.round(m)}%)`);
         }
       }
     }
@@ -190,29 +216,37 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
   const history = Array.isArray(input.history) ? input.history : [];
   const practiceSessions = Array.isArray(input.practiceSessions) ? input.practiceSessions : [];
   const latestHistory = history.length > 0 ? history[history.length - 1] : null;
-  const latestLife =
-    Array.isArray(input.lifeMetrics) && input.lifeMetrics.length > 0
-      ? input.lifeMetrics[input.lifeMetrics.length - 1]
-      : null;
+  const lifeArr = Array.isArray(input.lifeMetrics) ? input.lifeMetrics : [];
+  const todayLife = lifeArr.find((m) => m && m.date === dateKey) || null;
+  const todayHistory = history.find((h) => h && typeof h.date === 'string' && h.date.startsWith(dateKey)) || null;
+  const latestLife = todayLife || (lifeArr.length > 0 ? lifeArr[lifeArr.length - 1] : null);
 
   const isMetric = (v: unknown, min = 0, max = 24): v is number =>
     typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
 
   const effectiveSleep = isMetric(input.sleepOverride)
     ? input.sleepOverride
-    : isMetric(latestHistory?.sleepTime) && latestHistory!.sleepTime > 0
-      ? latestHistory!.sleepTime
-      : isMetric(latestLife?.sleep) && latestLife!.sleep > 0
-        ? latestLife!.sleep
-        : 7.0;
+    : isMetric(todayLife?.sleep)
+      ? todayLife!.sleep
+      : isMetric(todayHistory?.sleepTime)
+        ? todayHistory!.sleepTime
+        : isMetric(latestHistory?.sleepTime) && latestHistory!.sleepTime > 0
+          ? latestHistory!.sleepTime
+          : isMetric(latestLife?.sleep) && latestLife!.sleep > 0
+            ? latestLife!.sleep
+            : 7.0;
 
   const effectiveScreen = isMetric(input.screenOverride)
     ? input.screenOverride
-    : isMetric(latestHistory?.screenTime)
-      ? latestHistory!.screenTime
-      : isMetric(latestLife?.screenTime)
-        ? latestLife!.screenTime
-        : 2.0;
+    : isMetric(todayLife?.screenTime)
+      ? todayLife!.screenTime
+      : isMetric(todayHistory?.screenTime)
+        ? todayHistory!.screenTime
+        : isMetric(latestHistory?.screenTime)
+          ? latestHistory!.screenTime
+          : isMetric(latestLife?.screenTime)
+            ? latestLife!.screenTime
+            : 2.0;
 
   // Partition tasks cleanly
   const todayTodos = activeTodos.filter((t) => isCurrentDayTask(t, dateKey));
@@ -220,11 +254,11 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
   const completedToday = todayTodos.filter((t) => t.completed);
   const pendingTodayIds = new Set(pendingToday.map((t) => String(t.id)));
   const overdue = activeTodos.filter(
-    (t) =>
-      !t.completed &&
-      t.dateScheduled &&
-      t.dateScheduled < dateKey &&
-      !pendingTodayIds.has(String(t.id)),
+    (t) => {
+      if (t.completed || pendingTodayIds.has(String(t.id))) return false;
+      const sched = t.dateScheduled || (typeof t.startTime === 'string' && /^\d{4}-\d{2}-\d{2}/.test(t.startTime) ? t.startTime.slice(0, 10) : '');
+      return Boolean(sched && sched < dateKey);
+    },
   );
   const recentlyCompleted = activeTodos
     .filter((t) => t.completed)
@@ -304,8 +338,8 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
           ? 'BEHIND'
           : 'CRITICAL_DEFICIT';
 
-  // 3. Syllabus Summary
-  const syllabusSummary = summarizeSyllabus(input.syllabus);
+  // 3. Syllabus Summary (includes Biology for NEET)
+  const syllabusSummary = summarizeSyllabus(input.syllabus, input.targetExam);
 
   // 4. Tracker 360 Backlog Summary
   const backlogTasks = activeTodos.filter((t) => t.isBacklogTask);
@@ -360,22 +394,25 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
     input.targetExam ? `TARGET EXAM: ${input.targetExam}` : null,
   ].filter(Boolean);
   const profileSuffix = profileParts.length > 0 ? ` | ${profileParts.join(' | ')}` : '';
+  const safePlayerName = sanitizePromptField(input.playerName || 'Aspirant', 60) || 'Aspirant';
   const lines: string[] = [
-    `DATE: ${dateKey} | STUDENT: ${input.playerName || 'Aspirant'} | RANK: ${rankInfo.title} (Level ${input.level || 1})${profileSuffix}`,
+    `DATE: ${dateKey} | STUDENT: ${safePlayerName} | RANK: ${rankInfo.title} (Level ${Math.min(100, input.level || 1)})${profileSuffix}`,
     `XP: ${totalXp.toLocaleString()} / ${totalXpGoal.toLocaleString()} (${goalCompletionPct}%) | XP TODAY: +${Math.round(input.xpGainedToday || 0)} | DAILY TARGET: ${input.dailyTarget} | STREAK: ${input.streakDays} days`,
     `TODAY: Study ${Number(input.hoursStudiedToday || 0).toFixed(2)}h | Sleep ${effectiveSleep}h | Screen ${effectiveScreen}h | Total Questions Solved: ${input.questionsSolved} | Overall Accuracy: ${Math.round(input.accuracy || 0)}%`,
     '',
     '--- RACE POSITION & EXAM COUNTDOWN ---',
     `Target Exam Date: ${targetDate} (${daysRemaining} days left) | Journey Start: ${input.appStartDate || 'Unset'}`,
-    `Required Daily Study Pace: ${requiredDailyHours}h/day | Actual 7-Day Avg Pace: ${avgDailyHours7d}h/day | Pace Gap: ${paceGapHoursPerDay >= 0 ? '+' : ''}${paceGapHoursPerDay}h/day (${paceStatus})`,
+    xpRemaining <= 0
+      ? `Required Daily Study Pace: 0h/day (Goal Achieved / Maintenance Mode) | Actual 7-Day Avg Pace: ${avgDailyHours7d}h/day`
+      : `Required Daily Study Pace: ${requiredDailyHours}h/day | Actual 7-Day Avg Pace: ${avgDailyHours7d}h/day | Pace Gap: ${paceGapHoursPerDay >= 0 ? '+' : ''}${paceGapHoursPerDay}h/day (${paceStatus})`,
     `XP Remaining to Goal: ${xpRemaining.toLocaleString()} XP`,
     '',
     '--- 14-STAGE DETERMINISTIC COGNITIVE ENGINE TELEMETRY (80+ SIGNALS) ---',
     `Multi-State Classification: Performance=${exp.states.performance}, Trend=${exp.states.trend}, Planning=${exp.states.planning}, Practice=${exp.states.practice}, Recovery=${exp.states.recovery}, Screen=${exp.states.screen}, StreakJustBroke=${exp.states.streakContext.justBroke}`,
-    `Severity Axes (0-100): Overall=${exp.severity.overall}, Perf=${exp.severity.axes.performance}, Trend=${exp.severity.axes.trend}, Recovery=${exp.severity.axes.recovery}, Screen=${exp.severity.axes.screen}, Planning=${exp.severity.axes.planning}, Practice=${exp.severity.axes.practice} | HealthCritical=${exp.severity.isHealthCritical}`,
-    `Priority Resolution: Primary=${exp.priority.primaryFocus}, Secondary=${exp.priority.secondaryFocus || 'none'} | Reason: ${exp.priority.reason}`,
-    `Baseline (dataPoints=${exp.baseline.dataPoints}, conf=${exp.baseline.confidence}): AvgHours=${exp.baseline.avgHours}h, AvgSleep=${exp.baseline.avgSleep}h, AvgScreen=${exp.baseline.avgScreen}h, AvgCompletion=${exp.baseline.avgCompletionRate}%`,
-    `Derived Today: Questions=${exp.derivedMetrics.totalQuestions}, Correct=${exp.derivedMetrics.totalCorrect}, Acc=${exp.derivedMetrics.accuracyOverall}%, Output/hr=${exp.derivedMetrics.outputPerHour}, LectureRatio=${exp.derivedMetrics.lectureRatio}%, PracticeRatio=${exp.derivedMetrics.practiceRatio}%, TaskCompletion=${exp.derivedMetrics.taskCompletionRate}%, HighPriorityCompletion=${exp.derivedMetrics.highPriorityCompletionRate}%, WeakestSubject=${exp.derivedMetrics.weakestSubject || 'none'}, NeglectedSubjects=${exp.derivedMetrics.neglectedSubjects.join(', ') || 'none'}`,
+    `Severity Axes (0-10): Overall=${exp.severity.overall}, Perf=${exp.severity.axes.performance}, Trend=${exp.severity.axes.trend}, Recovery=${exp.severity.axes.recovery}, Screen=${exp.severity.axes.screen}, Planning=${exp.severity.axes.planning}, Practice=${exp.severity.axes.practice} | HealthCritical=${exp.severity.isHealthCritical}`,
+    `Priority Resolution: Primary=${exp.priority.primaryFocus}, Secondary=${exp.priority.secondaryFocus || 'none'} | Reason: ${sanitizePromptField(exp.priority.reason, 180)}`,
+    `Baseline (dataPoints=${exp.baseline.dataPoints}, conf=${exp.baseline.confidence}): AvgHours=${exp.baseline.avgHours}h, AvgSleep=${exp.baseline.avgSleep}h, AvgScreen=${exp.baseline.avgScreen}h, AvgCompletion=${fmtPct(exp.baseline.avgCompletionRate)}`,
+    `Derived Today: Questions=${exp.derivedMetrics.totalQuestions}, Correct=${exp.derivedMetrics.totalCorrect}, Acc=${Math.round(exp.derivedMetrics.accuracyOverall)}%, Output/hr=${exp.derivedMetrics.outputPerHour}, LectureRatio=${fmtPct(exp.derivedMetrics.lectureRatio)}, PracticeRatio=${fmtPct(exp.derivedMetrics.practiceRatio)}, TaskCompletion=${fmtPct(exp.derivedMetrics.taskCompletionRate)}, HighPriorityCompletion=${fmtPct(exp.derivedMetrics.highPriorityCompletionRate)}, WeakestSubject=${exp.derivedMetrics.weakestSubject || 'none'}, NeglectedSubjects=${exp.derivedMetrics.neglectedSubjects.join(', ') || 'none'}`,
     `Temporal Trends: HoursSlope=${exp.trends.hoursSlope} (${exp.trends.hoursDirection}, ${exp.trends.consecutiveTrendDays}d), SleepDebt7d=${exp.trends.sleepDebt7d}h, ScreenEscalating=${exp.trends.screenEscalating}, Volatility=${exp.trends.hoursVolatility}`,
   ];
 
@@ -416,7 +453,7 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
       pendingToday.length > 0
         ? pendingToday
             .slice(0, 12)
-            .map((t) => `[${t.priority || 'Med'}${t.subject ? `/${t.subject}` : ''}${t.startTime ? ` @${t.startTime}` : ''}] ${t.text}`)
+            .map((t) => `[${t.priority || 'Med'}${t.subject ? `/${t.subject}` : ''}${t.startTime ? ` @${t.startTime}` : ''}] ${sanitizePromptField(t.text)}`)
             .join(' | ')
         : 'None'
     }`,
@@ -424,7 +461,7 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
   lines.push(
     `Completed Today (${completedToday.length}): ${
       completedToday.length > 0
-        ? completedToday.slice(0, 10).map((t) => `${t.text} (+${t.xpReward} XP)`).join(' | ')
+        ? completedToday.slice(0, 10).map((t) => `${sanitizePromptField(t.text)} (+${t.xpReward} XP)`).join(' | ')
         : 'None yet'
     }`,
   );
@@ -432,7 +469,7 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
     lines.push(
       `Overdue Tasks (${overdue.length}): ${overdue
         .slice(0, 8)
-        .map((t) => `[due ${t.dateScheduled}] ${t.text}`)
+        .map((t) => `[due ${t.dateScheduled || String(t.startTime || '').slice(0, 10)}] ${sanitizePromptField(t.text)}`)
         .join(' | ')}`,
     );
   }
@@ -440,7 +477,7 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
     lines.push(
       `Recently Completed (${recentlyCompleted.length}): ${recentlyCompleted
         .slice(0, 8)
-        .map((t) => `${t.text}${t.completedDate ? ` (${t.completedDate})` : ''}`)
+        .map((t) => `${sanitizePromptField(t.text)}${t.completedDate ? ` (${t.completedDate})` : ''}`)
         .join(' | ')}`,
     );
   }

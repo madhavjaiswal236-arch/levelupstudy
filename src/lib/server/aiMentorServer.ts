@@ -271,7 +271,7 @@ export function isAllowedGeminiModel(name: unknown): boolean {
 
 export function sanitizePromptDelimiterTags(text: string): string {
   return String(text || '').replace(
-    /<\s*(\/?)\s*(student_telemetry|student_focus|system_prompt|system)\s*>/gi,
+    /<\s*(\/?)\s*(student_telemetry|student_focus|system_prompt|system_rules|user_message|system)\b[^>]*>/gi,
     '[$1$2]',
   );
 }

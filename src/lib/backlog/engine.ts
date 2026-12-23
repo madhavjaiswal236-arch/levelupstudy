@@ -79,7 +79,7 @@ export function calculateMetrics(
   subjects.forEach(subject => {
     subject.chapters.forEach(chap => {
       const rawLecs = chap.selectedLectures && chap.selectedLectures.length > 0
-        ? chap.selectedLectures.length
+        ? new Set(chap.selectedLectures.filter((n) => Number.isFinite(Number(n)))).size
         : Math.max(0, Math.floor(finiteOr(chap.lecturesRemaining, 0)));
       const lecs = Math.min(MAX_LECTURES_PER_CHAPTER, Math.max(0, rawLecs));
       const dur = Math.min(480, Math.max(15, finiteOr(chap.lectureDurationMinutes, 120)));
@@ -235,15 +235,15 @@ export function generateRoadmap(plan: BacklogPlan): RoadmapDay[] {
     const subTasks: InternalTaskItem[] = [];
 
     sortedChapters.forEach(chap => {
-      const rawLectureList = (chap.selectedLectures && chap.selectedLectures.length > 0)
-        ? [...chap.selectedLectures].filter((n) => Number.isFinite(Number(n))).sort((a, b) => a - b)
+      const rawLectureList: number[] = (chap.selectedLectures && chap.selectedLectures.length > 0)
+        ? Array.from(new Set(chap.selectedLectures.map((n) => Number(n)).filter((n) => Number.isFinite(n)))).sort((a, b) => a - b)
         : ((chap as any).lectures && Array.isArray((chap as any).lectures) && (chap as any).lectures.length > 0)
-        ? [...(chap as any).lectures].filter((n: any) => Number.isFinite(Number(n))).sort((a: number, b: number) => a - b)
+        ? Array.from(new Set<number>((chap as any).lectures.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n)))).sort((a: number, b: number) => a - b)
         : Array.from(
             { length: Math.min(MAX_LECTURES_PER_CHAPTER, Math.max(0, Math.floor(finiteOr(chap.lecturesRemaining, 0)))) },
             (_, i) => i + 1
           );
-      const lectureList = rawLectureList.slice(0, MAX_LECTURES_PER_CHAPTER);
+      const lectureList: number[] = rawLectureList.slice(0, MAX_LECTURES_PER_CHAPTER);
 
       const lecs = lectureList.length;
       const lecDur = Math.min(480, Math.max(15, Math.round(finiteOr(chap.lectureDurationMinutes, 120))));
@@ -518,14 +518,22 @@ export function generateRoadmap(plan: BacklogPlan): RoadmapDay[] {
 export function generateTodosFromRoadmap(
   roadmap: RoadmapDay[],
   planId: string,
-  _studyBlockStart?: string,
+  studyBlockStart?: string,
   _studyBlockEnd?: string
 ): Todo[] {
   const todos: Todo[] = [];
   const BREAK_MINUTES = 15; // 15-minute break between consecutive tasks
 
+  let defaultStartMins = 9 * 60; // Day starts at 09:00 AM by default
+  if (studyBlockStart && /^\d{1,2}:\d{2}$/.test(studyBlockStart.trim())) {
+    const [sh, sm] = studyBlockStart.trim().split(':').map(Number);
+    if (Number.isFinite(sh) && Number.isFinite(sm) && sh >= 0 && sh <= 23 && sm >= 0 && sm <= 59) {
+      defaultStartMins = sh * 60 + sm;
+    }
+  }
+
   roadmap.forEach(day => {
-    let currentStartMins = 9 * 60; // Day starts at 09:00 AM (540 minutes from midnight)
+    let currentStartMins = defaultStartMins;
 
     day.tasks.forEach((task) => {
       const duration = Math.max(15, Math.round(task.durationMinutes || 120));

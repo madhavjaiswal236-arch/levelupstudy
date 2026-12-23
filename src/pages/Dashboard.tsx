@@ -1057,7 +1057,7 @@ const Dashboard = React.memo(function Dashboard() {
     const studySlot = calculateNextAvailableStudySlot(
       targetDate,
       durationMinutes,
-      todos,
+      todosRef.current,
       activeBlock.start,
       activeBlock.end
     );
@@ -1223,7 +1223,7 @@ const Dashboard = React.memo(function Dashboard() {
         : calculateNextAvailableStudySlot(
             targetDate,
             durationMinutes,
-            todos,
+            todosRef.current,
             activeBlock.start,
             activeBlock.end
           );
@@ -1233,7 +1233,7 @@ const Dashboard = React.memo(function Dashboard() {
         durationMinutes,
         task.type || "Lecture",
         false,
-        todos,
+        todosRef.current,
         new Date(studySlot.startTime),
         new Date(studySlot.endTime)
       );
@@ -2119,7 +2119,8 @@ const Dashboard = React.memo(function Dashboard() {
 
       {/* Boss Day Banner */}
       <AnimatePresence>
-        {lastBossDayDate === new Date().toDateString() &&
+        {Boolean(lastBossDayDate) &&
+          isSameLogicalDay(lastBossDayDate, getLogicalDate()) &&
           bossDayTargetXp &&
           !bossDayCompleted && (
             <motion.div
@@ -2502,7 +2503,7 @@ const Dashboard = React.memo(function Dashboard() {
                       LVL {level}
                     </span>
                     <span className="text-sm md:text-xs font-mono dark:text-cyan-400 text-cyan-700 mt-2 font-bold tracking-widest">
-                      {level === 100
+                      {level >= 100
                         ? "MAX"
                         : `${xpInCurrentLevel} / ${xpNeededForNextLevel}`}
                     </span>

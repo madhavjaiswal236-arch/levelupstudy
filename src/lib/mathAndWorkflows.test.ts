@@ -42,7 +42,7 @@ describe("XP & Level Curve Mathematical Bijection", () => {
     expect(getXpForLevel(5, -100)).toBeGreaterThan(0);
     expect(getLevelFromXp(NaN, 0)).toBe(1);
     expect(getLevelFromXp(-500, 800000)).toBe(1);
-    expect(getLevelFromXp(Infinity, 800000)).toBe(1);
+    expect(getLevelFromXp(Infinity, 800000)).toBe(100);
     expect(getLevelProgress(NaN, NaN, 0)).toBe(0);
     expect(getLevelProgress(999999999, 100, 800000)).toBe(100);
   });

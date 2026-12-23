@@ -1,4 +1,11 @@
+import { getActiveStorageNamespace } from '@/lib/utils';
+
 export const AI_CHAT_THREADS_STORAGE = 'levelup_ai_chat_threads_v1';
+
+export function getScopedChatThreadsKey(uid?: string | null): string {
+  const ns = uid && /^[A-Za-z0-9_-]{3,128}$/.test(uid) ? uid : getActiveStorageNamespace();
+  return ns && ns !== 'guest' ? `${AI_CHAT_THREADS_STORAGE}_${ns}` : AI_CHAT_THREADS_STORAGE;
+}
 
 export interface AiChatMessage {
   id: string;
@@ -29,10 +36,26 @@ export function deriveThreadTitle(firstPrompt: string): string {
   return cleaned.length > 44 ? `${cleaned.slice(0, 44).trim()}…` : cleaned;
 }
 
-export function loadChatThreads(): AiChatThread[] {
+function isValidChatMessage(m: any): m is AiChatMessage {
+  return Boolean(
+    m &&
+      typeof m === 'object' &&
+      typeof m.id === 'string' &&
+      (m.role === 'user' || m.role === 'model') &&
+      typeof m.content === 'string' &&
+      m.content.trim().length > 0 &&
+      typeof m.createdAt === 'number' &&
+      Number.isFinite(m.createdAt),
+  );
+}
+
+const MAX_THREAD_JSON_BYTES = 460 * 1024;
+
+export function loadChatThreads(uid?: string | null): AiChatThread[] {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return [];
-    const raw = window.localStorage.getItem(AI_CHAT_THREADS_STORAGE);
+    const scopedKey = getScopedChatThreadsKey(uid);
+    const raw = window.localStorage.getItem(scopedKey);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -44,6 +67,10 @@ export function loadChatThreads(): AiChatThread[] {
           typeof t.title === 'string' &&
           Array.isArray(t.messages),
       )
+      .map((t: any) => ({
+        ...t,
+        messages: t.messages.filter(isValidChatMessage).slice(-MAX_MESSAGES_PER_THREAD),
+      }))
       .sort((a: AiChatThread, b: AiChatThread) => (b.updatedAt || 0) - (a.updatedAt || 0))
       .slice(0, MAX_THREADS);
   } catch {
@@ -51,24 +78,37 @@ export function loadChatThreads(): AiChatThread[] {
   }
 }
 
-export function saveChatThreads(threads: AiChatThread[]): void {
+export function saveChatThreads(threads: AiChatThread[], uid?: string | null): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
-    const bounded = threads
+    const scopedKey = getScopedChatThreadsKey(uid);
+    let bounded = threads
       .slice(0, MAX_THREADS)
       .map((t) => ({
         ...t,
-        messages: t.messages.slice(-MAX_MESSAGES_PER_THREAD),
+        messages: t.messages.filter(isValidChatMessage).slice(-MAX_MESSAGES_PER_THREAD),
       }));
-    window.localStorage.setItem(AI_CHAT_THREADS_STORAGE, JSON.stringify(bounded));
+    let serialized = JSON.stringify(bounded);
+    while (serialized.length > MAX_THREAD_JSON_BYTES && bounded.length > 0) {
+      if (bounded[0].messages.length > 20) {
+        bounded = bounded.map((t, idx) =>
+          idx === 0 ? { ...t, messages: t.messages.slice(-Math.max(10, t.messages.length - 10)) } : t,
+        );
+      } else {
+        bounded = bounded.slice(0, -1);
+      }
+      serialized = JSON.stringify(bounded);
+    }
+    window.localStorage.setItem(scopedKey, serialized);
   } catch {
     // If localStorage is tight, prune oldest threads and retry once
     try {
+      const scopedKey = getScopedChatThreadsKey(uid);
       const pruned = threads.slice(0, 10).map((t) => ({
         ...t,
-        messages: t.messages.slice(-40),
+        messages: t.messages.filter(isValidChatMessage).slice(-40),
       }));
-      window.localStorage.setItem(AI_CHAT_THREADS_STORAGE, JSON.stringify(pruned));
+      window.localStorage.setItem(scopedKey, JSON.stringify(pruned));
     } catch {
       // ignore
     }
@@ -169,10 +209,13 @@ export function deleteChatThread(threads: AiChatThread[], threadId: string): AiC
   return next;
 }
 
-export function clearAllChatThreads(): AiChatThread[] {
+export function clearAllChatThreads(uid?: string | null): AiChatThread[] {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.removeItem(AI_CHAT_THREADS_STORAGE);
+      window.localStorage.removeItem(getScopedChatThreadsKey(uid));
+      if (!uid) {
+        window.localStorage.removeItem(AI_CHAT_THREADS_STORAGE);
+      }
     }
   } catch {
     // ignore

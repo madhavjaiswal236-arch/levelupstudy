@@ -86,7 +86,16 @@ export function openRefreshToken(cookieValue: string, secretMaterial: string): s
     const iv = Buffer.from(parts[1], 'base64url');
     const authTag = Buffer.from(parts[2], 'base64url');
     const ciphertext = Buffer.from(parts[3], 'base64url');
-    if (iv.length !== 12 || authTag.length !== 16 || ciphertext.length === 0) return null;
+    if (
+      iv.length !== 12 ||
+      authTag.length !== 16 ||
+      ciphertext.length === 0 ||
+      iv.toString('base64url') !== parts[1] ||
+      authTag.toString('base64url') !== parts[2] ||
+      ciphertext.toString('base64url') !== parts[3]
+    ) {
+      return null;
+    }
 
     const key = deriveCookieKey(secretMaterial);
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);

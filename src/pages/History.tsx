@@ -73,11 +73,12 @@ const History = React.memo(function History() {
  setExpandedArchiveDates(prev => prev.includes(dateStr) ? prev.filter(d => d !== dateStr) : [...prev, dateStr]);
  };
 
+ const isMaxLevel = level >= 100 || xp >= totalXpGoal;
  const currentLevelStartXp = getXpForLevel(level, totalXpGoal);
- const nextLevelStartXp = getXpForLevel(level + 1, totalXpGoal);
+ const nextLevelStartXp = getXpForLevel(Math.min(100, level + 1), totalXpGoal);
  const xpInCurrentLevel = Math.max(0, xp - currentLevelStartXp);
  const xpNeededForNextLevel = Math.max(1, nextLevelStartXp - currentLevelStartXp);
- const levelProgress = getLevelProgress(xp, level, totalXpGoal);
+ const levelProgress = isMaxLevel ? 100 : getLevelProgress(xp, level, totalXpGoal);
 
  const containerVariants = {
  hidden: { opacity: 0 },
@@ -139,8 +140,8 @@ const History = React.memo(function History() {
         const synth = generateDeterministicCoachReport({
           date: safeDate,
           hours: entry.hoursStudied || 0,
-          sleep: entry.sleepTime || 6.0,
-          screenTime: entry.screenTime || 2.0,
+          sleep: Number.isFinite(entry.sleepTime) ? entry.sleepTime : 0,
+          screenTime: Number.isFinite(entry.screenTime) ? entry.screenTime : 0,
           history: history,
           plannedTasks: entry.plannedTasks || [],
           practiceSessions: practiceSessions || [],
@@ -211,8 +212,19 @@ const History = React.memo(function History() {
  </motion.div> Momentum Meter
  </h3>
  <div className="flex justify-between items-end mb-2">
- <span className="text-2xl font-black dark:text-white text-slate-900">Level {level}</span>
- <span className="dark:text-slate-400 text-slate-600 font-mono text-sm">Next Rank: {xpInCurrentLevel} / {xpNeededForNextLevel} XP</span>
+ <span className="text-2xl font-black dark:text-white text-slate-900 flex items-center gap-2">
+ Level {Math.min(100, level)}
+ {isMaxLevel && (
+   <span className="text-[10px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/40">
+     MAX
+   </span>
+ )}
+ </span>
+ <span className="dark:text-slate-400 text-slate-600 font-mono text-sm">
+ {isMaxLevel
+   ? `MAX · Goal Achieved (${xp.toLocaleString()} XP)`
+   : `Next Rank: ${xpInCurrentLevel.toLocaleString()} / ${xpNeededForNextLevel.toLocaleString()} XP`}
+ </span>
  </div>
  <div className="h-3 w-full dark:bg-slate-900 bg-white rounded-full overflow-hidden shadow-md">
  <motion.div 
@@ -340,7 +352,7 @@ const History = React.memo(function History() {
  <div>
  <span className="text-sm dark:text-slate-400 text-slate-600 uppercase tracking-wider mb-2 block font-bold">Objectives Handled</span>
  <div className="space-y-2">
- {entry.completedTasks.map((task, tidx) => (
+ {(Array.isArray(entry.completedTasks) ? entry.completedTasks : []).map((task, tidx) => (
  <div 
  key={`task-${entry.date}-${task.id || tidx}`} 
  onClick={() => setSelectedTask(task === selectedTask ? null : task)}
@@ -557,13 +569,13 @@ const History = React.memo(function History() {
  <div>
  <span className="text-xs text-slate-500 uppercase mb-2 block font-bold">Tasks Completed</span>
  <div className="space-y-1">
- {entry.completedTasks.map((t, i) => (
+ {(Array.isArray(entry.completedTasks) ? entry.completedTasks : []).map((t, i) => (
  <div key={`${entry.date}-archive-task-${t.id || i}-${i}`} className="flex justify-between items-center text-xs py-1 border-b dark:border-slate-800 border-slate-200/50 last:border-0">
  <span className="dark:text-slate-300 text-slate-600 truncate max-w-[70%]">{t.text}</span>
  <span className="dark:text-cyan-400 text-cyan-700 font-mono">+{t.xpReward}</span>
  </div>
  ))}
- {entry.completedTasks.length === 0 && (
+ {(!Array.isArray(entry.completedTasks) || entry.completedTasks.length === 0) && (
  <span className="text-slate-600 text-xs italic">No specific tasks logged.</span>
  )}
  </div>

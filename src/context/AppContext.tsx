@@ -66,12 +66,14 @@ export interface Chapter {
   backlog: number;
   mastery: number;
   lastLectureNumber?: number;
+  awardedLectureNumbers?: number[];
 }
 
 export interface SyllabusData {
   Physics: Chapter[];
   Chemistry: Chapter[];
   Mathematics: Chapter[];
+  Biology?: Chapter[];
 }
 
 const defaultChapter = (name: string, tier: string): Chapter => ({
@@ -138,6 +140,26 @@ const initialSyllabusData: SyllabusData = {
     defaultChapter("Mathematical Induction", "C"),
     defaultChapter("Linear Inequalities", "C"),
     defaultChapter("Statistics", "C"),
+  ],
+  Biology: [
+    defaultChapter("The Living World", "C"),
+    defaultChapter("Biological Classification", "A"),
+    defaultChapter("Plant Kingdom", "A"),
+    defaultChapter("Animal Kingdom", "S"),
+    defaultChapter("Morphology of Flowering Plants", "A"),
+    defaultChapter("Anatomy of Flowering Plants", "A"),
+    defaultChapter("Cell: The Unit of Life", "S"),
+    defaultChapter("Biomolecules", "S"),
+    defaultChapter("Cell Cycle and Cell Division", "S"),
+    defaultChapter("Photosynthesis in Higher Plants", "A"),
+    defaultChapter("Respiration in Plants", "A"),
+    defaultChapter("Human Reproduction", "S"),
+    defaultChapter("Principles of Inheritance and Variation", "S"),
+    defaultChapter("Molecular Basis of Inheritance", "S"),
+    defaultChapter("Biotechnology: Principles and Processes", "S"),
+    defaultChapter("Human Health and Disease", "A"),
+    defaultChapter("Ecosystem", "B"),
+    defaultChapter("Biodiversity and Conservation", "B"),
   ],
 };
 
@@ -2933,9 +2955,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setXpGainedToday((prev) => {
       const safePrev = Number.isFinite(prev) && prev >= 0 ? prev : 0;
       const newXpGained = safePrev + roundedFinal;
-      // Check boss day completion
+      // Check boss day completion using normalized logical day comparison (handles YYYY-MM-DD & legacy toDateString)
       if (
-        state.lastBossDayDate === getLogicalDate().toDateString() &&
+        state.lastBossDayDate &&
+        isSameLogicalDay(state.lastBossDayDate, getLogicalDate()) &&
         state.bossDayTargetXp &&
         !state.bossDayCompleted &&
         newXpGained >= state.bossDayTargetXp
@@ -2951,6 +2974,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     return roundedFinal;
   }, [updateStreak, getStreakMultiplier, totalXpGoal, xp, level, saveStateToCloudNow]);
+
+  // Redeem Boss Day bonus exactly once when triggered
+  useEffect(() => {
+    if (!pendingBossDayBonus || bossDayCompleted) return;
+    setPendingBossDayBonus(false);
+    setBossDayCompleted(true);
+    const bonusXp = 1000;
+    const state = latestStateRef.current;
+    const rawGoal = state.totalXpGoal || totalXpGoal;
+    const goal = Number.isFinite(rawGoal) && rawGoal > 0 ? rawGoal : 800000;
+    const nextXp = (Number.isFinite(state.xp) ? state.xp : xp) + bonusXp;
+    const nextLevel = getLevelFromXp(nextXp, goal);
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      xp: nextXp,
+      level: nextLevel,
+      bossDayCompleted: true,
+    };
+    setXp(nextXp);
+    setLevel(nextLevel);
+    setXpGainedToday((prev) => (Number.isFinite(prev) ? prev : 0) + bonusXp);
+    queueMicrotask(() => {
+      saveStateToCloudNow({ xp: nextXp, level: nextLevel, bossDayCompleted: true });
+    });
+  }, [pendingBossDayBonus, bossDayCompleted, totalXpGoal, xp, saveStateToCloudNow]);
 
   const updateChapterStats = useCallback((
     subject: string,

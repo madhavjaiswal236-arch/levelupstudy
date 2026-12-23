@@ -474,12 +474,13 @@ class PayloadTooLargeError extends Error {
 }
 
 class BadRequestError extends Error {
-  statusCode = 400;
+  statusCode: number;
   code: string;
-  constructor(message = 'Invalid JSON request body', code = 'INVALID_JSON') {
+  constructor(message = 'Invalid JSON request body', code = 'INVALID_JSON', statusCode = 400) {
     super(message);
     this.name = 'BadRequestError';
     this.code = code;
+    this.statusCode = statusCode;
   }
 }
 
@@ -491,10 +492,11 @@ function assertPlainJsonObject(parsed: unknown): Record<string, any> {
 }
 
 function assertJsonContentType(req: IncomingMessage) {
+  const hasBody = Number(req.headers['content-length'] || 0) > 0 || Boolean(req.headers['transfer-encoding']);
   const rawCt = String(req.headers['content-type'] || '');
   const mediaType = rawCt.split(';')[0].trim().toLowerCase();
-  if (mediaType && mediaType !== 'application/json' && !mediaType.endsWith('+json')) {
-    throw new BadRequestError('Unsupported Content-Type; expected application/json.', 'UNSUPPORTED_CONTENT_TYPE');
+  if ((hasBody && !mediaType) || (mediaType && mediaType !== 'application/json' && !mediaType.endsWith('+json'))) {
+    throw new BadRequestError('Unsupported Content-Type; expected application/json.', 'UNSUPPORTED_CONTENT_TYPE', 415);
   }
 }
 
@@ -1008,7 +1010,13 @@ export default async function handler(
     const proto = rawProto.split(',')[0].trim() === 'http' ? 'http' : 'https';
 
     const isSecure = isSecureCookieContext(proto, host);
-    const parsedUrl = new URL(req.url || '/', `${proto}://${host}`);
+    let parsedUrl: URL;
+    try {
+      const safeHost = /^[a-zA-Z0-9.\-:[\]]+$/.test(host) ? host : 'levelupstudy.vercel.app';
+      parsedUrl = new URL(req.url || '/', `${proto}://${safeHost}`);
+    } catch {
+      return sendJson(res, 400, { code: 'INVALID_REQUEST_URL', error: 'Malformed request URL or host header.' });
+    }
     const pathname = parsedUrl.pathname.replace(/\/+$/, '') || '/';
 
     if (!originHeader && req.method === 'POST' && pathname.toLowerCase().startsWith('/api/auth/google/')) {
@@ -1369,7 +1377,13 @@ export default async function handler(
       const redirectUri = typeof body.redirect_uri === 'string' && body.redirect_uri ? body.redirect_uri : 'postmessage';
       const clientId = typeof body.client_id === 'string' ? body.client_id.trim() : undefined;
       const codeVerifier = typeof body.code_verifier === 'string' ? body.code_verifier.trim() : '';
-      const isNativeCapacitor = body.client_platform === 'capacitor';
+      const hasBrowserOriginHeaders = Boolean(req.headers.origin || req.headers.referer);
+      const configuredNativeSecret = String(process.env.NATIVE_CLIENT_SECRET || '').trim();
+      const providedNativeSecret = String(req.headers['x-native-client-secret'] || '').trim();
+      const isNativeCapacitor =
+        Boolean(configuredNativeSecret) &&
+        !hasBrowserOriginHeaders &&
+        providedNativeSecret === configuredNativeSecret;
 
       if (!code) {
         return sendJson(res, 400, { error: 'Missing or invalid authorization code' });
