@@ -20,6 +20,9 @@ export function canOfferStudyTask(
   baseline: number,
   tier: SleepTier,
 ): boolean {
+  if (!Number.isFinite(hours) || hours < 0 || !Number.isFinite(baseline) || baseline < 0) {
+    return false;
+  }
   if (tier === "GREEN") return true;
   if (tier === "AMBER") return hours <= baseline;
   if (tier === "RED") return hours <= 0.5 * baseline;

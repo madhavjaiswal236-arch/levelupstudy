@@ -89,21 +89,24 @@ export function calculateMetrics(
       if (chap.practice?.enabled) {
         const qCount = Math.min(MAX_QUESTIONS_PER_CHAPTER, Math.max(0, Math.floor(finiteOr(chap.practice.questionCount, 0))));
         totalPracticeQuestions += qCount;
-        const minsPerQ = Math.min(30, Math.max(0.25, finiteOr(chap.practice.estimatedMinutesPerQuestion, 2)));
-        const customDur = chap.practice.customDurationMinutes ? finiteOr(chap.practice.customDurationMinutes, 0) : 0;
-        const pMins = Math.round(customDur > 0 ? Math.min(6000, customDur) : qCount * minsPerQ);
-        totalPracticeMinutes += pMins;
+        if (qCount > 0) {
+          const minsPerQ = Math.min(30, Math.max(0.25, finiteOr(chap.practice.estimatedMinutesPerQuestion, 2)));
+          const customDur = chap.practice.customDurationMinutes ? Math.min(6000, Math.max(0, finiteOr(chap.practice.customDurationMinutes, 0))) : 0;
+          const pMins = Math.max(15, Math.round(customDur || qCount * minsPerQ));
+          totalPracticeMinutes += pMins;
+        }
       }
 
       if (settings.revisionEnabled && lecs > 0) {
         const revEvery = Math.max(1, Math.floor(finiteOr(settings.revisionAfterEveryNLectures, 6)));
-        const revDur = Math.min(240, Math.max(15, finiteOr(settings.revisionDurationMinutes, 45)));
-        const revSessions = Math.max(1, Math.floor(lecs / revEvery));
+        const revDur = Math.min(240, Math.max(15, Math.round(finiteOr(settings.revisionDurationMinutes, 45))));
+        const interimRevs = lecs > 1 ? Math.floor((lecs - 1) / revEvery) : 0;
+        const revSessions = interimRevs + 1; // interim revisions + 1 final full-chapter revision
         totalRevisionMinutes += revSessions * revDur;
       }
 
       if (settings.testEnabled && settings.testAfterChapterCompletion && lecs > 0) {
-        totalTestMinutes += Math.min(360, Math.max(15, finiteOr(settings.testDurationMinutes, 90)));
+        totalTestMinutes += Math.min(360, Math.max(15, Math.round(finiteOr(settings.testDurationMinutes, 90))));
       }
     });
   });
@@ -262,9 +265,10 @@ export function generateRoadmap(plan: BacklogPlan): RoadmapDay[] {
 
       const revEvery = Math.max(1, Math.floor(finiteOr(settings.revisionAfterEveryNLectures, 6)));
       const revDuration = Math.min(240, Math.max(15, Math.round(finiteOr(settings.revisionDurationMinutes, 45))));
-      const splitPractice = practiceEnabled && lecs >= 6 && clampedQuestions >= 2;
+      const testDuration = Math.min(360, Math.max(15, Math.round(finiteOr(settings.testDurationMinutes, 90))));
+      const splitPractice = practiceEnabled && lecs >= 6 && clampedQuestions >= 2 && totalPracticeMins >= 30;
       const midQuestions = splitPractice ? Math.max(1, Math.round(clampedQuestions * 0.45)) : 0;
-      const midPracticeMins = splitPractice ? Math.max(15, Math.round(totalPracticeMins * 0.45)) : 0;
+      const midPracticeMins = splitPractice ? Math.max(15, Math.min(totalPracticeMins - 15, Math.round(totalPracticeMins * 0.45))) : 0;
 
       // Group lectures and practice smartly
       lectureList.forEach((lecNum, idx) => {
@@ -337,7 +341,7 @@ export function generateRoadmap(plan: BacklogPlan): RoadmapDay[] {
           subject: sub.name,
           chapter: chap.name,
           chapterId: chap.id,
-          durationMinutes: settings.revisionDurationMinutes || 45
+          durationMinutes: revDuration
         });
       }
 
@@ -350,7 +354,7 @@ export function generateRoadmap(plan: BacklogPlan): RoadmapDay[] {
           subject: sub.name,
           chapter: chap.name,
           chapterId: chap.id,
-          durationMinutes: settings.testDurationMinutes || 90
+          durationMinutes: testDuration
         });
       }
     });
@@ -645,7 +649,9 @@ export function reconstructPlanFromTodos(todos: Todo[]): BacklogPlan | null {
       subjectsMap[subName] = new Map();
     }
     const chapName = t.chapter || 'Backlog Chapter';
-    const chapId = t.backlogChapterId || `chap_${chapName.toLowerCase().replace(/\s+/g, '_')}`;
+    const chapId =
+      t.backlogChapterId ||
+      `chap_${subName.toLowerCase().replace(/\s+/g, '_')}_${chapName.toLowerCase().replace(/\s+/g, '_')}`;
 
     const map = subjectsMap[subName];
     if (!map.has(chapName)) {

@@ -82,24 +82,12 @@ export function saveChatThreads(threads: AiChatThread[], uid?: string | null): v
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
     const scopedKey = getScopedChatThreadsKey(uid);
-    let bounded = threads
-      .slice(0, MAX_THREADS)
-      .map((t) => ({
-        ...t,
-        messages: t.messages.filter(isValidChatMessage).slice(-MAX_MESSAGES_PER_THREAD),
-      }));
-    let serialized = JSON.stringify(bounded);
-    while (serialized.length > MAX_THREAD_JSON_BYTES && bounded.length > 0) {
-      if (bounded[0].messages.length > 20) {
-        bounded = bounded.map((t, idx) =>
-          idx === 0 ? { ...t, messages: t.messages.slice(-Math.max(10, t.messages.length - 10)) } : t,
-        );
-      } else {
-        bounded = bounded.slice(0, -1);
-      }
-      serialized = JSON.stringify(bounded);
-    }
-    window.localStorage.setItem(scopedKey, serialized);
+    const validThreads = threads.map((t) => ({
+      ...t,
+      messages: t.messages.filter(isValidChatMessage),
+    }));
+    const bounded = pruneThreadsToByteCap(validThreads);
+    window.localStorage.setItem(scopedKey, JSON.stringify(bounded));
   } catch {
     // If localStorage is tight, prune oldest threads and retry once
     try {
@@ -124,6 +112,37 @@ export function createNewThread(initialTitle = 'New Mentor Session'): AiChatThre
     updatedAt: now,
     messages: [],
   };
+}
+
+function pruneThreadsToByteCap(threads: AiChatThread[]): AiChatThread[] {
+  let bounded = threads
+    .slice(0, MAX_THREADS)
+    .map((t) => ({
+      ...t,
+      messages: t.messages.slice(-MAX_MESSAGES_PER_THREAD),
+    }));
+  let serialized = JSON.stringify(bounded);
+  while (serialized.length > MAX_THREAD_JSON_BYTES && bounded.length > 0) {
+    const largestIdx = bounded.reduce(
+      (best, t, idx) => (t.messages.length > bounded[best].messages.length ? idx : best),
+      0,
+    );
+    if (bounded[largestIdx].messages.length > 10) {
+      bounded = bounded.map((t, idx) =>
+        idx === largestIdx
+          ? { ...t, messages: t.messages.slice(-Math.max(10, t.messages.length - 10)) }
+          : t,
+      );
+    } else if (bounded.length > 1) {
+      bounded = bounded.slice(0, -1);
+    } else if (bounded[0].messages.length > 1) {
+      bounded = [{ ...bounded[0], messages: bounded[0].messages.slice(1) }];
+    } else {
+      break;
+    }
+    serialized = JSON.stringify(bounded);
+  }
+  return bounded;
 }
 
 export function appendMessagePure(
@@ -158,7 +177,7 @@ export function appendMessagePure(
   });
 
   updated.sort((a, b) => b.updatedAt - a.updatedAt);
-  return updated.slice(0, MAX_THREADS);
+  return pruneThreadsToByteCap(updated);
 }
 
 export function appendMessageToThread(

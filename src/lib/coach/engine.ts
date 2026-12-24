@@ -340,8 +340,8 @@ export function generateDeterministicDynamicInsight(data: {
     const hours = typeof yStats.hours === "number" ? yStats.hours : 0;
     const sleep = typeof yStats.sleep === "number" ? yStats.sleep : 7.0;
     const screen = typeof yStats.screenTime === "number" ? yStats.screenTime : 2.0;
-    const questions = yStats.questions ?? (data.questionsSolved && data.questionsSolved > 0 ? data.questionsSolved : undefined);
-    const accuracy = yStats.accuracy ?? (data.accuracy && data.accuracy > 0 ? data.accuracy : undefined);
+    const questions = typeof yStats.questions === "number" && Number.isFinite(yStats.questions) ? yStats.questions : undefined;
+    const accuracy = typeof yStats.accuracy === "number" && Number.isFinite(yStats.accuracy) ? yStats.accuracy : undefined;
 
     // 1. Accuracy & Error Diagnostics (Critical for JEE Aspirants)
     if (questions && questions >= 15 && accuracy !== undefined) {

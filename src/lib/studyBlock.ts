@@ -9,7 +9,7 @@
 import type { Todo } from "../context/AppContext";
 import type { StudentScheduleProfile } from "./coach/student-model/profile";
 import type { BacklogPlan } from "./backlog/types";
-import { getActiveBacklogPlanKey, getActiveScheduleProfileKey } from "./utils";
+import { getActiveBacklogPlanKey, getActiveScheduleProfileKey, getLocalDateString } from "./utils";
 
 export interface StudyBlockWindow {
   start: string; // "HH:mm" e.g. "23:00"
@@ -157,6 +157,19 @@ export function sanitizeAndHealTodos<T extends Record<string, any>>(rawList: T[]
   });
 }
 
+function parseTimeHHMM(raw: string | undefined, fallbackH: number, fallbackM: number): { h: number; m: number; formatted: string } {
+  const match = String(raw || "").trim().match(/^(\d{1,2}):(\d{1,2})/);
+  const parsedH = match ? parseInt(match[1], 10) : NaN;
+  const parsedM = match ? parseInt(match[2], 10) : NaN;
+  const h = Number.isFinite(parsedH) && parsedH >= 0 && parsedH <= 23 ? parsedH : fallbackH;
+  const m = Number.isFinite(parsedM) && parsedM >= 0 && parsedM <= 59 ? parsedM : fallbackM;
+  return {
+    h,
+    m,
+    formatted: `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`,
+  };
+}
+
 /**
  * Resolves the active study block configuration from scheduleProfile, backlogPlan, or local storage.
  */
@@ -164,46 +177,45 @@ export function getActiveStudyBlock(
   scheduleProfile?: StudentScheduleProfile | null,
   backlogPlan?: BacklogPlan | null
 ): StudyBlockWindow {
-  let startStr =
-    scheduleProfile?.studyBlockStart ||
-    backlogPlan?.settings?.studyBlockStart;
-  let endStr =
-    scheduleProfile?.studyBlockEnd ||
-    backlogPlan?.settings?.studyBlockEnd;
+  let startStr = scheduleProfile?.studyBlockStart || undefined;
+  let endStr = scheduleProfile?.studyBlockEnd || undefined;
+
+  if (!startStr && backlogPlan?.settings?.studyBlockStart) {
+    startStr = backlogPlan.settings.studyBlockStart;
+  }
+  if (!endStr && backlogPlan?.settings?.studyBlockEnd) {
+    endStr = backlogPlan.settings.studyBlockEnd;
+  }
 
   if (!startStr || !endStr) {
     if (typeof window !== "undefined") {
       try {
-        const savedProfile = localStorage.getItem(getActiveScheduleProfileKey()) || localStorage.getItem("LEVELUP_SCHEDULE_PROFILE");
+        const savedProfile =
+          localStorage.getItem(getActiveScheduleProfileKey()) ||
+          localStorage.getItem("LEVELUP_SCHEDULE_PROFILE");
         if (savedProfile) {
           const parsed = JSON.parse(savedProfile);
-          if (parsed.studyBlockStart) startStr = parsed.studyBlockStart;
-          if (parsed.studyBlockEnd) endStr = parsed.studyBlockEnd;
+          if (!startStr && parsed?.studyBlockStart) startStr = parsed.studyBlockStart;
+          if (!endStr && parsed?.studyBlockEnd) endStr = parsed.studyBlockEnd;
         }
         if (!startStr || !endStr) {
           const savedPlan = localStorage.getItem(getActiveBacklogPlanKey());
           if (savedPlan) {
             const parsed = JSON.parse(savedPlan);
-            if (parsed.settings?.studyBlockStart) startStr = parsed.settings.studyBlockStart;
-            if (parsed.settings?.studyBlockEnd) endStr = parsed.settings.studyBlockEnd;
+            if (!startStr && parsed?.settings?.studyBlockStart) startStr = parsed.settings.studyBlockStart;
+            if (!endStr && parsed?.settings?.studyBlockEnd) endStr = parsed.settings.studyBlockEnd;
           }
         }
       } catch {}
     }
   }
 
-  const finalStart = startStr || "06:00";
-  const finalEnd = endStr || "22:00";
-
-  let sHour = parseInt(finalStart.split(":")[0], 10);
-  let sMin = parseInt(finalStart.split(":")[1] || "0", 10);
-  let eHour = parseInt(finalEnd.split(":")[0], 10);
-  let eMin = parseInt(finalEnd.split(":")[1] || "0", 10);
-
-  if (isNaN(sHour)) sHour = 6;
-  if (isNaN(sMin)) sMin = 0;
-  if (isNaN(eHour)) eHour = 22;
-  if (isNaN(eMin)) eMin = 0;
+  const parsedStart = parseTimeHHMM(startStr, 6, 0);
+  const parsedEnd = parseTimeHHMM(endStr, 22, 0);
+  const sHour = parsedStart.h;
+  const sMin = parsedStart.m;
+  const eHour = parsedEnd.h;
+  const eMin = parsedEnd.m;
 
   const startTotalMins = sHour * 60 + sMin;
   let endTotalMins = eHour * 60 + eMin;
@@ -217,8 +229,8 @@ export function getActiveStudyBlock(
   const duration = Math.max(60, endTotalMins - startTotalMins);
 
   return {
-    start: finalStart,
-    end: finalEnd,
+    start: parsedStart.formatted,
+    end: parsedEnd.formatted,
     startHour: sHour,
     endHour: eHour,
     startMinute: sMin,
@@ -256,18 +268,12 @@ export function calculateNextAvailableStudySlot(
   blockStartStr: string = "06:00",
   blockEndStr: string = "22:00"
 ): { startTime: string; endTime: string; dateScheduled: string } {
-  const [sHourStr, sMinStr] = (blockStartStr || "06:00").split(":");
-  const [eHourStr, eMinStr] = (blockEndStr || "22:00").split(":");
-
-  let sHour = parseInt(sHourStr, 10);
-  let sMin = parseInt(sMinStr || "0", 10);
-  let eHour = parseInt(eHourStr, 10);
-  let eMin = parseInt(eMinStr || "0", 10);
-
-  if (isNaN(sHour)) sHour = 6;
-  if (isNaN(sMin)) sMin = 0;
-  if (isNaN(eHour)) eHour = 22;
-  if (isNaN(eMin)) eMin = 0;
+  const parsedStart = parseTimeHHMM(blockStartStr, 6, 0);
+  const parsedEnd = parseTimeHHMM(blockEndStr, 22, 0);
+  const sHour = parsedStart.h;
+  const sMin = parsedStart.m;
+  const eHour = parsedEnd.h;
+  const eMin = parsedEnd.m;
 
   const blockStartMins = sHour * 60 + sMin;
   const morningTailMins = eHour * 60 + eMin;
@@ -278,7 +284,7 @@ export function calculateNextAvailableStudySlot(
   const baseDate = parseDateKeySafely(targetDateStr);
 
   const now = new Date();
-  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const todayStr = getLocalDateString(now);
   const isTargetToday = targetDateStr === todayStr;
   const nowOffsetMins = (now.getTime() - baseDate.getTime()) / 60000;
   const safeDurationInput = Number.isFinite(durationMinutes) && durationMinutes > 0 ? durationMinutes : 90;
@@ -374,24 +380,19 @@ export function realignTasksToStudyBlock(
   studyBlockStart: string = "06:00",
   studyBlockEnd: string = "22:00"
 ): Todo[] {
-  const [sH, sM] = (studyBlockStart || "06:00").split(":").map(Number);
-  const [eH, eM] = (studyBlockEnd || "22:00").split(":").map(Number);
-
-  const clampHour = (h: number, fb: number) => (Number.isFinite(h) && h >= 0 && h <= 23 ? Math.floor(h) : fb);
-  const clampMin = (m: number) => (Number.isFinite(m) && m >= 0 && m <= 59 ? Math.floor(m) : 0);
-  const startTotalMins = clampHour(sH, 6) * 60 + clampMin(sM);
-  let endTotalMins = clampHour(eH, 22) * 60 + clampMin(eM);
+  const parsedStart = parseTimeHHMM(studyBlockStart, 6, 0);
+  const parsedEnd = parseTimeHHMM(studyBlockEnd, 22, 0);
+  const startTotalMins = parsedStart.h * 60 + parsedStart.m;
+  let endTotalMins = parsedEnd.h * 60 + parsedEnd.m;
   if (endTotalMins <= startTotalMins) {
     endTotalMins += 24 * 60; // Spans across 2 days (overnight schedule)
   }
-  const totalBlockDurationMins = Math.max(60, endTotalMins - startTotalMins);
 
-  const now = new Date();
-  const defaultTodayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const defaultTodayStr = getLocalDateString();
 
-  // Group uncompleted tasks by scheduled date
-  const dateMap = new Map<string, Todo[]>();
-  tasks.forEach((t) => {
+  // Group uncompleted tasks by scheduled date using original array index so duplicate IDs are never dropped
+  const dateMap = new Map<string, number[]>();
+  tasks.forEach((t, idx) => {
     if (!t.completed && !t.isDeleted) {
       let dKey = "";
       if (t.dateScheduled) {
@@ -406,27 +407,26 @@ export function realignTasksToStudyBlock(
         dKey = defaultTodayStr;
       }
       if (!dateMap.has(dKey)) dateMap.set(dKey, []);
-      dateMap.get(dKey)!.push(t);
+      dateMap.get(dKey)!.push(idx);
     }
   });
 
-  const updatedMap = new Map<string, Todo>();
-  tasks.forEach((t) => updatedMap.set(String(t.id), t));
+  const result: Todo[] = tasks.slice();
 
-  dateMap.forEach((dayTasks, dKey) => {
+  dateMap.forEach((indices, dKey) => {
     const baseDate = parseDateKeySafely(dKey);
     const BREAK_MINS = 10;
     let cursorMins = startTotalMins;
 
-    dayTasks.forEach((task) => {
+    indices.forEach((idx) => {
+      const task = tasks[idx];
       const rawDur = Number.isFinite(task.durationMinutes) && (task.durationMinutes || 0) > 0
         ? task.durationMinutes!
         : 90;
       const durMins = Math.min(480, Math.max(15, Math.round(rawDur)));
 
-      // Never schedule before startTotalMins even if a task exceeds block width; clamp end-bounded start cleanly
-      const maxStartMins = Math.max(startTotalMins, endTotalMins - durMins);
-      const slotStartMins = Math.min(maxStartMins, Math.max(startTotalMins, cursorMins));
+      // Never schedule before startTotalMins and never stack overflow tasks onto the same slot
+      const slotStartMins = Math.max(startTotalMins, cursorMins);
       const slotEndMins = slotStartMins + durMins;
       cursorMins = slotEndMins + BREAK_MINS;
 
@@ -438,7 +438,7 @@ export function realignTasksToStudyBlock(
           !String(task.calendarEventId).startsWith("local-")
       );
 
-      updatedMap.set(String(task.id), {
+      result[idx] = {
         ...task,
         durationMinutes: durMins,
         startTime: formatLocalISO(startDateObj),
@@ -447,9 +447,9 @@ export function realignTasksToStudyBlock(
         calendarSynced: isGenuineSynced,
         calendarEventId: task.calendarEventId || `local-${task.id}`,
         updatedAt: Date.now(),
-      });
+      };
     });
   });
 
-  return Array.from(updatedMap.values());
+  return result;
 }

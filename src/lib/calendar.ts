@@ -286,7 +286,12 @@ export async function createCalendarEvent(
     throw new Error('Cannot create Google Calendar event: explicit endTime is invalid.');
   }
 
-  if (!startTime || !endTime) {
+  const safeDurMs = Math.max(30, Number.isFinite(durationMinutes) && durationMinutes > 0 ? durationMinutes : 105) * 60 * 1000;
+  if (startTime && !endTime) {
+    endTime = new Date(startTime.getTime() + safeDurMs);
+  } else if (!startTime && endTime) {
+    startTime = new Date(endTime.getTime() - safeDurMs);
+  } else if (!startTime || !endTime) {
     const block = getActiveStudyBlock();
     const todayDate = new Date();
     const todayStr = `${todayDate.getFullYear()}-${String(todayDate.getMonth() + 1).padStart(2, "0")}-${String(todayDate.getDate()).padStart(2, "0")}`;

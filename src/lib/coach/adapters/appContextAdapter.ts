@@ -56,7 +56,10 @@ export function inferDayTypeFromDate(
   dateStr: string,
   profile?: Record<string, DayType>,
 ): DayType {
-  const d = new Date(dateStr);
+  const ymd = String(dateStr || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const d = ymd
+    ? new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]), 12, 0, 0)
+    : new Date(dateStr);
   const dayIndex = isNaN(d.getTime()) ? new Date().getDay() : d.getDay();
   const dayNames = [
     "Sunday",

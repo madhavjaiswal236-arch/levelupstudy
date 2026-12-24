@@ -90,7 +90,11 @@ export function recalculateRoadmap(
         // Collect completed lecture numbers for this chapter
         const completedLectureNumbers = new Set(
           completedBacklogTasks
-            .filter(t => (t.backlogChapterId === chap.id || t.chapter === chap.name) && (t.backlogTaskType === 'lecture' || t.type === 'Lecture') && typeof t.lectureNumber === 'number')
+            .filter(t => {
+              const sameSubject = !t.subject || t.subject.trim().toLowerCase() === sub.name.trim().toLowerCase();
+              const sameChapter = t.backlogChapterId === chap.id || (sameSubject && t.chapter === chap.name);
+              return sameChapter && (t.backlogTaskType === 'lecture' || t.type === 'Lecture') && typeof t.lectureNumber === 'number';
+            })
             .map(t => t.lectureNumber!)
         );
 

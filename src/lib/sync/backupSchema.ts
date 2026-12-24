@@ -20,6 +20,7 @@ const EXACT_SENSITIVE_KEYS = new Set([
   'levelup_active_uid',
   'levelup_active_namespace',
   'levelup_legacy_owner_uid',
+  'levelup_legacy_migrated_uid',
   'levelup_gemini_api_key',
   'levelup_ai_mentor_config_v1',
   'levelup_ai_chat_threads_v1',
@@ -41,6 +42,7 @@ const SENSITIVE_KEY_PREFIXES = [
   'levelup_ai_daily_briefing_',
   'levelup_active_',
   'levelup_legacy_owner',
+  'levelup_legacy_migrated',
 ];
 
 const FORBIDDEN_PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);

@@ -67,9 +67,17 @@ export function buildCoachReport(
   const diagPool = TEMPLATES.diagnoses[diagCategory] || TEMPLATES.diagnoses[state.performance] || TEMPLATES.diagnoses.STABLE;
   let diagnosis = selectItem(diagPool, `${seedKey}_diag`, TEMPLATES.diagnoses.STABLE[0]);
 
+  const sanitizeText = (val: unknown, maxLen = 120): string =>
+    String(val ?? '')
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/---+/g, '—')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maxLen);
+
   // Interpolate placeholders
-  const neglectedSub = metrics.neglectedSubjects[0] || "Chemistry";
-  const uncompletedTask = metrics.uncompletedTaskNames[0] || "high-priority task";
+  const neglectedSub = sanitizeText(metrics.neglectedSubjects[0] || "Chemistry", 40) || "Chemistry";
+  const uncompletedTask = sanitizeText(metrics.uncompletedTaskNames[0] || "high-priority task", 120) || "high-priority task";
 
   diagnosis = diagnosis
     .replace(/\$\{hours\}/g, String(data.hours))

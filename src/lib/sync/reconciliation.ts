@@ -6,24 +6,85 @@ const finiteNum = (val: unknown, fallback = 0): number =>
 
 function canonicalizeForSyncDiff(state: any): string {
   if (!state || typeof state !== "object") return JSON.stringify(state ?? null);
-  const normalize = (val: any): any => {
+  const DEFAULT_EMPTY_KEYS = new Set([
+    "loggedTasksToday",
+    "pendingTasks",
+    "habits",
+    "monthlyGoals",
+    "lifeMetrics",
+    "practiceSessions",
+    "unlockedItems",
+    "backlogPriorities",
+    "ongoingChapters",
+    "extendedSettings",
+    "localStorageDump",
+    "equippedTitle",
+    "equippedAura",
+    "notificationSettings",
+    "storeItems",
+    "arcadePurchasedKeys",
+    "arcadeIssuedCodes",
+    "appStartDate",
+    "backlogPlan",
+    "scheduleProfile",
+    "class11EndDate",
+    "studentClass",
+    "targetExam",
+    "dailyGoalHours",
+    "onboardingCompletedAt",
+  ]);
+  const DEFAULT_FALSE_KEYS = new Set([
+    "isClass11SetupDone",
+    "hasSeenRules",
+    "onboardingCompleted",
+  ]);
+  const DEFAULT_ZERO_KEYS = new Set([
+    "questionsSolved",
+    "streakDays",
+    "totalSpentXp",
+    "focusBadges",
+    "xpGainedToday",
+    "hoursStudiedToday",
+    "spentXpToday",
+    "coins",
+  ]);
+  const isEmptyValue = (v: any): boolean => {
+    if (v === undefined || v === null || v === "") return true;
+    if (Array.isArray(v)) return v.length === 0;
+    if (typeof v === "object") return Object.keys(v).length === 0;
+    return false;
+  };
+  const isEmptySyllabus = (v: any): boolean => {
+    if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+    return Object.values(v).every((arr) => Array.isArray(arr) && arr.length === 0);
+  };
+  const normalize = (val: any, isRoot = false): any => {
     if (val === undefined) return undefined;
     if (val === null || typeof val !== "object") return val;
-    if (Array.isArray(val)) return val.map(normalize);
+    if (Array.isArray(val)) return val.map((item) => normalize(item, false));
     const out: Record<string, any> = {};
     for (const key of Object.keys(val).sort()) {
       // Ignore volatile sync bookkeeping timestamps when deciding if cloud needs a write (FORT-002)
       if (key === "lastSyncTimestamp" || key === "updatedAt" || key === "lastLocalMutationTime") {
         continue;
       }
-      const normalizedVal = normalize(val[key]);
-      if (normalizedVal !== undefined) {
-        out[key] = normalizedVal;
+      const normalizedVal = normalize(val[key], false);
+      if (normalizedVal === undefined) continue;
+      if (isRoot) {
+        if (DEFAULT_EMPTY_KEYS.has(key) && isEmptyValue(normalizedVal)) continue;
+        if (DEFAULT_FALSE_KEYS.has(key) && normalizedVal === false) continue;
+        if (DEFAULT_ZERO_KEYS.has(key) && normalizedVal === 0) continue;
+        if (key === "lastStudyDate" && isEmptyValue(normalizedVal)) continue;
+        if (key === "playerName" && (!normalizedVal || normalizedVal === "Player 1")) continue;
+        if (key === "goalMode" && normalizedVal === "preset") continue;
+        if (key === "backlogPlanDeletedAt" && (!normalizedVal || normalizedVal === 0)) continue;
+        if (key === "syllabus" && isEmptySyllabus(normalizedVal)) continue;
       }
+      out[key] = normalizedVal;
     }
     return out;
   };
-  return JSON.stringify(normalize(state));
+  return JSON.stringify(normalize(state, true));
 }
 
 export function getTimestampMs(val: any): number {
@@ -216,16 +277,28 @@ export function mergeTaskArrays(
         cloudUpdatedMs
       );
 
+      const localUncheckedMs = getTimestampMs((local as any).uncheckedAt || 0);
+      const cloudUncheckedMs = getTimestampMs((cloud as any).uncheckedAt || 0);
+      const localCompletedMs = getTimestampMs((local as any).completedAt || 0);
+      const cloudCompletedMs = getTimestampMs((cloud as any).completedAt || 0);
+      const latestUncheckedMs = Math.max(localUncheckedMs, cloudUncheckedMs);
+      const latestCompletedMs = Math.max(localCompletedMs, cloudCompletedMs);
+      const explicitlyUnchecked =
+        latestUncheckedMs > 0 && latestUncheckedMs > latestCompletedMs && (localUncheckedMs >= cloudUncheckedMs ? !local.completed : !cloud.completed);
       const baseTask = localIsNewer ? { ...cloud, ...local } : { ...local, ...cloud };
       mergedMap.set(id, sanitizeTodoTimestamps({
         ...baseTask,
         isDeleted: false,
         deletedAt: undefined,
         ...(mergedUpdatedAt > 0 ? { updatedAt: mergedUpdatedAt } : {}),
-        // Offline-first invariant: completion never regresses across devices
-        completed: Boolean(local.completed || cloud.completed),
-        homeworkDone: Boolean(local.homeworkDone || cloud.homeworkDone),
-        dppDone: Boolean(local.dppDone || cloud.dppDone),
+        // Preserve offline-first completion monotonicity unless explicitly unchecked more recently
+        completed: explicitlyUnchecked ? false : Boolean(local.completed || cloud.completed),
+        homeworkDone: localIsNewer && typeof local.homeworkDone === "boolean" && (local as any).homeworkUpdatedAt
+          ? local.homeworkDone
+          : Boolean(local.homeworkDone || cloud.homeworkDone),
+        dppDone: localIsNewer && typeof local.dppDone === "boolean" && (local as any).dppUpdatedAt
+          ? local.dppDone
+          : Boolean(local.dppDone || cloud.dppDone),
         calendarSynced: Boolean(local.calendarSynced || cloud.calendarSynced),
         calendarEventId: local.calendarEventId || cloud.calendarEventId,
         calendarTaskId: local.calendarTaskId || cloud.calendarTaskId,
@@ -339,22 +412,54 @@ export function mergePracticeSessions(
   localSessions: PracticeSession[] = [],
   cloudSessions: PracticeSession[] = []
 ): PracticeSession[] {
-  const map = new Map<string, PracticeSession>();
+  const localMap = new Map<string, any>();
+  const cloudMap = new Map<string, any>();
 
-  (Array.isArray(cloudSessions) ? cloudSessions : []).forEach((s) => {
-    if (s && s.id) map.set(s.id, { ...s });
+  (Array.isArray(cloudSessions) ? cloudSessions : []).forEach((s: any) => {
+    if (s && s.id) cloudMap.set(String(s.id), { ...s });
+  });
+  (Array.isArray(localSessions) ? localSessions : []).forEach((s: any) => {
+    if (s && s.id) localMap.set(String(s.id), { ...s });
   });
 
-  (Array.isArray(localSessions) ? localSessions : []).forEach((s) => {
-    if (s && s.id) map.set(s.id, { ...s });
-  });
+  const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+  const allIds = new Set([...cloudMap.keys(), ...localMap.keys()]);
+  const out: PracticeSession[] = [];
 
-  return Array.from(map.values());
+  for (const id of allIds) {
+    const local = localMap.get(id);
+    const cloud = cloudMap.get(id);
+    const localUpdatedMs = getTimestampMs(local?.updatedAt || local?.date || 0);
+    const cloudUpdatedMs = getTimestampMs(cloud?.updatedAt || cloud?.date || 0);
+    const localDeletedAt = getTimestampMs(local?.deletedAt || 0);
+    const cloudDeletedAt = getTimestampMs(cloud?.deletedAt || 0);
+
+    const effLocalDel = Boolean(local?.isDeleted) && !(cloud && !cloud.isDeleted && cloudUpdatedMs > localDeletedAt && localDeletedAt > 0);
+    const effCloudDel = Boolean(cloud?.isDeleted) && !(local && !local.isDeleted && localUpdatedMs > cloudDeletedAt && cloudDeletedAt > 0);
+    if (effLocalDel || effCloudDel) {
+      const deletedAt = Math.max(localDeletedAt, cloudDeletedAt);
+      if (!deletedAt || Date.now() - deletedAt <= THIRTY_DAYS_MS) {
+        out.push({ ...(cloud || {}), ...(local || {}), id, isDeleted: true, deletedAt: deletedAt || Date.now() } as any);
+      }
+      continue;
+    }
+
+    if (local && cloud) {
+      out.push(localUpdatedMs >= cloudUpdatedMs ? { ...cloud, ...local } : { ...local, ...cloud });
+    } else if (local) {
+      out.push(local);
+    } else if (cloud) {
+      out.push(cloud);
+    }
+  }
+
+  return out;
 }
 
 export function mergeSyllabusData(
   localSyllabus?: SyllabusData,
-  cloudSyllabus?: SyllabusData
+  cloudSyllabus?: SyllabusData,
+  localIsNewer: boolean = false
 ): SyllabusData | undefined {
   if (!cloudSyllabus && localSyllabus) return localSyllabus;
   if (!localSyllabus && cloudSyllabus) return cloudSyllabus;
@@ -376,22 +481,32 @@ export function mergeSyllabusData(
       if (c && c.name) {
         const existing = map.get(c.name);
         if (existing) {
+          const localChapTs = getTimestampMs(existing.updatedAt || 0);
+          const cloudChapTs = getTimestampMs((c as any).updatedAt || 0);
+          const preferLocalChap = localChapTs !== cloudChapTs ? localChapTs > cloudChapTs : localIsNewer;
           const mergedAwardedLectures = Array.from(
             new Set([
               ...(Array.isArray(existing.awardedLectureNumbers) ? existing.awardedLectureNumbers : []),
               ...(Array.isArray(c.awardedLectureNumbers) ? c.awardedLectureNumbers : []),
             ].filter((n) => typeof n === "number" && Number.isInteger(n) && n > 0))
           );
+          const mergedBacklog = preferLocalChap
+            ? (existing.backlog !== undefined ? existing.backlog : c.backlog || 0)
+            : (c.backlog !== undefined ? c.backlog : existing.backlog || 0);
           map.set(c.name, {
-            ...existing,
-            ...c,
+            ...(preferLocalChap ? c : existing),
+            ...(preferLocalChap ? existing : c),
             mastery: Math.max(existing.mastery || 0, c.mastery || 0),
             lectures: Math.max(existing.lectures || 0, c.lectures || 0),
             pyq: Math.max(existing.pyq || 0, c.pyq || 0),
             accuracy: Math.max(existing.accuracy || 0, c.accuracy || 0),
-            backlog: c.backlog !== undefined ? c.backlog : existing.backlog || 0,
-            confidence: c.confidence || existing.confidence || "Not Started",
-            status: c.status || existing.status || "gray",
+            backlog: mergedBacklog,
+            confidence: preferLocalChap
+              ? (existing.confidence || c.confidence || "Not Started")
+              : (c.confidence || existing.confidence || "Not Started"),
+            status: preferLocalChap
+              ? (existing.status || c.status || "gray")
+              : (c.status || existing.status || "gray"),
             lastLectureNumber: Math.max(existing.lastLectureNumber || 0, c.lastLectureNumber || 0),
             ...(mergedAwardedLectures.length > 0 ? { awardedLectureNumbers: mergedAwardedLectures } : {}),
           });
@@ -413,70 +528,126 @@ export function mergeHabits(
   localHabits: Habit[] = [],
   cloudHabits: Habit[] = []
 ): Habit[] {
-  const map = new Map<string, Habit>();
-  (Array.isArray(cloudHabits) ? cloudHabits : []).forEach((h) => {
+  const localMap = new Map<string, any>();
+  const cloudMap = new Map<string, any>();
+  (Array.isArray(cloudHabits) ? cloudHabits : []).forEach((h: any) => {
     if (h && h.id) {
-      map.set(String(h.id), {
+      cloudMap.set(String(h.id), {
         ...h,
         completedDays: Array.isArray(h.completedDays) ? Array.from(new Set(h.completedDays)) : [],
       });
     }
   });
-  (Array.isArray(localHabits) ? localHabits : []).forEach((h) => {
+  (Array.isArray(localHabits) ? localHabits : []).forEach((h: any) => {
     if (h && h.id) {
-      const existing = map.get(String(h.id));
-      if (existing) {
-        const sameMonth = !existing.monthKey || !h.monthKey || existing.monthKey === h.monthKey;
-        const localIsSameOrNewerMonth = !h.monthKey || !existing.monthKey || h.monthKey >= existing.monthKey;
-        const base = localIsSameOrNewerMonth ? { ...existing, ...h } : { ...h, ...existing };
-        const newerDays = localIsSameOrNewerMonth
-          ? (Array.isArray(h.completedDays) ? h.completedDays : [])
-          : (Array.isArray(existing.completedDays) ? existing.completedDays : []);
-        map.set(String(h.id), {
-          ...base,
-          completedDays: sameMonth
-            ? Array.from(
-                new Set([
-                  ...(Array.isArray(existing.completedDays) ? existing.completedDays : []),
-                  ...(Array.isArray(h.completedDays) ? h.completedDays : []),
-                ]),
-              )
-            : Array.from(new Set(newerDays)),
-        });
-      } else {
-        map.set(String(h.id), {
-          ...h,
-          completedDays: Array.isArray(h.completedDays) ? Array.from(new Set(h.completedDays)) : [],
-        });
-      }
+      localMap.set(String(h.id), {
+        ...h,
+        completedDays: Array.isArray(h.completedDays) ? Array.from(new Set(h.completedDays)) : [],
+      });
     }
   });
-  return Array.from(map.values());
+
+  const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+  const allIds = new Set([...cloudMap.keys(), ...localMap.keys()]);
+  const out: Habit[] = [];
+
+  for (const id of allIds) {
+    const h = localMap.get(id);
+    const existing = cloudMap.get(id);
+    const localUpdatedMs = getTimestampMs(h?.updatedAt || 0);
+    const cloudUpdatedMs = getTimestampMs(existing?.updatedAt || 0);
+    const localDeletedAt = getTimestampMs(h?.deletedAt || 0);
+    const cloudDeletedAt = getTimestampMs(existing?.deletedAt || 0);
+
+    const effLocalDel = Boolean(h?.isDeleted) && !(existing && !existing.isDeleted && cloudUpdatedMs > localDeletedAt && localDeletedAt > 0);
+    const effCloudDel = Boolean(existing?.isDeleted) && !(h && !h.isDeleted && localUpdatedMs > cloudDeletedAt && cloudDeletedAt > 0);
+    if (effLocalDel || effCloudDel) {
+      const deletedAt = Math.max(localDeletedAt, cloudDeletedAt);
+      if (!deletedAt || Date.now() - deletedAt <= THIRTY_DAYS_MS) {
+        out.push({ ...(existing || {}), ...(h || {}), id, isDeleted: true, deletedAt: deletedAt || Date.now(), completedDays: [] } as any);
+      }
+      continue;
+    }
+
+    if (h && existing) {
+      const sameMonth = !existing.monthKey || !h.monthKey || existing.monthKey === h.monthKey;
+      const localIsSameOrNewerMonth = !h.monthKey || !existing.monthKey || h.monthKey >= existing.monthKey;
+      const base = localIsSameOrNewerMonth ? { ...existing, ...h } : { ...h, ...existing };
+      const newerDays = localIsSameOrNewerMonth
+        ? (Array.isArray(h.completedDays) ? h.completedDays : [])
+        : (Array.isArray(existing.completedDays) ? existing.completedDays : []);
+      out.push({
+        ...base,
+        completedDays: sameMonth
+          ? Array.from(
+              new Set([
+                ...(Array.isArray(existing.completedDays) ? existing.completedDays : []),
+                ...(Array.isArray(h.completedDays) ? h.completedDays : []),
+              ]),
+            )
+          : Array.from(new Set(newerDays)),
+      });
+    } else if (h) {
+      out.push(h);
+    } else if (existing) {
+      out.push(existing);
+    }
+  }
+  return out;
 }
 
 export function mergeMonthlyGoals(
   localGoals: MonthlyGoal[] = [],
   cloudGoals: MonthlyGoal[] = []
 ): MonthlyGoal[] {
-  const map = new Map<string, MonthlyGoal>();
-  (Array.isArray(cloudGoals) ? cloudGoals : []).forEach((g) => {
-    if (g && g.id) map.set(String(g.id), { ...g });
+  const localMap = new Map<string, any>();
+  const cloudMap = new Map<string, any>();
+  (Array.isArray(cloudGoals) ? cloudGoals : []).forEach((g: any) => {
+    if (g && g.id) cloudMap.set(String(g.id), { ...g });
   });
-  (Array.isArray(localGoals) ? localGoals : []).forEach((g) => {
-    if (g && g.id) {
-      const existing = map.get(String(g.id));
-      if (existing) {
-        map.set(String(g.id), {
-          ...existing,
-          ...g,
-          completed: Boolean(existing.completed || g.completed),
-        });
-      } else {
-        map.set(String(g.id), { ...g });
+  (Array.isArray(localGoals) ? localGoals : []).forEach((g: any) => {
+    if (g && g.id) localMap.set(String(g.id), { ...g });
+  });
+
+  const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+  const allIds = new Set([...cloudMap.keys(), ...localMap.keys()]);
+  const out: MonthlyGoal[] = [];
+
+  for (const id of allIds) {
+    const g = localMap.get(id);
+    const existing = cloudMap.get(id);
+    const localUpdatedMs = getTimestampMs(g?.updatedAt || 0);
+    const cloudUpdatedMs = getTimestampMs(existing?.updatedAt || 0);
+    const localDeletedAt = getTimestampMs(g?.deletedAt || 0);
+    const cloudDeletedAt = getTimestampMs(existing?.deletedAt || 0);
+
+    const effLocalDel = Boolean(g?.isDeleted) && !(existing && !existing.isDeleted && cloudUpdatedMs > localDeletedAt && localDeletedAt > 0);
+    const effCloudDel = Boolean(existing?.isDeleted) && !(g && !g.isDeleted && localUpdatedMs > cloudDeletedAt && cloudDeletedAt > 0);
+    if (effLocalDel || effCloudDel) {
+      const deletedAt = Math.max(localDeletedAt, cloudDeletedAt);
+      if (!deletedAt || Date.now() - deletedAt <= THIRTY_DAYS_MS) {
+        out.push({ ...(existing || {}), ...(g || {}), id, isDeleted: true, deletedAt: deletedAt || Date.now() } as any);
       }
+      continue;
     }
-  });
-  return Array.from(map.values());
+
+    if (g && existing) {
+      const preferLocal = localUpdatedMs >= cloudUpdatedMs;
+      out.push({
+        ...(preferLocal ? existing : g),
+        ...(preferLocal ? g : existing),
+        completed:
+          localUpdatedMs !== cloudUpdatedMs
+            ? Boolean(preferLocal ? g.completed : existing.completed)
+            : Boolean(existing.completed || g.completed),
+      });
+    } else if (g) {
+      out.push(g);
+    } else if (existing) {
+      out.push(existing);
+    }
+  }
+  return out;
 }
 
 export function mergeLifeMetrics(
@@ -517,13 +688,17 @@ export function mergeLifeMetrics(
           day: m.day || existing.day,
           date: normalizeDateField(key, (m as any).date || (existing as any).date),
           sleep:
-            typeof m.sleep === "number" && Number.isFinite(m.sleep) && m.sleep >= 0
+            typeof m.sleep === "number" && Number.isFinite(m.sleep) && m.sleep > 0
               ? m.sleep
-              : finiteNum(existing.sleep, 0),
+              : finiteNum(existing.sleep, 0) > 0
+                ? finiteNum(existing.sleep, 0)
+                : 0,
           screenTime:
-            typeof m.screenTime === "number" && Number.isFinite(m.screenTime) && m.screenTime >= 0
+            typeof m.screenTime === "number" && Number.isFinite(m.screenTime) && m.screenTime > 0
               ? m.screenTime
-              : finiteNum(existing.screenTime, 0),
+              : finiteNum(existing.screenTime, 0) > 0
+                ? finiteNum(existing.screenTime, 0)
+                : 0,
         });
       } else {
         map.set(key, {
@@ -577,11 +752,13 @@ export function reconcileState(
     };
   }
 
-  const localTs = getTimestampMs(
-    localState.lastSyncTimestamp || localState.lastLocalMutationTime
+  const localTs = Math.max(
+    getTimestampMs(localState.lastSyncTimestamp),
+    getTimestampMs(localState.lastLocalMutationTime)
   );
-  const cloudTs = getTimestampMs(
-    cloudState.lastSyncTimestamp || cloudState.updatedAt
+  const cloudTs = Math.max(
+    getTimestampMs(cloudState.lastSyncTimestamp),
+    getTimestampMs(cloudState.updatedAt)
   );
 
   const localHasData = hasMeaningfulUserData(localState);
@@ -632,7 +809,7 @@ export function reconcileState(
     cloudState.practiceSessions
   );
 
-  const syllabus = mergeSyllabusData(localState.syllabus, cloudState.syllabus);
+  const syllabus = mergeSyllabusData(localState.syllabus, cloudState.syllabus, localIsNewer);
   const habits = mergeHabits(localState.habits, cloudState.habits);
   const monthlyGoals = mergeMonthlyGoals(localState.monthlyGoals, cloudState.monthlyGoals);
   const lifeMetrics = mergeLifeMetrics(localState.lifeMetrics, cloudState.lifeMetrics);
@@ -646,13 +823,19 @@ export function reconcileState(
   const streakDays = localIsNewer
     ? finiteNum(localState.streakDays, finiteNum(cloudState.streakDays, 0))
     : finiteNum(cloudState.streakDays, finiteNum(localState.streakDays, 0));
-  const coins = localIsNewer
-    ? finiteNum(localState.coins, finiteNum(cloudState.coins, 0))
-    : finiteNum(cloudState.coins, finiteNum(localState.coins, 0));
   const totalSpentXp = Math.max(
     finiteNum(localState.totalSpentXp, 0),
     finiteNum(cloudState.totalSpentXp, 0)
   );
+  const hasXpOrSpentLedger =
+    xp > 0 ||
+    localState.totalSpentXp !== undefined ||
+    cloudState.totalSpentXp !== undefined;
+  const coins = hasXpOrSpentLedger
+    ? Math.max(0, xp - totalSpentXp)
+    : localIsNewer
+      ? finiteNum(localState.coins, finiteNum(cloudState.coins, 0))
+      : finiteNum(cloudState.coins, finiteNum(localState.coins, 0));
   const focusBadges = Math.max(
     finiteNum(localState.focusBadges, 0),
     finiteNum(cloudState.focusBadges, 0)
@@ -693,12 +876,17 @@ export function reconcileState(
   // Preserve the true max timestamp without inflating to Date.now() on every read (FORT-002)
   const mergedTs = Math.max(localTs, cloudTs);
 
-  // Retain cloud strings/objects if local has empty defaults
-  const playerName = (localState.playerName && localState.playerName !== "Player 1")
-    ? localState.playerName
-    : (cloudState.playerName || localState.playerName || "Player 1");
+  // Retain cloud strings/objects if local has empty defaults; respect intentional reset to "Player 1" when local is newer with real data
+  const playerName =
+    localIsNewer && localHasData && typeof localState.playerName === "string" && localState.playerName.trim()
+      ? localState.playerName
+      : (localState.playerName && localState.playerName !== "Player 1")
+        ? localState.playerName
+        : (cloudState.playerName || localState.playerName || "Player 1");
 
-  const appStartDate = localState.appStartDate || cloudState.appStartDate || null;
+  const appStartDate = localIsNewer
+    ? (localState.appStartDate || cloudState.appStartDate || null)
+    : (cloudState.appStartDate || localState.appStartDate || null);
 
   // Backlog plan: respect explicit deletion tombstone, otherwise prefer newer plan.updatedAt (falling back to localIsNewer)
   const backlogPlanDeletedAt = Math.max(
@@ -719,8 +907,14 @@ export function reconcileState(
         : localIsNewer
           ? localState.backlogPlan
           : cloudState.backlogPlan;
+  } else if (localHasPlan) {
+    backlogPlan = localState.backlogPlan;
+  } else if (cloudHasPlan) {
+    backlogPlan = cloudState.backlogPlan;
   } else {
-    backlogPlan = localState.backlogPlan || cloudState.backlogPlan || null;
+    backlogPlan = localIsNewer
+      ? (localState.backlogPlan || cloudState.backlogPlan || null)
+      : (cloudState.backlogPlan || localState.backlogPlan || null);
   }
   if (backlogPlan && backlogPlanDeletedAt > 0) {
     const chosenPlanTs = Math.max(getTimestampMs(backlogPlan.updatedAt), getTimestampMs(backlogPlan.createdAt));
@@ -729,14 +923,17 @@ export function reconcileState(
     }
   }
 
-  // Schedule profile
-  const scheduleProfile = localState.scheduleProfile || cloudState.scheduleProfile || null;
+  // Schedule profile (LWW by state freshness)
+  const scheduleProfile = localIsNewer
+    ? (localState.scheduleProfile || cloudState.scheduleProfile || null)
+    : (cloudState.scheduleProfile || localState.scheduleProfile || null);
 
-  // Extended settings (pomo, rollover, deepwork)
-  const extendedSettings = {
-    ...(cloudState.extendedSettings || cloudState.app_settings_extended || {}),
-    ...(localState.extendedSettings || localState.app_settings_extended || {}),
-  };
+  // Extended settings (pomo, rollover, deepwork) — prefer fresher state on conflict
+  const localExt = localState.extendedSettings || localState.app_settings_extended || {};
+  const cloudExt = cloudState.extendedSettings || cloudState.app_settings_extended || {};
+  const extendedSettings = localIsNewer
+    ? { ...cloudExt, ...localExt }
+    : { ...localExt, ...cloudExt };
 
   // Strip sensitive OAuth/auth keys from localStorageDump before persisting or syncing (FORT-006)
   const sanitizedDump = stripSensitiveStorageKeys({
@@ -774,9 +971,15 @@ export function reconcileState(
     spentXpToday,
     lastStudyDate,
     playerName,
-    totalXpGoal: finiteNum(localState.totalXpGoal, finiteNum(cloudState.totalXpGoal, 800000)) || 800000,
-    dailyTarget: finiteNum(localState.dailyTarget, finiteNum(cloudState.dailyTarget, 100)) || 100,
-    class11EndDate: localState.class11EndDate || cloudState.class11EndDate || null,
+    totalXpGoal: (localIsNewer
+      ? finiteNum(localState.totalXpGoal, finiteNum(cloudState.totalXpGoal, 800000))
+      : finiteNum(cloudState.totalXpGoal, finiteNum(localState.totalXpGoal, 800000))) || 800000,
+    dailyTarget: (localIsNewer
+      ? finiteNum(localState.dailyTarget, finiteNum(cloudState.dailyTarget, 100))
+      : finiteNum(cloudState.dailyTarget, finiteNum(localState.dailyTarget, 100))) || 100,
+    class11EndDate: localIsNewer
+      ? (localState.class11EndDate || cloudState.class11EndDate || null)
+      : (cloudState.class11EndDate || localState.class11EndDate || null),
     isClass11SetupDone: Boolean(localState.isClass11SetupDone || cloudState.isClass11SetupDone),
     hasSeenRules: Boolean(localState.hasSeenRules || cloudState.hasSeenRules),
     onboardingCompleted: Boolean(localState.onboardingCompleted || cloudState.onboardingCompleted),
@@ -805,14 +1008,12 @@ export function reconcileState(
       : cloudState.goalMode || localState.goalMode) === 'custom'
       ? 'custom'
       : 'preset') as GoalMode,
-    backlogPriorities: {
-      ...(cloudState.backlogPriorities || {}),
-      ...(localState.backlogPriorities || {})
-    },
-    ongoingChapters: {
-      ...(cloudState.ongoingChapters || {}),
-      ...(localState.ongoingChapters || {})
-    },
+    backlogPriorities: localIsNewer
+      ? { ...(cloudState.backlogPriorities || {}), ...(localState.backlogPriorities || {}) }
+      : { ...(localState.backlogPriorities || {}), ...(cloudState.backlogPriorities || {}) },
+    ongoingChapters: localIsNewer
+      ? { ...(cloudState.ongoingChapters || {}), ...(localState.ongoingChapters || {}) }
+      : { ...(localState.ongoingChapters || {}), ...(cloudState.ongoingChapters || {}) },
     unlockedItems: (() => {
       const merged = Array.from(new Set([
         ...(Array.isArray(cloudState.unlockedItems) ? cloudState.unlockedItems : []),
@@ -835,12 +1036,24 @@ export function reconcileState(
         return true;
       });
     })(),
-    equippedTitle: localState.equippedTitle || cloudState.equippedTitle || "",
-    equippedAura: localState.equippedAura || cloudState.equippedAura || "",
-    notificationSettings: localState.notificationSettings || cloudState.notificationSettings || null,
-    storeItems: localState.storeItems || cloudState.storeItems || null,
-    arcadePurchasedKeys: localState.arcadePurchasedKeys || cloudState.arcadePurchasedKeys || null,
-    arcadeIssuedCodes: localState.arcadeIssuedCodes || cloudState.arcadeIssuedCodes || null,
+    equippedTitle: localIsNewer
+      ? (localState.equippedTitle || cloudState.equippedTitle || "")
+      : (cloudState.equippedTitle || localState.equippedTitle || ""),
+    equippedAura: localIsNewer
+      ? (localState.equippedAura || cloudState.equippedAura || "")
+      : (cloudState.equippedAura || localState.equippedAura || ""),
+    notificationSettings: localIsNewer
+      ? (localState.notificationSettings || cloudState.notificationSettings || null)
+      : (cloudState.notificationSettings || localState.notificationSettings || null),
+    storeItems: localIsNewer
+      ? (localState.storeItems || cloudState.storeItems || null)
+      : (cloudState.storeItems || localState.storeItems || null),
+    arcadePurchasedKeys: localIsNewer
+      ? (localState.arcadePurchasedKeys || cloudState.arcadePurchasedKeys || null)
+      : (cloudState.arcadePurchasedKeys || localState.arcadePurchasedKeys || null),
+    arcadeIssuedCodes: localIsNewer
+      ? (localState.arcadeIssuedCodes || cloudState.arcadeIssuedCodes || null)
+      : (cloudState.arcadeIssuedCodes || localState.arcadeIssuedCodes || null),
     localStorageDump: sanitizedDump,
     lastSyncTimestamp: mergedTs,
   };

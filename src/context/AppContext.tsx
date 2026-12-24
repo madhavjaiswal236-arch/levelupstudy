@@ -522,6 +522,18 @@ export const hasTodayProtocolRecord = (
   return false;
 };
 
+const parseDateKeyToLocalNoon = (dateKey: string): Date | null => {
+  const m = String(dateKey || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) {
+    const fallback = new Date(dateKey);
+    return isNaN(fallback.getTime()) ? null : fallback;
+  }
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0, 0);
+  return isNaN(d.getTime()) ? null : d;
+};
+
+const MAX_ABSENCE_GAP_DAYS = 366;
+
 export const calculateAbsenceGap = (
   lastStudyDateStr: string | null,
   logicalToday: Date
@@ -531,8 +543,8 @@ export const calculateAbsenceGap = (
   const todayKey = getStandardDateKey(logicalToday);
   if (!lastDateKey || lastDateKey === todayKey) return [];
 
-  const lastDate = new Date(lastDateKey);
-  if (isNaN(lastDate.getTime())) return [];
+  const lastDate = parseDateKeyToLocalNoon(lastDateKey);
+  if (!lastDate) return [];
 
   // Yesterday is handled exclusively by the Daily Rollover modal.
   // Missed days autopsy only applies to unaccounted absence days PRIOR to yesterday.
@@ -550,7 +562,7 @@ export const calculateAbsenceGap = (
   while (
     !isNaN(tempDate.getTime()) &&
     getStandardDateKey(tempDate) < yesterdayKey &&
-    safetyCounter < 60
+    safetyCounter < MAX_ABSENCE_GAP_DAYS
   ) {
     missingDates.push(getStandardDateKey(tempDate));
     tempDate.setDate(tempDate.getDate() + 1);
@@ -588,8 +600,8 @@ export function reconcilePerDayHistory(
       xpEarned: Math.max(updated[lastDateIndex].xpEarned || 0, xpGainedOnLastDate || 0),
     };
   } else {
-    const parsedLast = new Date(lastKey);
-    if (!isNaN(parsedLast.getTime())) {
+    const parsedLast = parseDateKeyToLocalNoon(lastKey);
+    if (parsedLast) {
       updated.push({
         date: parsedLast.toISOString(),
         hoursStudied: Number((hoursStudiedOnLastDate || 0).toFixed(1)),
@@ -603,26 +615,26 @@ export function reconcilePerDayHistory(
   }
 
   // 2. Fill all gap dates between lastKey and todayKey
-  const tempDate = new Date(lastKey);
-  if (!isNaN(tempDate.getTime())) {
+  const tempDate = parseDateKeyToLocalNoon(lastKey);
+  if (tempDate) {
     tempDate.setDate(tempDate.getDate() + 1);
     let safety = 0;
-    while (safety < 60 && !isNaN(tempDate.getTime())) {
+    while (safety < MAX_ABSENCE_GAP_DAYS && !isNaN(tempDate.getTime())) {
       const gapKey = getStandardDateKey(tempDate);
       if (!gapKey || gapKey >= todayKey) break;
 
       if (!updated.some((h) => getStandardDateKey(h.date) === gapKey)) {
         updated.push({
           date: tempDate.toISOString(),
-        hoursStudied: 0,
-        xpEarned: 0,
-        completedTasks: [],
-        plannedTasks: [],
-        sleepTime: 0,
-        screenTime: 0,
-        isMissed: true,
-        missedReason: "Absent day",
-      });
+          hoursStudied: 0,
+          xpEarned: 0,
+          completedTasks: [],
+          plannedTasks: [],
+          sleepTime: 0,
+          screenTime: 0,
+          isMissed: true,
+          missedReason: "Absent day",
+        });
       }
       tempDate.setDate(tempDate.getDate() + 1);
       safety++;
@@ -637,16 +649,28 @@ export function reconcilePerDayHistory(
 export const calculate8HourGoalXp = (
   endDateStr: string | null | undefined,
   currentXp: number = 0,
+  todayKeyOverride?: string | null,
 ): { goalXp: number; daysRemaining: number; totalHours: number } => {
   let daysRemaining = 300;
   if (endDateStr) {
-    const end = new Date(endDateStr).getTime();
-    if (!isNaN(end)) {
-      if (end <= Date.now()) {
-        daysRemaining = 1;
-      } else {
-        const diffDays = Math.ceil((end - Date.now()) / (1000 * 3600 * 24));
-        daysRemaining = Math.max(1, diffDays);
+    const endKey = getStandardDateKey(endDateStr);
+    const todayKey = todayKeyOverride ? getStandardDateKey(todayKeyOverride) : getStandardDateKey(new Date());
+    const endMatch = endKey.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const todayMatch = todayKey.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (endMatch && todayMatch) {
+      const endUtcNoon = Date.UTC(Number(endMatch[1]), Number(endMatch[2]) - 1, Number(endMatch[3]), 12, 0, 0);
+      const todayUtcNoon = Date.UTC(Number(todayMatch[1]), Number(todayMatch[2]) - 1, Number(todayMatch[3]), 12, 0, 0);
+      const diffDays = Math.round((endUtcNoon - todayUtcNoon) / (1000 * 3600 * 24));
+      daysRemaining = Math.max(1, diffDays);
+    } else {
+      const end = new Date(endDateStr).getTime();
+      if (!isNaN(end)) {
+        if (end <= Date.now()) {
+          daysRemaining = 1;
+        } else {
+          const diffDays = Math.ceil((end - Date.now()) / (1000 * 3600 * 24));
+          daysRemaining = Math.max(1, diffDays);
+        }
       }
     }
   }

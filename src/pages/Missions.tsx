@@ -10,11 +10,15 @@ import { TourStep, useTour } from '../components/TourGuide';
 
 import { markCalendarEventCompleted, updateGoogleTaskStatus } from '../lib/calendar';
 import { getLocalDateString, isCurrentDayTask } from '../lib/utils';
+import { processCanonicalTaskToggle } from '../lib/taskContract';
 
 const Missions = React.memo(function Missions() {
   const {
     todos,
     setTodos,
+    syllabus,
+    setSyllabus,
+    addXp,
     pendingTasks,
     streakDays = 0,
     xp = 0,
@@ -51,31 +55,25 @@ const Missions = React.memo(function Missions() {
   const completionPct = todayTodos.length > 0 ? Math.round((completedTodayCount / todayTodos.length) * 100) : 0;
 
   const toggleQuest = (id: number | string) => {
-    const now = Date.now();
-    const target = todos.find(t => t.id === id);
-    if (target) {
-      const nextCompleted = !target.completed;
-      if (target.calendarEventId) {
-        markCalendarEventCompleted(target.calendarEventId, nextCompleted, target.text).catch(console.error);
-      }
-      if (target.calendarTaskId) {
-        updateGoogleTaskStatus(target.calendarTaskId, nextCompleted ? 'completed' : 'needsAction').catch(console.error);
-      }
+    const target = todos.find(t => String(t.id) === String(id));
+    if (!target) return;
+
+    const result = processCanonicalTaskToggle(todos, syllabus, id);
+    const updatedTarget = result.updatedTodos.find(t => String(t.id) === String(id));
+    const nextCompleted = Boolean(updatedTarget?.completed);
+
+    if (target.calendarEventId) {
+      markCalendarEventCompleted(target.calendarEventId, nextCompleted, target.text).catch(console.error);
     }
-    setTodos(prev =>
-      prev.map(q => {
-        if (q.id !== id) return q;
-        const nextCompleted = !q.completed;
-        return {
-          ...q,
-          completed: nextCompleted,
-          completedAt: nextCompleted ? now : undefined,
-          completedDate: nextCompleted ? todayKey : undefined,
-          xpAwarded: nextCompleted ? q.xpAwarded : undefined,
-          updatedAt: now,
-        };
-      })
-    );
+    if (target.calendarTaskId) {
+      updateGoogleTaskStatus(target.calendarTaskId, nextCompleted ? 'completed' : 'needsAction').catch(console.error);
+    }
+
+    setTodos(result.updatedTodos);
+    setSyllabus(result.updatedSyllabus);
+    if (result.xpToGrant > 0) {
+      addXp(result.xpToGrant);
+    }
   };
 
   const handleStartReviewSession = () => {

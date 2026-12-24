@@ -164,7 +164,7 @@ function summarizeSyllabus(
       masterySum += m;
       const attemptedOrStarted =
         isChapterInProgress(ch) || isChapterComplete(ch) || (ch.pyq ?? 0) > 0;
-      if (Number.isFinite(ch.accuracy) && (ch.accuracy > 0 || (ch.accuracy === 0 && attemptedOrStarted && (ch.pyq ?? 0) > 0))) {
+      if (Number.isFinite(ch.accuracy) && (ch.accuracy > 0 || (ch.accuracy === 0 && attemptedOrStarted))) {
         accSum += ch.accuracy;
         accCount++;
       }
@@ -419,17 +419,17 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
   if (canonicalReport) {
     lines.push(
       `Canonical Sleep Safety Firewall: Tier=${canonicalReport.telemetry.sleepTier} | RecoveryOnly=${canonicalReport.meta.recoveryOnly} | SleepDebt7d=${canonicalReport.telemetry.sleepDebt7d}h | CognitiveYieldToday=${canonicalReport.telemetry.cognitiveYieldToday}h | 7dCoverage=${Math.round(canonicalReport.telemetry.coverageRatio7d * 100)}% | Disengaged=${canonicalReport.telemetry.disengaged}`,
-      `Canonical Trajectory: ${canonicalReport.pattern.trajectory} (slope=${canonicalReport.pattern.slope7d}, conf=${canonicalReport.pattern.confidence}) — ${canonicalReport.pattern.summary}`,
-      `Primary Diagnostic Hypothesis: [${canonicalReport.hypothesis.id}] (conf=${canonicalReport.hypothesis.confidence}, sev=${canonicalReport.hypothesis.severity}) — ${canonicalReport.hypothesis.claim}`,
-      `Supporting Evidence: ${canonicalReport.hypothesis.supporting.map((e) => `${e.label}=${e.value}`).join(' | ') || 'none'}`,
-      `Contradicting Evidence: ${canonicalReport.hypothesis.contradicting.map((e) => `${e.label}=${e.value}`).join(' | ') || 'none'}`,
-      `Deterministic Mission Assigned: [${canonicalReport.mission.id}] ${canonicalReport.mission.title} (${canonicalReport.mission.kind}) — ${canonicalReport.mission.ifThen}`,
+      `Canonical Trajectory: ${canonicalReport.pattern.trajectory} (slope=${canonicalReport.pattern.slope7d}, conf=${canonicalReport.pattern.confidence}) — ${sanitizePromptField(canonicalReport.pattern.summary, 220)}`,
+      `Primary Diagnostic Hypothesis: [${canonicalReport.hypothesis.id}] (conf=${canonicalReport.hypothesis.confidence}, sev=${canonicalReport.hypothesis.severity}) — ${sanitizePromptField(canonicalReport.hypothesis.claim, 220)}`,
+      `Supporting Evidence: ${canonicalReport.hypothesis.supporting.map((e) => `${sanitizePromptField(e.label, 60)}=${sanitizePromptField(e.value, 80)}`).join(' | ') || 'none'}`,
+      `Contradicting Evidence: ${canonicalReport.hypothesis.contradicting.map((e) => `${sanitizePromptField(e.label, 60)}=${sanitizePromptField(e.value, 80)}`).join(' | ') || 'none'}`,
+      `Deterministic Mission Assigned: [${canonicalReport.mission.id}] ${sanitizePromptField(canonicalReport.mission.title, 100)} (${canonicalReport.mission.kind}) — ${sanitizePromptField(canonicalReport.mission.ifThen, 220)}`,
     );
   }
 
   lines.push(
-    `Offline Mentor Raw Verdict: ${deterministicReport.verdict}`,
-    `Offline Mentor Diagnosis: ${deterministicReport.diagnosis}`,
+    `Offline Mentor Raw Verdict: ${sanitizePromptField(deterministicReport.verdict, 260)}`,
+    `Offline Mentor Diagnosis: ${sanitizePromptField(deterministicReport.diagnosis, 360)}`,
     '',
     '--- SYLLABUS COMPLETION STATUS ---',
     `Overall Syllabus: ${syllabusSummary.completedChapters}/${syllabusSummary.totalChapters} chapters mastered (${syllabusSummary.overallCompletionPct}%)`,
@@ -465,11 +465,16 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
         : 'None yet'
     }`,
   );
-  if (overdue.length > 0) {
+  const rolledOverOverdue = pendingToday.filter((t) => {
+    const sched = t.dateScheduled || (typeof t.startTime === 'string' && /^\d{4}-\d{2}-\d{2}/.test(t.startTime) ? t.startTime.slice(0, 10) : '');
+    return Boolean(sched && sched < dateKey);
+  });
+  if (overdue.length > 0 || rolledOverOverdue.length > 0) {
+    const combinedOverdue = [...overdue, ...rolledOverOverdue];
     lines.push(
-      `Overdue Tasks (${overdue.length}): ${overdue
+      `Overdue Tasks (${combinedOverdue.length}): ${combinedOverdue
         .slice(0, 8)
-        .map((t) => `[due ${t.dateScheduled || String(t.startTime || '').slice(0, 10)}] ${sanitizePromptField(t.text)}`)
+        .map((t) => `[due ${sanitizePromptField(t.dateScheduled || String(t.startTime || '').slice(0, 10), 20)}] ${sanitizePromptField(t.text)}`)
         .join(' | ')}`,
     );
   }
@@ -485,7 +490,7 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
   lines.push('', '--- TRACKER 360 BACKLOG ROADMAP ---');
   if (backlogSummary.active) {
     lines.push(
-      `Roadmap "${backlogSummary.title}": ${backlogSummary.backlogTasksCompleted} done / ${backlogSummary.backlogTasksPending} pending tasks | ${backlogSummary.remainingChapters}/${backlogSummary.totalChapters} chapters remaining | Target ${backlogSummary.dailyHoursTarget || 'unset'}h/day`,
+      `Roadmap "${sanitizePromptField(backlogSummary.title, 100)}": ${backlogSummary.backlogTasksCompleted} done / ${backlogSummary.backlogTasksPending} pending tasks | ${backlogSummary.remainingChapters}/${backlogSummary.totalChapters} chapters remaining | Target ${backlogSummary.dailyHoursTarget || 'unset'}h/day`,
     );
   } else {
     lines.push('No active Tracker 360 backlog roadmap configured.');
@@ -498,7 +503,7 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
       const done = Array.isArray(h.completedTasks) ? h.completedTasks.length : 0;
       const planned = Array.isArray(h.plannedTasks) ? h.plannedTasks.length : done;
       lines.push(
-        `${d}: ${h.hoursStudied || 0}h study, +${h.xpEarned || 0} XP, ${h.sleepTime ?? '?'}h sleep, ${h.screenTime ?? '?'}h screen, tasks ${done}/${planned}${h.isMissed ? ` [MISSED: ${h.missedReason || 'unlogged'}]` : ''}`,
+        `${d}: ${h.hoursStudied || 0}h study, +${h.xpEarned || 0} XP, ${h.sleepTime ?? '?'}h sleep, ${h.screenTime ?? '?'}h screen, tasks ${done}/${planned}${h.isMissed ? ` [MISSED: ${sanitizePromptField(h.missedReason || 'unlogged', 60)}]` : ''}`,
       );
     }
   }
@@ -510,11 +515,11 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
       const errs = p.errorCounts
         ? Object.entries(p.errorCounts)
             .filter(([, v]) => (v || 0) > 0)
-            .map(([k, v]) => `${k}:${v}`)
+            .map(([k, v]) => `${sanitizePromptField(k, 30)}:${v}`)
             .join(',')
         : '';
       lines.push(
-        `${String(p.date || '').split('T')[0]} ${p.subject} - ${p.chapter}: ${p.correct}/${p.attempted} (${pct}%) in ${p.timeSpent}m${errs ? ` [Errors: ${errs}]` : ''}`,
+        `${String(p.date || '').split('T')[0]} ${sanitizePromptField(p.subject, 30)} - ${sanitizePromptField(p.chapter, 80)}: ${p.correct}/${p.attempted} (${pct}%) in ${p.timeSpent}m${errs ? ` [Errors: ${errs}]` : ''}`,
       );
     }
   }
@@ -522,10 +527,10 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
   if (activeHabits.length > 0 || activeGoals.length > 0) {
     lines.push('', '--- HABITS & MONTHLY GOALS ---');
     if (activeHabits.length > 0) {
-      lines.push(`Habits: ${activeHabits.map((h) => `${h.name} (${h.completedDays?.length || 0}d)`).join(' | ')}`);
+      lines.push(`Habits: ${activeHabits.map((h) => `${sanitizePromptField(h.name, 80)} (${h.completedDays?.length || 0}d)`).join(' | ')}`);
     }
     if (activeGoals.length > 0) {
-      lines.push(`Monthly Goals: ${activeGoals.map((g) => `[${g.completed ? 'DONE' : 'OPEN'}] ${g.text}`).join(' | ')}`);
+      lines.push(`Monthly Goals: ${activeGoals.map((g) => `[${g.completed ? 'DONE' : 'OPEN'}] ${sanitizePromptField(g.text, 120)}`).join(' | ')}`);
     }
   }
 
