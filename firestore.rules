@@ -60,14 +60,6 @@ service cloud.firestore {
       allow update: if isOwner(userId)
         && hasValidBoundedFields(request.resource.data, userId);
 
-      // Owner-isolated subcollections (sessions, tasks, metrics)
-      match /{subcollection}/{docId} {
-        allow read, delete: if isOwner(userId) && isValidId(subcollection) && isValidId(docId);
-        allow create, update: if isOwner(userId)
-          && isValidId(subcollection)
-          && isValidId(docId)
-          && request.resource.data.keys().size() <= 150;
-      }
     }
 
     // Default deny for all other paths (world-readable /test/{testId} removed per FORT-010)

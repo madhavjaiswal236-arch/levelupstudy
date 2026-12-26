@@ -9,7 +9,7 @@
 import type { Todo } from "../context/AppContext";
 import type { StudentScheduleProfile } from "./coach/student-model/profile";
 import type { BacklogPlan } from "./backlog/types";
-import { getActiveBacklogPlanKey, getActiveScheduleProfileKey, getLocalDateString } from "./utils";
+import { getActiveScheduleProfileKey, getLocalDateString } from "./utils";
 
 export interface StudyBlockWindow {
   start: string; // "HH:mm" e.g. "23:00"
@@ -109,51 +109,28 @@ const coerceValidTimeString = (val: any): string | undefined => {
  */
 export function sanitizeAndHealTodos<T extends Record<string, any>>(rawList: T[]): T[] {
   if (!Array.isArray(rawList)) return [];
-  const now = new Date();
-  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   return rawList.map((t: any) => {
     if (!t || typeof t !== "object") return t;
-    const cleanStart = coerceValidTimeString(t.startTime);
-    const cleanEnd = coerceValidTimeString(t.endTime);
-    const rawStartStr = t.startTime ? String(t.startTime) : undefined;
-    const rawEndStr = t.endTime ? String(t.endTime) : undefined;
-    const dSched = t.dateScheduled ? String(t.dateScheduled) : undefined;
-    const hasFractionalDuration = typeof t.durationMinutes === "number" && !Number.isInteger(t.durationMinutes);
-
-    const isStartTimeCorrupt = Boolean(t.startTime && !cleanStart);
-    const isEndTimeCorrupt = Boolean(t.endTime && !cleanEnd);
-    const isDateSchedCorrupt = Boolean(dSched && (dSched.includes("NaN") || !/^\d{4}-\d{2}-\d{2}/.test(dSched)));
-
-    // Also ensure we never leave half-corrupted start/end pairs or non-string timestamps
-    const needsNormalization =
-      isStartTimeCorrupt ||
-      isEndTimeCorrupt ||
-      isDateSchedCorrupt ||
-      hasFractionalDuration ||
-      (cleanStart && cleanStart !== rawStartStr) ||
-      (cleanEnd && cleanEnd !== rawEndStr) ||
-      (Boolean(cleanStart) && !cleanEnd) ||
-      (!cleanStart && Boolean(cleanEnd));
-
-    if (needsNormalization) {
-      let cleanDate = todayStr;
-      if (dSched && /^\d{4}-\d{2}-\d{2}/.test(dSched) && !dSched.includes("NaN")) {
-        cleanDate = dSched.slice(0, 10);
-      } else if (cleanStart && /^\d{4}-\d{2}-\d{2}/.test(cleanStart)) {
-        cleanDate = cleanStart.slice(0, 10);
-      } else if (rawStartStr && /^\d{4}-\d{2}-\d{2}/.test(rawStartStr) && !rawStartStr.includes("NaN")) {
-        cleanDate = rawStartStr.slice(0, 10);
-      }
-      const bothValid = Boolean(cleanStart && cleanEnd);
-      return {
-        ...t,
-        dateScheduled: cleanDate,
-        startTime: bothValid ? cleanStart : undefined,
-        endTime: bothValid ? cleanEnd : undefined,
-        ...(hasFractionalDuration ? { durationMinutes: Math.max(15, Math.round(t.durationMinutes)) } : {}),
-      };
-    }
-    return t;
+    const startTime = coerceValidTimeString(t.startTime);
+    const end = coerceValidTimeString(t.endTime);
+    const invalidDuration = t.durationMinutes !== undefined &&
+      (!Number.isInteger(t.durationMinutes) || t.durationMinutes <= 0);
+    const durationMinutes = Number.isFinite(t.durationMinutes) && t.durationMinutes > 0
+      ? Math.max(15, Math.round(t.durationMinutes)) : 90;
+    const endTime = startTime
+      ? (end && Date.parse(end) > Date.parse(startTime) ? end
+        : formatLocalISO(new Date(Date.parse(startTime) + durationMinutes * 60_000)))
+      : undefined;
+    const date = String(t.dateScheduled || "").slice(0, 10);
+    const invalidDate = !!date && formatLocalISO(parseDateKeySafely(date)).slice(0, 10) !== date;
+    if (!invalidDuration && !invalidDate && startTime === t.startTime && endTime === t.endTime) return t;
+    return {
+      ...t,
+      startTime,
+      endTime,
+      dateScheduled: date && !invalidDate ? date : startTime?.slice(0, 10) || getLocalDateString(),
+      durationMinutes,
+    };
   });
 }
 
@@ -177,39 +154,21 @@ export function getActiveStudyBlock(
   scheduleProfile?: StudentScheduleProfile | null,
   backlogPlan?: BacklogPlan | null
 ): StudyBlockWindow {
-  let startStr = scheduleProfile?.studyBlockStart || undefined;
-  let endStr = scheduleProfile?.studyBlockEnd || undefined;
-
-  if (!startStr && backlogPlan?.settings?.studyBlockStart) {
-    startStr = backlogPlan.settings.studyBlockStart;
-  }
-  if (!endStr && backlogPlan?.settings?.studyBlockEnd) {
-    endStr = backlogPlan.settings.studyBlockEnd;
-  }
-
-  if (!startStr || !endStr) {
-    if (typeof window !== "undefined") {
-      try {
-        const savedProfile =
-          localStorage.getItem(getActiveScheduleProfileKey()) ||
-          localStorage.getItem("LEVELUP_SCHEDULE_PROFILE");
-        if (savedProfile) {
-          const parsed = JSON.parse(savedProfile);
-          if (!startStr && parsed?.studyBlockStart) startStr = parsed.studyBlockStart;
-          if (!endStr && parsed?.studyBlockEnd) endStr = parsed.studyBlockEnd;
-        }
-        if (!startStr || !endStr) {
-          const savedPlan = localStorage.getItem(getActiveBacklogPlanKey());
-          if (savedPlan) {
-            const parsed = JSON.parse(savedPlan);
-            if (!startStr && parsed?.settings?.studyBlockStart) startStr = parsed.settings.studyBlockStart;
-            if (!endStr && parsed?.settings?.studyBlockEnd) endStr = parsed.settings.studyBlockEnd;
-          }
-        }
-      } catch {}
+  const validTime = (value?: string) => /^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(value || "");
+  const complete = (value?: { studyBlockStart?: string; studyBlockEnd?: string } | null) =>
+    validTime(value?.studyBlockStart) && validTime(value?.studyBlockEnd);
+  const settings = backlogPlan?.settings;
+  let source = complete(settings) ? settings : complete(scheduleProfile) ? scheduleProfile : null;
+  if (!source && typeof window !== "undefined") {
+    try {
+      const profile = JSON.parse(localStorage.getItem(getActiveScheduleProfileKey()) || "null");
+      if (complete(profile)) source = profile;
+    } catch {
+      // Missing or invalid scoped preferences use the default pair.
     }
   }
-
+  const startStr = source?.studyBlockStart;
+  const endStr = source?.studyBlockEnd;
   const parsedStart = parseTimeHHMM(startStr, 6, 0);
   const parsedEnd = parseTimeHHMM(endStr, 22, 0);
   const sHour = parsedStart.h;
@@ -226,7 +185,7 @@ export function getActiveStudyBlock(
     endTotalMins += 24 * 60;
   }
 
-  const duration = Math.max(60, endTotalMins - startTotalMins);
+  const duration = endTotalMins - startTotalMins;
 
   return {
     start: parsedStart.formatted,
@@ -267,106 +226,41 @@ export function calculateNextAvailableStudySlot(
   existingTasks: Todo[] = [],
   blockStartStr: string = "06:00",
   blockEndStr: string = "22:00"
-): { startTime: string; endTime: string; dateScheduled: string } {
-  const parsedStart = parseTimeHHMM(blockStartStr, 6, 0);
-  const parsedEnd = parseTimeHHMM(blockEndStr, 22, 0);
-  const sHour = parsedStart.h;
-  const sMin = parsedStart.m;
-  const eHour = parsedEnd.h;
-  const eMin = parsedEnd.m;
-
-  const blockStartMins = sHour * 60 + sMin;
-  const morningTailMins = eHour * 60 + eMin;
-  const isOvernight = morningTailMins <= blockStartMins;
-  let blockEndMins = isOvernight ? morningTailMins + 24 * 60 : morningTailMins;
-
-  // Base timestamp for targetDate at 00:00:00 local time
-  const baseDate = parseDateKeySafely(targetDateStr);
-
-  const now = new Date();
-  const todayStr = getLocalDateString(now);
-  const isTargetToday = targetDateStr === todayStr;
-  const nowOffsetMins = (now.getTime() - baseDate.getTime()) / 60000;
-  const safeDurationInput = Number.isFinite(durationMinutes) && durationMinutes > 0 ? durationMinutes : 90;
-  const taskDuration = Math.min(480, Math.max(30, Math.round(safeDurationInput)));
-
-  // Check if now is within target date and currently inside the morning tail of an overnight block (e.g. 00:00 to 08:00 AM)
-  const isCurrentlyInMorningTail =
-    isTargetToday &&
-    isOvernight &&
-    nowOffsetMins >= 0 &&
-    nowOffsetMins < morningTailMins - 15;
-
-  let windowStartMins = blockStartMins;
-  let windowEndMins = blockEndMins;
-
-  if (isCurrentlyInMorningTail) {
-    // Student is studying right now in the morning segment (00:00 -> 08:00)
-    windowStartMins = Math.ceil(nowOffsetMins / 15) * 15;
-    windowEndMins = morningTailMins;
-  } else if (isTargetToday && nowOffsetMins > blockStartMins && nowOffsetMins < blockEndMins - 15) {
-    // Only adjust to current quarter-hour when scheduling ad-hoc tasks for TODAY
-    windowStartMins = Math.ceil(nowOffsetMins / 15) * 15;
+): { startTime: string; endTime: string; dateScheduled: string } | null {
+  const start = parseTimeHHMM(blockStartStr, 6, 0);
+  const end = parseTimeHHMM(blockEndStr, 22, 0);
+  const date = parseDateKeySafely(targetDateStr);
+  if (formatLocalISO(date).slice(0, 10) !== targetDateStr) return null;
+  const startMs = date.setHours(start.h, start.m, 0, 0);
+  if (end.h * 60 + end.m <= start.h * 60 + start.m) date.setDate(date.getDate() + 1);
+  const endMs = date.setHours(end.h, end.m, 0, 0);
+  const durationMs = (Number.isFinite(durationMinutes) && durationMinutes > 0
+    ? Math.max(15, Math.round(durationMinutes)) : 90) * 60_000;
+  // Wall-clock boundaries, elapsed durations. Yesterday's overnight interval may still be open.
+  let candidate = Math.max(startMs, Math.ceil(Date.now() / 900_000) * 900_000);
+  const occupied: { start: number; end: number }[] = [];
+  for (const task of existingTasks) {
+    if (task.isDeleted || !task.startTime) continue;
+    const from = Date.parse(task.startTime);
+    const until = Date.parse(task.endTime || "");
+    const fallback = Number.isFinite(task.durationMinutes) && task.durationMinutes! > 0 ? task.durationMinutes! : 60;
+    const to = until > from ? until : from + fallback * 60_000;
+    if (to > candidate && from < endMs) occupied.push({ start: from, end: to });
   }
-
-  // Extract all existing tasks belonging to this study window
-  const occupiedIntervals: { start: number; end: number }[] = [];
-  existingTasks.forEach((t) => {
-    if (t.isDeleted || t.completed || !t.startTime) return;
-    const tStartMs = new Date(t.startTime).getTime();
-    if (isNaN(tStartMs)) return;
-    const tEndMs = t.endTime ? new Date(t.endTime).getTime() : tStartMs + (t.durationMinutes || 60) * 60000;
-    const startOffsetMins = (tStartMs - baseDate.getTime()) / 60000;
-    const endOffsetMins = (tEndMs - baseDate.getTime()) / 60000;
-
-    if (endOffsetMins > windowStartMins && startOffsetMins < windowEndMins) {
-      occupiedIntervals.push({
-        start: Math.max(windowStartMins, startOffsetMins),
-        end: Math.min(windowEndMins, Math.max(startOffsetMins + 15, endOffsetMins)),
-      });
-    }
-  });
-
-  // Sort intervals by start offset
-  occupiedIntervals.sort((a, b) => a.start - b.start);
-
-  let candidateStart = windowStartMins;
-
-  // Find a free window between candidateStart and windowEndMins
-  for (const interval of occupiedIntervals) {
-    if (interval.end <= candidateStart) {
-      continue;
-    }
-    if (interval.start >= candidateStart + taskDuration) {
-      // Free gap found!
-      break;
-    }
-    // Jump past the occupied interval with a 5-minute breather
-    candidateStart = Math.max(candidateStart, interval.end + 5);
+  occupied.sort((a, b) => a.start - b.start);
+  for (const interval of occupied) {
+    if (interval.end <= candidate) continue;
+    if (interval.start >= candidate + durationMs) break;
+    candidate = Math.ceil(interval.end / 60_000) * 60_000 + 5 * 60_000;
   }
+  if (candidate + durationMs > endMs) return null;
 
-  let finalStartMins = candidateStart;
-  const maxAllowedStart = Math.max(windowStartMins, windowEndMins - taskDuration);
-  if (finalStartMins + taskDuration > windowEndMins) {
-    // Window is full or shorter than taskDuration; fit cleanly at or after windowStartMins without going negative
-    if (occupiedIntervals.length === 0) {
-      finalStartMins = windowStartMins;
-    } else {
-      const last = occupiedIntervals[occupiedIntervals.length - 1];
-      finalStartMins = Math.min(last.end + 5, maxAllowedStart);
-      if (finalStartMins < windowStartMins) finalStartMins = windowStartMins;
-    }
-  }
-
-  const finalEndMins = finalStartMins + taskDuration;
-
-  // Compute exact Date objects ensuring start < end across midnight
-  const startDateObj = new Date(baseDate.getTime() + finalStartMins * 60 * 1000);
-  const endDateObj = new Date(baseDate.getTime() + finalEndMins * 60 * 1000);
-
+  const startTime = formatLocalISO(new Date(candidate));
+  const endTime = formatLocalISO(new Date(candidate + durationMs));
+  // Preserve the instant during a repeated local hour after a daylight saving change.
   return {
-    startTime: formatLocalISO(startDateObj),
-    endTime: formatLocalISO(endDateObj),
+    startTime: Date.parse(startTime) === candidate ? startTime : new Date(candidate).toISOString(),
+    endTime: Date.parse(endTime) === candidate + durationMs ? endTime : new Date(candidate + durationMs).toISOString(),
     dateScheduled: targetDateStr,
   };
 }
@@ -413,10 +307,12 @@ export function realignTasksToStudyBlock(
 
   const result: Todo[] = tasks.slice();
 
-  dateMap.forEach((indices, dKey) => {
+  let nextStart = 0;
+  for (const dKey of [...dateMap.keys()].sort()) {
+    const indices = dateMap.get(dKey)!;
     const baseDate = parseDateKeySafely(dKey);
     const BREAK_MINS = 10;
-    let cursorMins = startTotalMins;
+
 
     indices.forEach((idx) => {
       const task = tasks[idx];
@@ -425,13 +321,25 @@ export function realignTasksToStudyBlock(
         : 90;
       const durMins = Math.min(480, Math.max(15, Math.round(rawDur)));
 
-      // Never schedule before startTotalMins and never stack overflow tasks onto the same slot
-      const slotStartMins = Math.max(startTotalMins, cursorMins);
-      const slotEndMins = slotStartMins + durMins;
-      cursorMins = slotEndMins + BREAK_MINS;
-
-      const startDateObj = new Date(baseDate.getTime() + slotStartMins * 60 * 1000);
-      const endDateObj = new Date(baseDate.getTime() + slotEndMins * 60 * 1000);
+      // Carry whole tasks into the next day's block instead of stacking overflow.
+      if (durMins > endTotalMins - startTotalMins) {
+        result[idx] = { ...task, startTime: undefined, endTime: undefined, calendarSynced: false };
+        return;
+      }
+      const startDateObj = new Date(baseDate);
+      startDateObj.setMinutes(startTotalMins);
+      let windowEnd = new Date(baseDate);
+      windowEnd.setMinutes(endTotalMins);
+      while (Math.max(nextStart, startDateObj.getTime()) + durMins * 60_000 > windowEnd.getTime()) {
+        baseDate.setDate(baseDate.getDate() + 1);
+        startDateObj.setTime(baseDate.getTime());
+        startDateObj.setMinutes(startTotalMins);
+        windowEnd = new Date(baseDate);
+        windowEnd.setMinutes(endTotalMins);
+      }
+      startDateObj.setTime(Math.max(nextStart, startDateObj.getTime()));
+      const endDateObj = new Date(startDateObj.getTime() + durMins * 60_000);
+      nextStart = endDateObj.getTime() + BREAK_MINS * 60_000;
       const isGenuineSynced = Boolean(
         task.calendarSynced &&
           task.calendarEventId &&
@@ -443,13 +351,13 @@ export function realignTasksToStudyBlock(
         durationMinutes: durMins,
         startTime: formatLocalISO(startDateObj),
         endTime: formatLocalISO(endDateObj),
-        dateScheduled: dKey,
+        dateScheduled: formatLocalISO(baseDate).slice(0, 10),
         calendarSynced: isGenuineSynced,
         calendarEventId: task.calendarEventId || `local-${task.id}`,
         updatedAt: Date.now(),
       };
     });
-  });
+  }
 
   return result;
 }

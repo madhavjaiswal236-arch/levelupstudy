@@ -1,7 +1,10 @@
 import { Todo, generateUniqueTaskId } from '@/context/AppContext';
 import { getLocalDateString } from '@/lib/utils';
 import { BacklogPlan, RoadmapDay } from './types';
-import { addDaysToDate } from './engine';
+import { addDaysToDate, canApplyRoadmap } from './engine';
+import { bindLegacyTasks, ownedByPlan, removableByPlan } from './ownership';
+import { getTimestampMs } from '@/lib/sync/reconciliation';
+import { getActiveStudyBlock } from '@/lib/studyBlock';
 import {
   classifyPracticeSubtype,
   classifyRevisionSubtype,
@@ -10,6 +13,8 @@ import {
 } from './signature';
 import {
   fetchGoogleCalendarEventsDetailed,
+  isOwnedCalendarEvent,
+  updateCalendarEventTime,
   batchDeleteCalendarEvents,
   createCalendarEventDirect,
   CalendarEventsFetchResult,
@@ -63,13 +68,7 @@ export interface BuildRoadmapSyncResult {
   planEndDate: string;
 }
 
-/**
- * Authoritatively builds `todos` directly from `backlogPlan.roadmap`:
- * - Every roadmap task is guaranteed to appear on its exact roadmap day & sequential time slot (09:00 AM + 15m breaks)
- * - Existing completion state, XP, homework/DPP flags, and valid calendarEventId are preserved via task signatures
- * - ALL non-roadmap tasks or stale backlog tasks falling inside `[planStartDate .. planEndDate]` are converted
- *   into tombstone records (`isDeleted: true, deletedAt`) so Firestore sync never resurrects old tasks in between.
- */
+/** Keep personal, foreign, completed and ambiguous work separate from plan candidates. */
 export function buildTodosFromRoadmapPreservingProgress(
   roadmap: RoadmapDay[],
   planId: string,
@@ -77,6 +76,9 @@ export function buildTodosFromRoadmapPreservingProgress(
   options?: {
     todayStr?: string;
     nowMs?: number;
+    studyBlockStart?: string;
+    previousPlanId?: string;
+    removeObsolete?: boolean;
   }
 ): BuildRoadmapSyncResult {
   const nowMs = options?.nowMs ?? Date.now();
@@ -92,15 +94,12 @@ export function buildTodosFromRoadmapPreservingProgress(
   const planStartDate = validDates[0] || todayStr;
   const planEndDate = validDates[validDates.length - 1] || planStartDate;
 
-  // Candidate pool for preserving completion / metadata on matched roadmap items.
-  // Order priority: completed & non-deleted first, then incomplete non-deleted, then deleted.
-  const sortedCandidates = [...(existingTodos || [])].sort((a, b) => {
-    const score = (t: Todo) => (t.isDeleted ? 0 : 10) + (t.completed ? 5 : 0) + (t.isBacklogTask ? 2 : 0);
-    return score(b) - score(a);
-  });
+  const bound = bindLegacyTasks(existingTodos, planId, roadmap);
+  const sortedCandidates = bound.filter(t => ownedByPlan(t, planId) && !t.isDeleted)
+    .sort((a, b) => Number(b.completed) - Number(a.completed));
 
   // Index candidates by legacy/canonical signatures and chapter+type+lec tuple
-  const claimedExistingIds = new Set<string>();
+  const claimedExistingIds = new Set<Todo>();
   const findMatchingExistingTodo = (
     task: RoadmapDay['tasks'][number],
     synthesizedCandidate: Partial<Todo>
@@ -147,20 +146,20 @@ export function buildTodosFromRoadmapPreservingProgress(
 
     // 1. Direct ID match
     const byId = sortedCandidates.find(
-      (t) => !claimedExistingIds.has(String(t.id)) && String(t.id) === String(task.id)
+      (t) => !claimedExistingIds.has(t) && String(t.id) === String(task.id)
     );
     if (byId) return byId;
 
     // 2. Exact canonical signature match (never collides mid vs final practice or part vs full revision)
     const byCanonical = sortedCandidates.find((t) => {
-      if (claimedExistingIds.has(String(t.id))) return false;
+      if (claimedExistingIds.has(t)) return false;
       return getTaskSignature(t) === canonicalSig && !hasSubtypeConflict(t);
     });
     if (byCanonical) return byCanonical;
 
     // 3. Legacy signature match guarded against subtype collision
     const byLegacySig = sortedCandidates.find((t) => {
-      if (claimedExistingIds.has(String(t.id)) || hasSubtypeConflict(t)) return false;
+      if (claimedExistingIds.has(t) || hasSubtypeConflict(t)) return false;
       const tSigs = getTaskSignaturesWithLegacy(t);
       return tSigs.some((s) => targetSigs.has(s));
     });
@@ -168,7 +167,7 @@ export function buildTodosFromRoadmapPreservingProgress(
 
     // 4. Chapter + type + lectureNumber + subtype fallback
     return sortedCandidates.find((t) => {
-      if (claimedExistingIds.has(String(t.id)) || hasSubtypeConflict(t)) return false;
+      if (claimedExistingIds.has(t) || hasSubtypeConflict(t)) return false;
       if (!t.isBacklogTask) return false;
       const sameSubject =
         !t.subject ||
@@ -189,7 +188,8 @@ export function buildTodosFromRoadmapPreservingProgress(
   const activeRoadmapTodos: Todo[] = [];
 
   roadmap.forEach((day) => {
-    let currentStartMins = 9 * 60; // 09:00 AM start
+    const [hour, minute] = (options?.studyBlockStart || '09:00').split(':').map(Number);
+    let currentStartMins = hour * 60 + minute;
     const dayDateClean = (day.date || planStartDate).slice(0, 10);
 
     day.tasks.forEach((task) => {
@@ -247,23 +247,23 @@ export function buildTodosFromRoadmapPreservingProgress(
 
       const matched = findMatchingExistingTodo(task, probe);
       if (matched) {
-        claimedExistingIds.add(String(matched.id));
+        claimedExistingIds.add(matched);
       }
 
-      const isCompleted = Boolean(matched?.completed || task.completed);
+      const isCompleted = Boolean(matched ? matched.completed : task.completed);
       const todoItem: Todo = {
         ...(matched || {}),
-        id: matched?.id ?? generateUniqueTaskId(`bl_${task.chapterId.slice(0, 6)}`),
+        id: matched?.id ?? generateUniqueTaskId(`bl_${(task.chapterId || "legacy").slice(0, 6)}`),
         text: task.title,
         completed: isCompleted,
-        xpAwarded: matched?.xpAwarded ?? isCompleted,
+        xpAwarded: Boolean(matched?.xpAwarded || isCompleted),
         completedAt: isCompleted ? matched?.completedAt : undefined,
         completedDate: isCompleted ? matched?.completedDate : undefined,
         homeworkDone: matched?.homeworkDone,
         dppDone: matched?.dppDone,
         xpReward: matched?.xpReward || defaultXp,
         type: capitalizedType,
-        priority: task.type === 'lecture' || task.type === 'test' ? 'High' : 'Medium',
+        priority: matched?.priority || (task.type === 'lecture' || task.type === 'test' ? 'High' : 'Medium'),
         subject: task.subject,
         chapter: task.chapter,
         lectureNumber: task.lectureNumber,
@@ -279,6 +279,8 @@ export function buildTodosFromRoadmapPreservingProgress(
         dateScheduled: dayDateClean,
         isDeleted: false,
         deletedAt: undefined,
+        calendarSynced: matched?.startTime === startISO && matched?.endTime === endISO
+          ? matched.calendarSynced : false,
         updatedAt: nowMs,
       };
 
@@ -287,41 +289,19 @@ export function buildTodosFromRoadmapPreservingProgress(
     });
   });
 
-  // Every leftover task from existingTodos is either preserved (if strictly outside the roadmap window and not a backlog task)
-  // OR tombstoned (if it's an old backlog task, inside [planStartDate .. planEndDate], or an undated incomplete task while today is inside the roadmap).
-  const todayInRange = todayStr >= planStartDate && todayStr <= planEndDate;
   const preservedOutsideTodos: Todo[] = [];
   const deletedTodos: Todo[] = [];
-
-  (existingTodos || []).forEach((t) => {
-    if (!t || (typeof t.id !== 'string' && typeof t.id !== 'number')) return;
-    if (claimedExistingIds.has(String(t.id))) return;
-
-    if (t.isDeleted) {
-      // Keep existing recent tombstone intact
-      deletedTodos.push(t);
-      return;
-    }
-
-    const schedDate = t.dateScheduled?.slice(0, 10) || t.startTime?.slice(0, 10) || null;
-    const endDate = t.endTime?.slice(0, 10) || schedDate;
-
-    const isInsideRoadmapWindow = Boolean(
-      schedDate && endDate && endDate >= planStartDate && schedDate <= planEndDate
-    );
-    const isUndatedVisibleToday = !schedDate && !t.completed && todayInRange;
-
-    if (t.isBacklogTask || t.backlogChapterId || isInsideRoadmapWindow || isUndatedVisibleToday) {
-      deletedTodos.push({
-        ...t,
-        isDeleted: true,
-        deletedAt: nowMs,
-        updatedAt: nowMs,
-      });
+  const previousPlanId = options?.previousPlanId || planId;
+  for (const task of bound) {
+    if (claimedExistingIds.has(task)) continue;
+    if (task.isDeleted) {
+      deletedTodos.push(task);
+    } else if (options?.removeObsolete && removableByPlan(task, previousPlanId)) {
+      deletedTodos.push({ ...task, isDeleted: true, deletedAt: nowMs, updatedAt: nowMs });
     } else {
-      preservedOutsideTodos.push(t);
+      preservedOutsideTodos.push(task);
     }
-  });
+  }
 
   const syncedTodos = [...preservedOutsideTodos, ...activeRoadmapTodos, ...deletedTodos];
 
@@ -335,57 +315,19 @@ export function buildTodosFromRoadmapPreservingProgress(
   };
 }
 
-/**
- * Tombstones stale pendingTasks (any backlog task, task inside `[planStartDate .. planEndDate]`,
- * or undated incomplete task while today is inside the roadmap window) so Dashboard, Missions,
- * and Syllabus stay strictly aligned with the synced Tracker 360 roadmap without Firestore resurrection.
- */
 export function prunePendingTasksForRoadmap(
-  pendingTasks: Todo[] | undefined,
-  planStartDate: string,
-  planEndDate: string,
-  todayStr: string,
-  nowMs: number
-): {
-  finalPendingTasks: Todo[];
-  newlyTombstonedPending: Todo[];
-} {
-  if (!Array.isArray(pendingTasks) || pendingTasks.length === 0) {
-    return { finalPendingTasks: [], newlyTombstonedPending: [] };
-  }
-
-  const todayInRange = todayStr >= planStartDate && todayStr <= planEndDate;
-  const finalPendingTasks: Todo[] = [];
+  pendingTasks: Todo[] = [],
+  planId: string,
+  nowMs: number,
+  removeObsolete = false
+) {
   const newlyTombstonedPending: Todo[] = [];
-
-  pendingTasks.forEach((t) => {
-    if (!t || (typeof t.id !== 'string' && typeof t.id !== 'number')) return;
-    if (t.isDeleted) {
-      finalPendingTasks.push(t);
-      return;
-    }
-
-    const schedDate = t.dateScheduled?.slice(0, 10) || t.startTime?.slice(0, 10) || null;
-    const endDate = t.endTime?.slice(0, 10) || schedDate;
-    const isInsideRoadmapWindow = Boolean(
-      schedDate && endDate && endDate >= planStartDate && schedDate <= planEndDate
-    );
-    const isUndatedVisibleToday = !schedDate && !t.completed && todayInRange;
-
-    if (t.isBacklogTask || t.backlogChapterId || isInsideRoadmapWindow || isUndatedVisibleToday) {
-      const tombstone: Todo = {
-        ...t,
-        isDeleted: true,
-        deletedAt: nowMs,
-        updatedAt: nowMs,
-      };
-      finalPendingTasks.push(tombstone);
-      newlyTombstonedPending.push(tombstone);
-    } else {
-      finalPendingTasks.push(t);
-    }
+  const finalPendingTasks = pendingTasks.map(task => {
+    if (!removeObsolete || !removableByPlan(task, planId)) return task;
+    const deleted = { ...task, isDeleted: true, deletedAt: nowMs, updatedAt: nowMs };
+    newlyTombstonedPending.push(deleted);
+    return deleted;
   });
-
   return { finalPendingTasks, newlyTombstonedPending };
 }
 
@@ -410,46 +352,34 @@ export function mergeSyncedTodosWithLatest(
     const key = String(st.id);
     mergedIds.add(key);
     const live = latestById.get(key);
-    if (live && ((live.updatedAt || 0) > syncStartedAtMs || (live.completed && !st.completed))) {
-      return {
-        ...st,
-        text: live.text ?? st.text,
-        completed: Boolean(live.completed || st.completed),
-        xpAwarded: live.xpAwarded ?? st.xpAwarded,
-        completedAt: live.completedAt ?? st.completedAt,
-        completedDate: live.completedDate ?? st.completedDate,
-        homeworkDone: Boolean(live.homeworkDone || st.homeworkDone),
-        dppDone: Boolean(live.dppDone || st.dppDone),
-        startTime: live.startTime ?? st.startTime,
-        endTime: live.endTime ?? st.endTime,
-        dateScheduled: live.dateScheduled ?? st.dateScheduled,
-        durationMinutes: live.durationMinutes ?? st.durationMinutes,
-        isDeleted: live.isDeleted,
-        deletedAt: live.deletedAt,
-        calendarEventId: st.calendarEventId || live.calendarEventId,
-        calendarSynced: Boolean(st.calendarSynced || live.calendarSynced),
-        updatedAt: Math.max(Number(st.updatedAt || 0), Number(live.updatedAt || 0)),
-      };
-    }
-    if (live && st.completed && !live.completed) {
-      return { ...st, completed: true, xpAwarded: st.xpAwarded ?? live.xpAwarded };
-    }
-    return st;
+    if (!live) return st;
+    const edited = getTimestampMs(live.updatedAt) > syncStartedAtMs;
+    const undo = Math.max(getTimestampMs(live.uncheckedAt), getTimestampMs(st.uncheckedAt));
+    const done = [st, live].filter(t => t.completed).sort((a, b) =>
+      getTimestampMs(b.completedAt ?? b.updatedAt) - getTimestampMs(a.completedAt ?? a.updatedAt))[0];
+    const completed = Boolean(done && getTimestampMs(done.completedAt ?? done.updatedAt) >= undo);
+    const keepLiveLink = edited && live.calendarEventId && !live.calendarEventId.startsWith('local-');
+    return {
+      ...(edited || (live.completed && !st.completed) ? live : st),
+      completed,
+      completedDate: completed ? done.completedDate : undefined,
+      completedAt: completed ? done.completedAt : undefined,
+      uncheckedAt: completed ? undefined : undo || undefined,
+      xpAwarded: Boolean(live.xpAwarded || st.xpAwarded),
+      homeworkDone: Boolean(live.homeworkDone || st.homeworkDone),
+      dppDone: Boolean(live.dppDone || st.dppDone),
+      calendarEventId: keepLiveLink ? live.calendarEventId : st.calendarEventId || live.calendarEventId,
+      calendarSynced: keepLiveLink ? live.calendarSynced : st.calendarSynced ?? live.calendarSynced,
+    };
   });
-
-  // Preserve any brand-new non-deleted tasks created by the user while sync was running
-  (latestTodos || []).forEach((live) => {
-    if (!live || (typeof live.id !== 'string' && typeof live.id !== 'number')) return;
-    const key = String(live.id);
-    if (!mergedIds.has(key) && ((live.updatedAt || 0) > syncStartedAtMs || live.completed || live.calendarEventId)) {
-      merged.push(live);
-    }
-  });
-
+  for (const task of latestTodos) {
+    if (!mergedIds.has(String(task.id))) merged.push(task);
+  }
   return merged;
 }
 
 export interface RoadmapCalendarOps {
+  updateEvent?: typeof updateCalendarEventTime;
   fetchEvents?: (timeMin: Date, timeMax: Date) => Promise<any[]>;
   fetchEventsDetailed?: (timeMin: Date, timeMax: Date) => Promise<CalendarEventsFetchResult>;
   batchDeleteEvents?: (ids: (string | undefined | null)[]) => Promise<number>;
@@ -459,7 +389,8 @@ export interface RoadmapCalendarOps {
     endTime: Date,
     type: string,
     isCompleted: boolean,
-    taskId?: string | number
+    taskId?: string | number,
+    planId?: string
   ) => Promise<{ id: string; startTime: string; endTime: string } | null>;
 }
 
@@ -476,6 +407,7 @@ export interface SyncScheduleWithRoadmapResult {
   failedGoogleCount: number;
   keptGoogleCount: number;
   remainingGoogleEvents: any[];
+  cancelled?: boolean;
   abortedDueToFetchError?: boolean;
   fetchError?: string;
 }
@@ -488,14 +420,7 @@ export interface SyncScheduleOptions {
   waveCooldownMs?: number;
 }
 
-/**
- * Full authoritative sync:
- * 1. Syncs local `todos` strictly to `backlogPlan.roadmap` and tombstones all non-roadmap tasks inside `[planStartDate .. planEndDate]`.
- * 2. If `hasGoogleAuth`, fetches ALL events from the dedicated "LevelUp Study" secondary Google Calendar in `[planStartDate .. planEndDate]`
- *    using fail-closed error handling (FORT-005): if the fetch fails or is incomplete, Google Calendar mutations are aborted cleanly.
- *    Otherwise, keeps exact 1-to-1 roadmap matches, deletes stray LevelUp Study events inside `[planStartDate .. planEndDate]`,
- *    and creates all missing roadmap events cleanly with rate-limit pacing & retries.
- */
+/** Reconcile a single plan. Ordinary sync never removes unmatched work. */
 export async function syncScheduleWithRoadmap(params: {
   backlogPlan: BacklogPlan;
   todos: Todo[];
@@ -504,13 +429,17 @@ export async function syncScheduleWithRoadmap(params: {
   todayStr?: string;
   calendarOps?: RoadmapCalendarOps;
   syncOptions?: SyncScheduleOptions;
+  confirmRemoval?: (tasks: Todo[]) => boolean;
 }): Promise<SyncScheduleWithRoadmapResult> {
   const { backlogPlan, todos, pendingTasks, hasGoogleAuth, calendarOps, syncOptions } = params;
   const roadmap = backlogPlan.roadmap || [];
+  if (backlogPlan.metrics?.unscheduledReason || backlogPlan.metrics?.feasibilityStatus === 'INCOMPLETE' ||
+      (backlogPlan.metrics?.taskCount != null && !canApplyRoadmap(backlogPlan))) {
+    throw new Error("This plan is incomplete. Adjust the study block or workload before syncing.");
+  }
   const syncNowMs = Date.now();
   const effectiveTodayStr = params.todayStr ?? getLocalDateString();
 
-  const batchDeleteFn = calendarOps?.batchDeleteEvents ?? batchDeleteCalendarEvents;
   const createDirectFn = calendarOps?.createEventDirect ?? createCalendarEventDirect;
 
   const {
@@ -522,21 +451,26 @@ export async function syncScheduleWithRoadmap(params: {
     planEndDate,
   } = buildTodosFromRoadmapPreservingProgress(roadmap, backlogPlan.id, todos, {
     todayStr: effectiveTodayStr,
+    studyBlockStart: backlogPlan.settings?.studyBlockStart,
     nowMs: syncNowMs,
+    removeObsolete: Boolean(params.confirmRemoval),
   });
 
   const { finalPendingTasks, newlyTombstonedPending } = prunePendingTasksForRoadmap(
-    pendingTasks,
-    planStartDate,
-    planEndDate,
-    effectiveTodayStr,
-    syncNowMs
+    pendingTasks, backlogPlan.id, syncNowMs, Boolean(params.confirmRemoval)
   );
 
   const deletedTodoCount = deletedTodos.filter((t) => t.deletedAt === syncNowMs).length;
   const deletedPendingCount = newlyTombstonedPending.length;
   const deletedLocalCount = deletedTodoCount + deletedPendingCount;
-
+  const removal = [...deletedTodos.filter(t => t.deletedAt === syncNowMs), ...newlyTombstonedPending];
+  const abort = (fetchError: string): SyncScheduleWithRoadmapResult => ({
+    finalTodos: todos, finalPendingTasks: pendingTasks ?? [], planStartDate, planEndDate,
+    roadmapTaskCount: activeRoadmapTodos.length, deletedLocalCount: 0, deletedPendingCount: 0,
+    deletedGoogleCount: 0, createdGoogleCount: 0, failedGoogleCount: 0, keptGoogleCount: 0,
+    abortedDueToFetchError: true, fetchError, remainingGoogleEvents: []
+  });
+  if (removal.length && !params.confirmRemoval?.(removal)) return abort("Cleanup cancelled.");
   if (!hasGoogleAuth || roadmap.length === 0) {
     return {
       finalTodos: syncedTodos,
@@ -596,13 +530,13 @@ export async function syncScheduleWithRoadmap(params: {
       fetchResult.error
     );
     return {
-      finalTodos: syncedTodos,
-      finalPendingTasks,
+      finalTodos: todos,
+      finalPendingTasks: pendingTasks ?? [],
       planStartDate,
       planEndDate,
       roadmapTaskCount: activeRoadmapTodos.length,
-      deletedLocalCount,
-      deletedPendingCount,
+      deletedLocalCount: 0,
+      deletedPendingCount: 0,
       deletedGoogleCount: 0,
       createdGoogleCount: 0,
       failedGoogleCount: activeRoadmapTodos.length,
@@ -613,111 +547,30 @@ export async function syncScheduleWithRoadmap(params: {
     };
   }
 
-  const gcalEvents: any[] = fetchResult.events;
+  const gcalEvents = fetchResult.events;
 
-  const TWO_MIN_MS = 2 * 60 * 1000;
   const keptGoogleIds = new Set<string>();
   const matchedEventsList: any[] = [];
-
-  // Match each active roadmap todo 1-to-1 against fetched Google Calendar events
-  const updatedRoadmapTodos = activeRoadmapTodos.map((rt) => {
-    const rtStartMs = new Date(rt.startTime!).getTime();
-    const rtEndMs = new Date(rt.endTime!).getTime();
-    const rtNorm = normalizeCalendarTitle(rt.text);
-
-    // 1. Prefer previously linked event if it still matches title + start + end cleanly
-    let matchedEv = rt.calendarEventId && !rt.calendarEventId.startsWith('local-')
-      ? gcalEvents.find((ge) => {
-          if (!ge?.id || ge.status === 'cancelled' || keptGoogleIds.has(ge.id)) return false;
-          if (ge.id !== rt.calendarEventId) return false;
-          if (!ge.start?.dateTime || !ge.end?.dateTime) return false;
-          const gStart = new Date(ge.start.dateTime).getTime();
-          const gEnd = new Date(ge.end.dateTime).getTime();
-          return (
-            normalizeCalendarTitle(ge.summary) === rtNorm &&
-            Math.abs(gStart - rtStartMs) <= TWO_MIN_MS &&
-            Math.abs(gEnd - rtEndMs) <= TWO_MIN_MS
-          );
-        })
-      : undefined;
-
-    // 2. Otherwise look for any exact-slot unclaimed match in gcalEvents
-    if (!matchedEv) {
-      matchedEv = gcalEvents.find((ge) => {
-        if (!ge?.id || ge.status === 'cancelled' || keptGoogleIds.has(ge.id)) return false;
-        if (!ge.start?.dateTime || !ge.end?.dateTime) return false;
-        const gStart = new Date(ge.start.dateTime).getTime();
-        const gEnd = new Date(ge.end.dateTime).getTime();
-        return (
-          normalizeCalendarTitle(ge.summary) === rtNorm &&
-          Math.abs(gStart - rtStartMs) <= TWO_MIN_MS &&
-          Math.abs(gEnd - rtEndMs) <= TWO_MIN_MS
-        );
-      });
-    }
-
-    if (matchedEv?.id) {
-      keptGoogleIds.add(matchedEv.id);
-      matchedEventsList.push(matchedEv);
-      return {
-        ...rt,
-        calendarEventId: matchedEv.id,
-        calendarSynced: true,
-      };
-    }
-
-    // Old calendarEventId (if any) didn't match exact roadmap schedule; clear it so we delete & recreate cleanly
-    return {
-      ...rt,
-      calendarEventId: undefined,
-      calendarSynced: false,
-    };
+  const updatedRoadmapTodos = activeRoadmapTodos.map(rt => {
+    const event = gcalEvents.find(ge => !keptGoogleIds.has(ge.id) && isOwnedCalendarEvent(ge, rt));
+    if (!event) return { ...rt, calendarEventId: undefined, calendarSynced: false };
+    keptGoogleIds.add(event.id);
+    matchedEventsList.push(event);
+    return { ...rt, calendarEventId: event.id, calendarSynced: true };
   });
-
-  // Delete non-kept events inside the dedicated LevelUp Study secondary calendar within [planStartDate .. planEndDate]
-  const googleIdsToDelete = new Set<string>();
-
-  gcalEvents.forEach((ge) => {
-    if (!ge?.id || ge.status === 'cancelled') return;
-    if (keptGoogleIds.has(ge.id)) return;
-    if (ge.eventType === 'birthday') return; // read-only Google system event
-
-    const { startDate, endDate } = getGoogleEventDateBounds(ge);
-    if (startDate && endDate && endDate >= planStartDate && startDate <= planEndDate) {
-      googleIdsToDelete.add(ge.id);
-    }
-  });
-
-  // Also ensure any previously-linked event on tombstoned or superseded tasks inside the schedule gets deleted
-  deletedTodos.forEach((dt) => {
-    if (dt.calendarEventId && !dt.calendarEventId.startsWith('local-') && !keptGoogleIds.has(dt.calendarEventId)) {
-      googleIdsToDelete.add(dt.calendarEventId);
-    }
-  });
-  newlyTombstonedPending.forEach((pt) => {
-    if (pt.calendarEventId && !pt.calendarEventId.startsWith('local-') && !keptGoogleIds.has(pt.calendarEventId)) {
-      googleIdsToDelete.add(pt.calendarEventId);
-    }
-  });
-  todos.forEach((orig) => {
-    if (orig.calendarEventId && !orig.calendarEventId.startsWith('local-') && !keptGoogleIds.has(orig.calendarEventId)) {
-      const origDate = orig.dateScheduled?.slice(0, 10) || orig.startTime?.slice(0, 10);
-      if (orig.isBacklogTask || (origDate && origDate >= planStartDate && origDate <= planEndDate)) {
-        googleIdsToDelete.add(orig.calendarEventId);
-      }
-    }
-  });
-
-  let deletedGoogleCount = 0;
-  if (googleIdsToDelete.size > 0) {
-    try {
-      deletedGoogleCount = await batchDeleteFn(Array.from(googleIdsToDelete));
-    } catch (err) {
-      console.warn('Batch delete of non-roadmap Google Calendar events had errors:', err);
+  let failedUpdates = 0;
+  for (const task of updatedRoadmapTodos) {
+    if (!task.calendarEventId) continue;
+    const event = matchedEventsList.find(e => e.id === task.calendarEventId);
+    const start = new Date(task.startTime!), end = new Date(task.endTime!);
+    if (+start === Date.parse(event.start?.dateTime) && +end === Date.parse(event.end?.dateTime)) continue;
+    const update = calendarOps?.updateEvent ?? updateCalendarEventTime;
+    if (!await update(event.id, start, end, undefined, undefined, task)) {
+      task.calendarSynced = false;
+      failedUpdates++;
     }
   }
-
-  // Create missing roadmap tasks in Google Calendar in paced batches + sequential retry passes
+  let deletedGoogleCount = 0;
   const toCreateIndices: number[] = [];
   updatedRoadmapTodos.forEach((rt, idx) => {
     if (!rt.calendarEventId && rt.startTime && rt.endTime) {
@@ -748,7 +601,7 @@ export async function syncScheduleWithRoadmap(params: {
       endDt,
       task.type || 'Lecture',
       Boolean(task.completed),
-      task.id
+      task.id, backlogPlan.id
     );
     if (created?.id) {
       updatedRoadmapTodos[idx] = {
@@ -805,7 +658,14 @@ export async function syncScheduleWithRoadmap(params: {
     failedIndices = stillFailed;
   }
 
-  const failedGoogleCount = failedIndices.length;
+  const failedGoogleCount = failedIndices.length + failedUpdates;
+  const ownedRemovals = removal.filter(t => t.calendarEventId && !keptGoogleIds.has(t.calendarEventId) &&
+    gcalEvents.some(ev => ev.id === t.calendarEventId && isOwnedCalendarEvent(ev, t)));
+  if (!failedGoogleCount && ownedRemovals.length && params.confirmRemoval?.(ownedRemovals)) {
+    const ids = ownedRemovals.map(t => t.calendarEventId);
+    deletedGoogleCount = calendarOps?.batchDeleteEvents ? await calendarOps.batchDeleteEvents(ids) :
+      await batchDeleteCalendarEvents(ids, ownedRemovals);
+  }
   const finalTodos = [...preservedOutsideTodos, ...updatedRoadmapTodos, ...deletedTodos];
 
   return {
@@ -820,6 +680,33 @@ export async function syncScheduleWithRoadmap(params: {
     createdGoogleCount,
     failedGoogleCount,
     keptGoogleCount: keptGoogleIds.size,
-    remainingGoogleEvents: matchedEventsList,
+    remainingGoogleEvents: gcalEvents.filter(event => event.status !== "cancelled"),
   };
+}
+
+/**
+ * Drops newly generated backlog tasks that match already-completed tasks from
+ * the replaced plan, keyed by canonical signature (plus subject+chapter name
+ * signature so regenerated chapter IDs do not duplicate completed work).
+ */
+export function filterCompletedBacklogDuplicates(
+  newTodos: Todo[],
+  completedTodos: Todo[]
+): Todo[] {
+  const keysFor = (t: Todo): string[] => {
+    const keys = [getTaskSignature(t)];
+    if (t.subject && t.chapter) {
+      keys.push(getTaskSignature({ ...t, backlogChapterId: undefined }));
+    }
+    return keys;
+  };
+
+  const completedKeys = new Set<string>();
+  for (const t of completedTodos || []) {
+    if (!t || t.isDeleted || !t.completed) continue;
+    for (const k of keysFor(t)) completedKeys.add(k);
+  }
+  if (completedKeys.size === 0) return newTodos;
+
+  return (newTodos || []).filter((t) => !keysFor(t).some((k) => completedKeys.has(k)));
 }

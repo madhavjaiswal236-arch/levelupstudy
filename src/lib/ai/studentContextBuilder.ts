@@ -1,5 +1,6 @@
 import { generateDeterministicCoachReport } from '../coach/engine';
 import type { DeterministicCoachReport, CoachReport } from '../coach/types';
+import type { StudentScheduleProfile } from '../coach/student-model/profile';
 import {
   computeDaysRemaining,
   computeRequiredDailyHours,
@@ -38,6 +39,7 @@ export interface StudentTelemetryInput {
   practiceSessions: PracticeSession[];
   syllabus: SyllabusData;
   backlogPlan?: BacklogPlan | null;
+  scheduleProfile?: StudentScheduleProfile;
   lifeMetrics?: LifeMetric[];
   habits?: Habit[];
   monthlyGoals?: MonthlyGoal[];
@@ -45,6 +47,16 @@ export interface StudentTelemetryInput {
   todayDateStr?: string;
   sleepOverride?: number | null;
   screenOverride?: number | null;
+  yesterdayRecap?: {
+    dateKey: string;
+    hoursStudied: number;
+    xpEarned: number;
+    sleepTime: number;
+    screenTime: number;
+    completedTasks: string[];
+    incompleteTasks: string[];
+    absentReasons: Array<{ date: string; reason: string }>;
+  };
 }
 
 export interface SubjectSyllabusSummary {
@@ -250,16 +262,15 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
 
   // Partition tasks cleanly
   const todayTodos = activeTodos.filter((t) => isCurrentDayTask(t, dateKey));
-  const pendingToday = todayTodos.filter((t) => !t.completed);
   const completedToday = todayTodos.filter((t) => t.completed);
-  const pendingTodayIds = new Set(pendingToday.map((t) => String(t.id)));
-  const overdue = activeTodos.filter(
-    (t) => {
-      if (t.completed || pendingTodayIds.has(String(t.id))) return false;
-      const sched = t.dateScheduled || (typeof t.startTime === 'string' && /^\d{4}-\d{2}-\d{2}/.test(t.startTime) ? t.startTime.slice(0, 10) : '');
-      return Boolean(sched && sched < dateKey);
-    },
-  );
+  // A rolled personal task is still actionable today, but list it only once in the dossier.
+  const overdue = activeTodos.filter((t) => {
+    if (t.completed) return false;
+    const due = t.dateScheduled || t.startTime?.match(/^\d{4}-\d{2}-\d{2}/)?.[0];
+    return Boolean(due && due < dateKey);
+  });
+  const overdueIds = new Set(overdue.map((t) => String(t.id)));
+  const pendingToday = todayTodos.filter((t) => !t.completed && !overdueIds.has(String(t.id)));
   const recentlyCompleted = activeTodos
     .filter((t) => t.completed)
     .sort((a, b) => (b.completedAt || b.updatedAt || 0) - (a.completedAt || a.updatedAt || 0))
@@ -268,6 +279,7 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
   // 1. Run full 14-stage deterministic cognitive mentor engine (80+ metrics/signals)
   const deterministicReport = generateDeterministicCoachReport({
     date: dateKey,
+    scheduleProfile: input.scheduleProfile,
     today: dateKey,
     hours: input.hoursStudiedToday || 0,
     sleep: effectiveSleep,
@@ -385,7 +397,7 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
   const activeHabits = (input.habits || []).slice(0, 10);
   const activeGoals = (input.monthlyGoals || []).slice(0, 10);
 
-  const rankInfo = getRankInfo(input.level || 1);
+  const rankInfo = getRankInfo(input.level || 1, input.targetExam);
   const exp = deterministicReport.explanation;
 
   // Build compact, high-signal structured telemetry dossier for Gemini
@@ -465,14 +477,9 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
         : 'None yet'
     }`,
   );
-  const rolledOverOverdue = pendingToday.filter((t) => {
-    const sched = t.dateScheduled || (typeof t.startTime === 'string' && /^\d{4}-\d{2}-\d{2}/.test(t.startTime) ? t.startTime.slice(0, 10) : '');
-    return Boolean(sched && sched < dateKey);
-  });
-  if (overdue.length > 0 || rolledOverOverdue.length > 0) {
-    const combinedOverdue = [...overdue, ...rolledOverOverdue];
+  if (overdue.length > 0) {
     lines.push(
-      `Overdue Tasks (${combinedOverdue.length}): ${combinedOverdue
+      `Overdue Tasks (${overdue.length}): ${overdue
         .slice(0, 8)
         .map((t) => `[due ${sanitizePromptField(t.dateScheduled || String(t.startTime || '').slice(0, 10), 20)}] ${sanitizePromptField(t.text)}`)
         .join(' | ')}`,
@@ -534,12 +541,72 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
     }
   }
 
+  // Dedicated missed/absent day reason log (last 30 entries) so excuses and gap patterns are never hidden
+  const missedHistoryEntries = history
+    .slice(-30)
+    .filter((h) => h && (h.isMissed || (typeof h.missedReason === 'string' && h.missedReason.trim().length > 0)))
+    .map((h) => ({
+      date: String(h.date || '').split('T')[0],
+      reason: sanitizePromptField(h.missedReason || 'Unaccounted absence', 160),
+    }));
+
+  if (input.yesterdayRecap) {
+    const yr = input.yesterdayRecap;
+    const dedupAbsent = new Map<string, string>();
+    for (const entry of missedHistoryEntries) {
+      if (entry.date) dedupAbsent.set(entry.date, entry.reason);
+    }
+    for (const entry of yr.absentReasons || []) {
+      const d = String(entry?.date || '').split('T')[0];
+      if (d) {
+        dedupAbsent.set(d, sanitizePromptField(entry?.reason || 'Unaccounted absence', 160));
+      }
+    }
+
+    lines.push('', "--- YESTERDAY'S ANALYSIS TARGET ---");
+    lines.push(
+      `Yesterday (${sanitizePromptField(yr.dateKey, 20)}): Study ${Number(yr.hoursStudied || 0).toFixed(1)}h | XP +${Math.round(yr.xpEarned || 0)} | Sleep ${Number(yr.sleepTime || 0).toFixed(2)}h | Screen ${Number(yr.screenTime || 0).toFixed(2)}h | Tasks ${yr.completedTasks.length}/${yr.completedTasks.length + yr.incompleteTasks.length}`,
+    );
+    lines.push(
+      `Yesterday Completed Tasks (${yr.completedTasks.length}): ${
+        yr.completedTasks.length > 0
+          ? yr.completedTasks.slice(0, 12).map((t) => sanitizePromptField(t, 90)).join(' | ')
+          : 'None'
+      }`,
+    );
+    lines.push(
+      `Yesterday Incomplete / Missed Tasks (${yr.incompleteTasks.length}): ${
+        yr.incompleteTasks.length > 0
+          ? yr.incompleteTasks.slice(0, 12).map((t) => sanitizePromptField(t, 90)).join(' | ')
+          : 'None'
+      }`,
+    );
+    if (dedupAbsent.size > 0) {
+      lines.push(
+        `ABSENT / MISSED DAY REASONS REPORTED (${dedupAbsent.size}): ${Array.from(dedupAbsent.entries())
+          .slice(-12)
+          .map(([d, r]) => `${sanitizePromptField(d, 20)}: "${r}"`)
+          .join(' | ')}`,
+      );
+    } else {
+      lines.push('ABSENT / MISSED DAY REASONS REPORTED (0): No missed-day excuses recorded.');
+    }
+  } else if (missedHistoryEntries.length > 0) {
+    lines.push('', '--- MISSED / ABSENT DAY LOG ---');
+    lines.push(
+      missedHistoryEntries
+        .slice(-12)
+        .map((e) => `${sanitizePromptField(e.date, 20)}: "${e.reason}"`)
+        .join(' | '),
+    );
+  }
+
   // Context-aware starter prompts for the floating chatbot
   const quickPrompts: string[] = [
     'Give me a brutal, honest audit of my race position and past 7 days.',
   ];
   if (pendingToday.length > 0 || overdue.length > 0) {
-    quickPrompts.push(`Build a focused battle plan to clear my ${pendingToday.length} pending tasks today.`);
+    quickPrompts.push(`Help me prioritize my ${pendingToday.length} tasks due today and ${overdue.length} overdue tasks.`);
   } else {
     quickPrompts.push('What high-yield chapter should I attack right now based on my syllabus?');
   }

@@ -93,6 +93,7 @@ export function processCanonicalTaskToggle(
     return {
       ...todo,
       completed: nextCompleted,
+      uncheckedAt: nextCompleted ? undefined : now,
       completedAt: nextCompleted ? (todo.completedAt || now) : undefined,
       completedDate: nextCompleted ? (todo.completedDate || todayDate) : undefined,
       xpAwarded: alreadyAwarded || nextCompleted ? true : undefined,
@@ -257,6 +258,7 @@ export function processSyllabusLectureToggle(
       return {
         ...todo,
         completed: markCompleted,
+        uncheckedAt: markCompleted ? undefined : now,
         completedAt: markCompleted ? (todo.completedAt || now) : undefined,
         completedDate: markCompleted ? (todo.completedDate || todayDate) : undefined,
         xpAwarded: todo.xpAwarded || markCompleted ? true : undefined,

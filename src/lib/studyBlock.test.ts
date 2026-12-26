@@ -3,6 +3,14 @@ import { realignTasksToStudyBlock, calculateNextAvailableStudySlot, formatLocalI
 import { generateTodosFromRoadmap, generateRoadmap, addDaysToDate, calculateDateDiffDays } from "./backlog/engine";
 
 describe("Study Block Realignment & Cross-Midnight 30-Day Robustness Suite", () => {
+  it("returns no slot after a full or expired block and never shortens a task to fit", () => {
+    const task = { id: "1", text: "Exam", type: "Custom" as const, xpReward: 10, completed: false,
+      startTime: "2099-05-01T10:00:00", endTime: "2099-05-01T11:00:00" };
+    expect(calculateNextAvailableStudySlot("2099-05-01", 30, [task], "10:00", "11:00")).toBeNull();
+    expect(calculateNextAvailableStudySlot("2099-05-01", 90, [], "10:00", "11:00")).toBeNull();
+    expect(calculateNextAvailableStudySlot("2001-12-31", 60, [], "22:00", "08:00")).toBeNull();
+  });
+
   it("safely handles parseDateKeySafely with various inputs", () => {
     const d1 = parseDateKeySafely("2026-10-20");
     expect(d1.getFullYear()).toBe(2026);
@@ -118,21 +126,21 @@ describe("Study Block Realignment & Cross-Midnight 30-Day Robustness Suite", () 
   it("calculateNextAvailableStudySlot schedules future dates cleanly at blockStart without snapping to current time", () => {
     const futureDate = "2099-12-20";
     const slot1 = calculateNextAvailableStudySlot(futureDate, 120, [], "09:00", "22:00");
-    expect(slot1.dateScheduled).toBe(futureDate);
-    expect(slot1.startTime).toBe("2099-12-20T09:00:00");
-    expect(slot1.endTime).toBe("2099-12-20T11:00:00");
+    expect(slot1!.dateScheduled).toBe(futureDate);
+    expect(slot1!.startTime).toBe("2099-12-20T09:00:00");
+    expect(slot1!.endTime).toBe("2099-12-20T11:00:00");
 
     // Second task on the same future day stacks cleanly after slot1 + 5m breather
     const slot2 = calculateNextAvailableStudySlot(
       futureDate,
       90,
-      [{ id: 1, text: "Task 1", completed: false, xpReward: 100, startTime: slot1.startTime, endTime: slot1.endTime } as any],
+      [{ id: 1, text: "Task 1", completed: false, xpReward: 100, startTime: slot1!.startTime, endTime: slot1!.endTime } as any],
       "09:00",
       "22:00"
     );
-    expect(slot2.dateScheduled).toBe(futureDate);
-    expect(slot2.startTime).toBe("2099-12-20T11:05:00");
-    expect(slot2.endTime).toBe("2099-12-20T12:35:00");
+    expect(slot2!.dateScheduled).toBe(futureDate);
+    expect(slot2!.startTime).toBe("2099-12-20T11:05:00");
+    expect(slot2!.endTime).toBe("2099-12-20T12:35:00");
   });
 
   it("repairs legacy decimal-minute ISO timestamps (e.g. T17:42.5:00) and fractional durationMinutes without wiping slots", () => {

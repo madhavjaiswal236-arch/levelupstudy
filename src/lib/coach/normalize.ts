@@ -96,7 +96,11 @@ export function normalizeCoachInput(input: CoachInput): CoachInput {
         ? Math.min(24, Math.max(0, input.screenToday))
         : null,
     targetSleepHours: safeTargetSleep,
-    dailyHistory: sanitizedHistory,
+    usualWakeTime: /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(input.usualWakeTime ?? "")
+      ? input.usualWakeTime : undefined,
+    dailyHistory: Array.from(new Map(sanitizedHistory.map((day) => [day.date, day])).values())
+      .filter((day) => day.date <= input.today)
+      .sort((a, b) => a.date.localeCompare(b.date)),
   };
 }
 

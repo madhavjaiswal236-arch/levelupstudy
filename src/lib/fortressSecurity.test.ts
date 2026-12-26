@@ -391,6 +391,7 @@ describe('Operation Fortress security & reliability regressions', () => {
         host: 'levelupstudy.vercel.app',
         origin: 'https://levelupstudy.vercel.app',
         'x-forwarded-for': '203.0.113.77',
+        'content-type': 'application/json',
       },
       body: { apiKey: 'AIzaSyA1B2C3D4E5F6G7H8I9J0_KLMN-OPQR', pad: 'x'.repeat(600 * 1024) },
     };
@@ -693,7 +694,7 @@ describe('Operation Fortress security & reliability regressions', () => {
       } as any,
       r2.res as any,
     );
-    expect(r2.state.status).toBe(400);
+    expect(r2.state.status).toBe(415);
     expect(JSON.parse(r2.state.body).code).toBe('UNSUPPORTED_CONTENT_TYPE');
 
     const prevVercelUrl = process.env.VERCEL_URL;

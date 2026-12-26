@@ -73,27 +73,18 @@ async function initStorage() {
       }
 
       // Proxy localStorage to sync non-sensitive app state back to Preferences
-      const originalSetItem = localStorage.setItem.bind(localStorage);
-      const originalRemoveItem = localStorage.removeItem.bind(localStorage);
-      const originalClear = localStorage.clear.bind(localStorage);
-
-      localStorage.setItem = function(key, value) {
-        originalSetItem(key, value);
-        if (!isSensitiveStorageKey(key)) {
-          Preferences.set({ key, value });
+      // Only mirror writes made to this WebView's local storage.
+      const set = Storage.prototype.setItem;
+      const remove = Storage.prototype.removeItem;
+      Storage.prototype.setItem = function(key, value) {
+        set.call(this, key, value);
+        if (this === window.localStorage && !isSensitiveStorageKey(key)) {
+          void Preferences.set({ key, value }).catch(() => console.warn("Native mirror unavailable"));
         }
       };
-
-      localStorage.removeItem = function(key) {
-        originalRemoveItem(key);
-        if (!isSensitiveStorageKey(key)) {
-          Preferences.remove({ key });
-        }
-      };
-
-      localStorage.clear = function() {
-        originalClear();
-        Preferences.clear();
+      Storage.prototype.removeItem = function(key) {
+        remove.call(this, key);
+        if (this === window.localStorage) void Preferences.remove({ key }).catch(() => console.warn("Native mirror unavailable"));
       };
     } catch (e) {
       console.error("Storage sync failed", e);

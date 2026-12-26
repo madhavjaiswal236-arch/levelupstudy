@@ -1,4 +1,5 @@
 {
+  "include": ["*.ts", "*.mjs", "src/**/*", "api/**/*", "scripts/**/*"],
   "compilerOptions": {
     "target": "ES2022",
     "experimentalDecorators": true,
@@ -10,6 +11,10 @@
       "DOM.Iterable"
     ],
     "skipLibCheck": true,
+    "alwaysStrict": true,
+    "noImplicitThis": true,
+    "strictBindCallApply": true,
+    "strictFunctionTypes": true,
     "moduleResolution": "bundler",
     "esModuleInterop": true,
     "allowSyntheticDefaultImports": true,

@@ -1,3 +1,4 @@
+import { profileSessionKey } from "@/lib/utils";
 import React, {
   useState,
   useEffect,
@@ -55,6 +56,9 @@ import { useAuthToken } from "./hooks/useAuthToken";
 import { useCapacitorSetup } from "./hooks/useCapacitorSetup";
 import { getAICoachFeedback } from "./lib/gemini";
 import { generateDeterministicCoachReport } from "./lib/coach/engine";
+import { buildStudentContextSnapshot } from "./lib/ai/studentContextBuilder";
+import { fetchYesterdayAiAnalysis } from "./lib/ai/aiMentorClient";
+import { isAiMentorConfiguredAndEnabled } from "./lib/ai/aiConfigStore";
 import confetti from "canvas-confetti";
 import { Tracker360GoalBox } from "./components/backlog/Tracker360GoalBox";
 import { TimeBar } from "./components/TimeBar";
@@ -67,12 +71,20 @@ const Analytics = lazy(() => import("./pages/Analytics"));
 const Syllabus = lazy(() => import("./pages/Syllabus"));
 import { HAPTIC_PATTERNS, vibrate } from "./lib/haptics";
 import { sendNotification } from "./lib/notifications";
-import { runSyncSimulations } from "./lib/sync/syncTestRunner";
+import { canUseHistoryRouting, getPathForTab, getTabFromPathname } from "./lib/routes";
 import { useNotificationScheduler } from "./hooks/useNotificationScheduler";
 import { NotificationToastContainer } from "./components/NotificationToastContainer";
 import { OfflineIndicator } from "./components/OfflineIndicator";
-import { FloatingAIMentor } from "./components/ai/FloatingAIMentor";
-import { NewUserOnboardingWizard } from "./components/onboarding/NewUserOnboardingWizard";
+const FloatingAIMentor = lazy(() =>
+  import("./components/ai/FloatingAIMentor").then((m) => ({
+    default: m.FloatingAIMentor,
+  })),
+);
+const NewUserOnboardingWizard = lazy(() =>
+  import("./components/onboarding/NewUserOnboardingWizard").then((m) => ({
+    default: m.NewUserOnboardingWizard,
+  })),
+);
 import { computeDaysRemaining } from "./lib/goalPresets";
 import { googleSignIn, getAccessToken, formatAuthError } from "./lib/firebase";
 
@@ -112,7 +124,12 @@ function AppContent() {
   useCapacitorSetup();
   // Power Saver Mode for Mobile
   const [isPowerSaver, setIsPowerSaver] = useState(false);
-  const [activeTab, setActiveTab] = useState("dashboard");
+  const [activeTab, setActiveTab] = useState<string>(() => {
+    if (canUseHistoryRouting()) {
+      return getTabFromPathname(window.location.pathname) ?? "dashboard";
+    }
+    return "dashboard";
+  });
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const showShortcutsModalRef = useRef(false);
   useEffect(() => {
@@ -148,9 +165,9 @@ function AppContent() {
     hoursStudiedToday,
     notificationSettings,
     firebaseUser,
-    setFirebaseUser,
     setHasToken,
     isCloudSyncComplete,
+    scheduleProfile,
     syllabus,
     accuracy,
     loggedTasksToday,
@@ -163,6 +180,11 @@ function AppContent() {
     markReminderSeen,
     isNewUser,
     targetExam,
+    studentClass,
+    appStartDate,
+    questionsSolved,
+    habits,
+    monthlyGoals,
   } = useAppContext();
 
   const {
@@ -228,21 +250,21 @@ function AppContent() {
     }
   }, []);
   useEffect(() => {
-    const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-    if (!isMobile) return;
-    if ("getBattery" in navigator) {
-      (navigator as any)
-        .getBattery()
-        .then((battery: any) => {
-          const updateBattery = () => {
-            setIsPowerSaver(!battery.charging && battery.level <= 0.2);
-          };
-          updateBattery();
-          battery.addEventListener("levelchange", updateBattery);
-          battery.addEventListener("chargingchange", updateBattery);
-        })
-        .catch(() => {});
-    }
+    if (!/iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || !("getBattery" in navigator)) return;
+    let disposed = false;
+    let detach = () => {};
+    (navigator as any).getBattery().then((battery: any) => {
+      if (disposed) return;
+      const update = () => setIsPowerSaver(!battery.charging && battery.level <= 0.2);
+      update();
+      battery.addEventListener("levelchange", update);
+      battery.addEventListener("chargingchange", update);
+      detach = () => {
+        battery.removeEventListener("levelchange", update);
+        battery.removeEventListener("chargingchange", update);
+      };
+    }).catch(() => {});
+    return () => { disposed = true; detach(); };
   }, []);
   useAuthToken();
   const processedHistoryRef = useRef(new Set<string>());
@@ -297,16 +319,18 @@ function AppContent() {
       setForceLoaded(true);
     }, 1200);
 
-    // Run Forensic Data-Safety Simulations in dev mode or deferred idle
-    if (process.env.NODE_ENV !== "production") {
+    // Run Forensic Data-Safety Simulations in dev mode only (tree-shaken from prod)
+    if (import.meta.env.DEV) {
       if (typeof window !== "undefined" && "requestIdleCallback" in window) {
         (window as any).requestIdleCallback(() => {
-          const syncTest = runSyncSimulations();
-          if (!syncTest.passed) {
-            console.warn("[Data Safety Guard] Sync simulations failed:", syncTest.results);
-          } else {
-            console.log("[Data Safety Guard] 11 Synchronization Simulations Passed.");
-          }
+          void import("./lib/sync/syncTestRunner").then(({ runSyncSimulations }) => {
+            const syncTest = runSyncSimulations();
+            if (!syncTest.passed) {
+              console.warn("[Data Safety Guard] Sync simulations failed:", syncTest.results);
+            } else {
+              console.log("[Data Safety Guard] 11 Synchronization Simulations Passed.");
+            }
+          });
         });
       }
     }
@@ -314,31 +338,6 @@ function AppContent() {
     return () => clearTimeout(timer);
   }, []);
 
-  // Instant dynamic tab preloading during browser idle time
-  useEffect(() => {
-    const preloadRoutes = () => {
-      import("./pages/Missions");
-      import("./pages/Store");
-      import("./pages/Settings");
-      import("./pages/Analytics");
-      import("./pages/Syllabus");
-      import("./pages/Protocols");
-      import("./pages/Rivals");
-      import("./pages/BacklogHQ");
-      import("./pages/Profile");
-      import("./pages/History");
-    };
-
-    if (typeof window !== "undefined") {
-      if ("requestIdleCallback" in window) {
-        const idleId = (window as any).requestIdleCallback(preloadRoutes, { timeout: 1200 });
-        return () => (window as any).cancelIdleCallback(idleId);
-      } else {
-        const timerId = setTimeout(preloadRoutes, 600);
-        return () => clearTimeout(timerId);
-      }
-    }
-  }, []);
 
   const effectiveLoaded = isLoaded || forceLoaded;
 
@@ -350,8 +349,8 @@ function AppContent() {
       const currentLogicalDate = getLogicalDate();
       const todayKey = getStandardDateKey(currentLogicalDate);
       const completedToday =
-        localStorage.getItem(`morning_roadmap_completed_${todayKey}`) === "true" ||
-        sessionStorage.getItem(`morning_roadmap_completed_${todayKey}`) === "true";
+        localStorage.getItem(profileSessionKey(`morning_roadmap_completed_${todayKey}`)) === "true" ||
+        sessionStorage.getItem(profileSessionKey(`morning_roadmap_completed_${todayKey}`)) === "true";
       if (completedToday) return null;
 
       return "welcome";
@@ -399,7 +398,6 @@ function AppContent() {
     try {
       const res = await googleSignIn();
       if (res) {
-        setFirebaseUser(res.user);
         const activeToken = res.accessToken || (await getAccessToken());
         setHasToken(Boolean(activeToken));
       }
@@ -472,17 +470,12 @@ function AppContent() {
   const [quote, setQuote] = useState("");
 
   const [isDarkMode, setIsDarkMode] = useState(() =>
-    localStorage.getItem("theme") === "light" ? false : true,
+    document.documentElement.classList.contains("dark"),
   );
 
   useEffect(() => {
-    if (isDarkMode) {
-      document.documentElement.classList.add("dark");
-      localStorage.setItem("theme", "dark");
-    } else {
-      document.documentElement.classList.remove("dark");
-      localStorage.setItem("theme", "light");
-    }
+    document.documentElement.classList.toggle("dark", isDarkMode);
+    try { localStorage.setItem("theme", isDarkMode ? "dark" : "light"); } catch {}
   }, [isDarkMode]);
 
   const toggleTheme = () => setIsDarkMode(!isDarkMode);
@@ -543,7 +536,7 @@ function AppContent() {
     setShowTracker360GoalBox(false);
     try {
       const todayKey = getStandardDateKey(getLogicalDate());
-      sessionStorage.setItem(`tracker360_briefing_seen_${todayKey}`, "true");
+      sessionStorage.setItem(profileSessionKey(`tracker360_briefing_seen_${todayKey}`), "true");
     } catch {}
   }, []);
 
@@ -551,12 +544,12 @@ function AppContent() {
     setShowTracker360GoalBox(false);
     try {
       const todayKey = getStandardDateKey(getLogicalDate());
-      sessionStorage.setItem(`tracker360_briefing_seen_${todayKey}`, "true");
+      sessionStorage.setItem(profileSessionKey(`tracker360_briefing_seen_${todayKey}`), "true");
     } catch {}
 
     let targetTask = task;
     if (!task.startTime || !task.endTime) {
-      const block = getActiveStudyBlock();
+      const block = getActiveStudyBlock(scheduleProfile, backlogPlan);
       const todayStr = getLocalDateString();
       const slot = calculateNextAvailableStudySlot(
         todayStr,
@@ -565,6 +558,10 @@ function AppContent() {
         block.start,
         block.end
       );
+      if (!slot) {
+        showToast("No open study slot. Choose another day in Calendar.");
+        return;
+      }
       targetTask = {
         ...task,
         startTime: slot.startTime,
@@ -581,7 +578,7 @@ function AppContent() {
     setTimeout(() => {
       window.dispatchEvent(new CustomEvent("start-focus-task", { detail: { task: targetTask } }));
     }, 150);
-  }, [todos, setTodos]);
+  }, [todos, setTodos, scheduleProfile, backlogPlan]);
 
   useEffect(() => {
     const handleRemoteStartFocus = () => {
@@ -596,7 +593,7 @@ function AppContent() {
   const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>(
     () => {
       try {
-        const saved = localStorage.getItem("visited_tabs");
+        const saved = localStorage.getItem(profileSessionKey("visited_tabs"));
         return saved ? JSON.parse(saved) : { dashboard: true };
       } catch {
         return { dashboard: true };
@@ -653,6 +650,12 @@ function AppContent() {
   };
 
   const handleTabChange = (tabId: string) => {
+    const tab = tabs.find(item => item.id === tabId);
+    if (!tab) return;
+    if (levelRef.current < tab.requiredLevel) {
+      showToast(tab.label + " unlocks at Level " + tab.requiredLevel);
+      return;
+    }
     vibrate(HAPTIC_PATTERNS.TAP);
     setActiveTab(tabId);
     if (!visitedTabs[tabId] && tabTips[tabId]) {
@@ -660,7 +663,7 @@ function AppContent() {
       const newVisited = { ...visitedTabs, [tabId]: true };
       setVisitedTabs(newVisited);
       try {
-        localStorage.setItem("visited_tabs", JSON.stringify(newVisited));
+        localStorage.setItem(profileSessionKey("visited_tabs"), JSON.stringify(newVisited));
       } catch {}
       setTimeout(() => setProTip(null), 6000); // Hide after 6 seconds
     } else {
@@ -689,6 +692,22 @@ function AppContent() {
     () => sessionStorage.getItem("rollover_screenMinsInput") || "",
   );
   const [rolloverStep, setRolloverStep] = useState<number>(1);
+  const [isGeneratingYesterdayAi, setIsGeneratingYesterdayAi] = useState<boolean>(false);
+  const [yesterdayAiSource, setYesterdayAiSource] = useState<"ai" | "offline" | null>(null);
+  const [yesterdayAiModel, setYesterdayAiModel] = useState<string | null>(null);
+  const [yesterdayAiFallbackReason, setYesterdayAiFallbackReason] = useState<string | null>(null);
+  const [yesterdayAiFeedback, setYesterdayAiFeedback] = useState<string | null>(null);
+  const yesterdayAiRequestIdRef = useRef<number>(0);
+  const pendingYesterdayAnalysisRef = useRef<{
+    finalSleep: number;
+    finalScreen: number;
+    yesterdayEntry: any;
+    planned: any[];
+    yesterdayKey: string;
+    yesterdayDateStr: string;
+    rawReport: string;
+    offlineFeedback: string;
+  } | null>(null);
 
   // Prefill sleep and screen inputs with existing yesterday records if available
   useEffect(() => {
@@ -823,8 +842,10 @@ function AppContent() {
     }
 
     let feedback = "";
+    let rawReport = "";
     try {
       const canonicalReport = generateDeterministicCoachReport({
+          date: yesterdayDateStr, scheduleProfile,
         hours: yesterdayEntry.hoursStudied || 0,
         sleep: finalSleep,
         screenTime: finalScreen,
@@ -840,6 +861,7 @@ function AppContent() {
         accuracy,
         loggedTasksToday,
       });
+      rawReport = canonicalReport.rawReport;
       feedback = `Raw Report: ${canonicalReport.rawReport}\n\nDiagnosis: ${canonicalReport.diagnosis}\n\nVerdict: ${canonicalReport.verdict}\n\nToday's Mission: ${canonicalReport.todayMission}\n\n${canonicalReport.closing}`;
     } catch (err) {
       console.error("Error generating deterministic Coach report on rollover submit:", err);
@@ -847,6 +869,19 @@ function AppContent() {
 
     completeRollover(finalSleep, finalScreen, feedback);
     setRolloverStep(2);
+
+    pendingYesterdayAnalysisRef.current = {
+      finalSleep,
+      finalScreen,
+      yesterdayEntry,
+      planned: planned || [],
+      yesterdayKey,
+      yesterdayDateStr,
+      rawReport:
+        rawReport ||
+        `Study ${(yesterdayEntry.hoursStudied || 0).toFixed(1)}h | XP +${yesterdayEntry.xpEarned || 0} | Sleep ${finalSleep}h | Screen ${finalScreen}h`,
+      offlineFeedback: feedback,
+    };
 
     const yesterdayHours = yesterdayEntry.hoursStudied || 0;
     const isUnderperformed = yesterdayHours < 2 || (streakDays <= 1 && yesterdayHours < 3);
@@ -857,23 +892,164 @@ function AppContent() {
         setMorningStep("absence");
       } else {
         setMorningStep("analysis");
+        void runYesterdayAiAnalysis([]);
+      }
+    } else if (!isBroken) {
+      void runYesterdayAiAnalysis([]);
+    }
+  };
+
+  const runYesterdayAiAnalysis = async (
+    freshAbsentReasons: Array<{ date: string; reason: string }> = [],
+  ) => {
+    const reqId = ++yesterdayAiRequestIdRef.current;
+    const ctx = pendingYesterdayAnalysisRef.current;
+
+    const yesterdayObj = getLogicalDate();
+    yesterdayObj.setDate(yesterdayObj.getDate() - 1);
+    const yesterdayKey = ctx?.yesterdayKey || getStandardDateKey(yesterdayObj);
+    const yesterdayDateStr = ctx?.yesterdayDateStr || getLocalDateString(yesterdayObj);
+    const targetEntry =
+      ctx?.yesterdayEntry ||
+      history.find(
+        (h) => isSameLogicalDay(h.date, yesterdayKey) || new Date(h.date).toDateString() === yesterdayObj.toDateString(),
+      ) || {
+        date: yesterdayObj.toISOString(),
+        hoursStudied: hoursStudiedToday || 0,
+        xpEarned: xpGainedToday || 0,
+        completedTasks: todos.filter((t) => t.completed && isCurrentDayTask(t, yesterdayDateStr)),
+        plannedTasks: todos.filter((t) => isCurrentDayTask(t, yesterdayDateStr)),
+        sleepTime: parseFloat(sleepInput) || 7,
+        screenTime: parseFloat(screenInput) || 2,
+      };
+
+    const finalSleep = ctx?.finalSleep ?? targetEntry.sleepTime ?? 7;
+    const finalScreen = ctx?.finalScreen ?? targetEntry.screenTime ?? 2;
+    const completedArr = Array.isArray(targetEntry.completedTasks) ? targetEntry.completedTasks : [];
+    const plannedArr = Array.isArray(ctx?.planned) && ctx!.planned.length > 0
+      ? ctx!.planned
+      : Array.isArray(targetEntry.plannedTasks)
+        ? targetEntry.plannedTasks
+        : completedArr;
+    const completedIds = new Set(completedArr.map((t: any) => String(t?.id || t?.text || "")));
+    const completedNames = completedArr
+      .map((t: any) => String(t?.text || "").trim())
+      .filter(Boolean);
+    const incompleteNames = plannedArr
+      .filter((t: any) => !completedIds.has(String(t?.id || t?.text || "")) && !t?.completed)
+      .map((t: any) => String(t?.text || "").trim())
+      .filter(Boolean);
+
+    const rawReport =
+      ctx?.rawReport ||
+      `Study ${(targetEntry.hoursStudied || 0).toFixed(1)}h | XP +${targetEntry.xpEarned || 0} | Tasks ${completedArr.length}/${Math.max(completedArr.length, plannedArr.length)} | Sleep ${finalSleep}h | Screen ${finalScreen}h`;
+
+    if (!isAiMentorConfiguredAndEnabled()) {
+      setIsGeneratingYesterdayAi(false);
+      setYesterdayAiSource("offline");
+      setYesterdayAiModel(null);
+      setYesterdayAiFallbackReason(null);
+      return;
+    }
+
+    const historyAbsentReasons = history
+      .filter((h) => h && (h.isMissed || (typeof h.missedReason === "string" && h.missedReason.trim().length > 0)))
+      .map((h) => ({
+        date: String(h.date || "").split("T")[0],
+        reason: h.missedReason || "Unaccounted absence",
+      }));
+
+    setIsGeneratingYesterdayAi(true);
+    setYesterdayAiFallbackReason(null);
+
+    try {
+      const snapshot = buildStudentContextSnapshot({
+        playerName: playerName || "Aspirant",
+        xp: xp || 0,
+        level: level || 1,
+        streakDays: streakDays || 0,
+        dailyTarget: dailyTarget || 1000,
+        totalXpGoal: totalXpGoal || 800000,
+        class11EndDate: class11EndDate || undefined,
+        appStartDate: appStartDate || undefined,
+        studentClass: studentClass || null,
+        targetExam: targetExam || null,
+        hoursStudiedToday: hoursStudiedToday || 0,
+        xpGainedToday: xpGainedToday || 0,
+        questionsSolved: questionsSolved || 0,
+        accuracy: accuracy || 0,
+        todos: todos || [],
+        history: history || [],
+        practiceSessions: practiceSessions || [],
+        syllabus,
+        backlogPlan,
+        lifeMetrics,
+        habits,
+        monthlyGoals,
+        loggedTasksToday,
+        sleepOverride: finalSleep,
+        screenOverride: finalScreen,
+        yesterdayRecap: {
+          dateKey: yesterdayKey,
+          hoursStudied: targetEntry.hoursStudied || 0,
+          xpEarned: targetEntry.xpEarned || 0,
+          sleepTime: finalSleep,
+          screenTime: finalScreen,
+          completedTasks: completedNames,
+          incompleteTasks: incompleteNames,
+          absentReasons: [...historyAbsentReasons, ...freshAbsentReasons],
+        },
+      });
+
+      const result = await fetchYesterdayAiAnalysis(snapshot, rawReport);
+      if (yesterdayAiRequestIdRef.current !== reqId) return;
+
+      if (result.source === "ai") {
+        setYesterdayAiFeedback(result.feedback);
+        setYesterdayAiSource("ai");
+        setYesterdayAiModel(result.modelUsed);
+        setYesterdayAiFallbackReason(null);
+
+        setHistory((prevHistory) =>
+          prevHistory.map((entry) =>
+            isSameLogicalDay(entry.date, yesterdayKey) ||
+            new Date(entry.date).toDateString() === yesterdayObj.toDateString()
+              ? { ...entry, aiFeedback: result.feedback }
+              : entry,
+          ),
+        );
+      } else {
+        setYesterdayAiSource("offline");
+        setYesterdayAiModel(null);
+        setYesterdayAiFallbackReason(result.fallbackReason || null);
+      }
+    } catch (err) {
+      if (yesterdayAiRequestIdRef.current !== reqId) return;
+      console.warn("Yesterday AI analysis fell back to offline report:", err);
+      setYesterdayAiSource("offline");
+      setYesterdayAiModel(null);
+      setYesterdayAiFallbackReason("AI request failed — showing Offline Mentor assessment");
+    } finally {
+      if (yesterdayAiRequestIdRef.current === reqId) {
+        setIsGeneratingYesterdayAi(false);
       }
     }
   };
 
   const handleAbsenceContinue = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (pendingMissedDays.length > 0) {
-      const reasons = pendingMissedDays.map((dateStr) => ({
-        date: dateStr,
-        reason: missedDayInputs[dateStr] || "Unaccounted absence",
-      }));
+    const reasons = pendingMissedDays.map((dateStr) => ({
+      date: dateStr,
+      reason: missedDayInputs[dateStr] || "Unaccounted absence",
+    }));
+    if (reasons.length > 0) {
       submitMissedDayReasons(reasons);
       setMissedDayInputs({});
     }
     setConsistencyBroken(false);
     vibrate(HAPTIC_PATTERNS.SUCCESS);
     setMorningStep("analysis");
+    void runYesterdayAiAnalysis(reasons);
   };
 
   const handleDaysLeftAcknowledge = () => {
@@ -928,10 +1104,10 @@ function AppContent() {
   const handleCompleteMorningFlow = () => {
     const todayKey = getStandardDateKey(getLogicalDate());
     try {
-      localStorage.setItem(`morning_roadmap_completed_${todayKey}`, "true");
-      sessionStorage.setItem(`morning_roadmap_completed_${todayKey}`, "true");
-      localStorage.setItem(`rollover_completed_${todayKey}`, "true");
-      sessionStorage.setItem(`rollover_completed_${todayKey}`, "true");
+      localStorage.setItem(profileSessionKey(`morning_roadmap_completed_${todayKey}`), "true");
+      sessionStorage.setItem(profileSessionKey(`morning_roadmap_completed_${todayKey}`), "true");
+      localStorage.setItem(profileSessionKey(`rollover_completed_${todayKey}`), "true");
+      sessionStorage.setItem(profileSessionKey(`rollover_completed_${todayKey}`), "true");
     } catch (e) {}
     setNeedsRollover(false, "Morning roadmap completed");
     closeRollover();
@@ -941,6 +1117,13 @@ function AppContent() {
   };
 
   const closeRollover = () => {
+    yesterdayAiRequestIdRef.current += 1;
+    pendingYesterdayAnalysisRef.current = null;
+    setIsGeneratingYesterdayAi(false);
+    setYesterdayAiSource(null);
+    setYesterdayAiModel(null);
+    setYesterdayAiFallbackReason(null);
+    setYesterdayAiFeedback(null);
     setNeedsRollover(false);
     setRolloverStep(1);
     setSleepInput("");
@@ -1038,141 +1221,53 @@ function AppContent() {
     }
   }, [level, prevLevel, isLoaded]);
 
-  // Notifications logic
-  const lastHourNotified = React.useRef<number | null>(null);
-  const stateRef = useRef({
-    xpGainedToday,
-    pendingTasks,
-    todos,
-    notificationSettings,
-    dailyTarget,
-    level,
-    streakDays,
-  });
-
   useEffect(() => {
-    stateRef.current = {
-      xpGainedToday,
-      pendingTasks,
-      todos,
-      notificationSettings,
-      dailyTarget,
-      level,
-      streakDays,
-    };
-  }, [
-    xpGainedToday,
-    pendingTasks,
-    todos,
-    notificationSettings,
-    dailyTarget,
-    level,
-    streakDays,
-  ]);
+    const open = () => setActiveTab("dashboard");
+    window.addEventListener("levelup-push-open", open);
+    return () => window.removeEventListener("levelup-push-open", open);
+  }, []);
 
-  const notifiedTasksRef = React.useRef<Set<string | number>>(new Set());
+  // Keep browser URL in sync with activeTab (HTTP/HTTPS only; skipped on Capacitor file:// / capacitor://)
+  const isPopStateNavRef = useRef(false);
+  useEffect(() => {
+    if (!canUseHistoryRouting()) return;
+    const handlePopState = () => {
+      const target = getTabFromPathname(window.location.pathname) ?? "dashboard";
+      const targetMeta = tabs.find((t) => t.id === target);
+      if (targetMeta && levelRef.current < targetMeta.requiredLevel) {
+        isPopStateNavRef.current = false;
+        showToast(`${targetMeta.label} unlocks at Level ${targetMeta.requiredLevel}`);
+        window.history.replaceState(null, "", "/");
+        setActiveTab("dashboard");
+        return;
+      }
+      isPopStateNavRef.current = true;
+      setActiveTab(target);
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   useEffect(() => {
     if (!isLoaded) return;
-    if ("Notification" in window && Notification.permission === "default") {
-      Notification.requestPermission();
+    const activeMeta = tabs.find((t) => t.id === activeTab);
+    if (activeMeta && level < activeMeta.requiredLevel) {
+      if (canUseHistoryRouting()) {
+        window.history.replaceState(null, "", "/");
+      }
+      setActiveTab("dashboard");
+      return;
     }
-
-    // Heartbeat for motivational alerts and upcoming task notifications
-    const heartbeatInterval = setInterval(() => {
-      if (!("Notification" in window) || Notification.permission !== "granted") return;
-
-      const { xpGainedToday, todos, notificationSettings } = stateRef.current;
-      const now = new Date();
-      const hour = now.getHours();
-
-      const isFocusMode = typeof localStorage !== "undefined" && localStorage.getItem("focusModeActive") === "true";
-
-      // 1. General Motivational Alerts (once per hour)
-      if (!isFocusMode && lastHourNotified.current !== hour && notificationSettings.motivationalAlerts) {
-        let notified = false;
-
-        // At 18:00 (6 PM) if XP is very low
-        if (hour === 18 && xpGainedToday < 100) {
-          sendNotification("Wake up. Time is ticking.", {
-            body: "You've barely earned any XP today. Get a task done right now. Stay hard.",
-            icon: "/icon.png",
-            silent: !notificationSettings.soundEnabled,
-          });
-          notified = true;
-        }
-
-        // Motivation at 14:00 (2 PM)
-        if (hour === 14) {
-          sendNotification("Midday Checkpoint", {
-            body: "Don't let the day slip away. You're competing against millions. Put the work in.",
-            icon: "/icon.png",
-            silent: !notificationSettings.soundEnabled,
-          });
-          notified = true;
-        }
-
-        // Remind at 21:00 (9 PM) if there are still pending tasks for today
-        const todayStr = getLocalDateString();
-        const uncompletedToday = todos.filter(
-          (t) => !t.completed && !t.isDeleted && isCurrentDayTask(t, todayStr),
-        ).length;
-        if (hour === 21 && uncompletedToday > 0) {
-          sendNotification("Unfinished Business", {
-            body: `You still have ${uncompletedToday} task${uncompletedToday === 1 ? "" : "s"} remaining today. Don't go to sleep until you finish them.`,
-            icon: "/icon.png",
-            silent: !notificationSettings.soundEnabled,
-          });
-          notified = true;
-        }
-
-        if (notified) {
-          lastHourNotified.current = hour;
-        }
-      }
-
-      // 2. Upcoming Task Reminders
-      if (notificationSettings.taskReminders) {
-        const todayStr = getLocalDateString();
-        const upcomingTodos = todos.filter(
-          (t) => !t.completed && !t.isDeleted && isCurrentDayTask(t, todayStr) && t.startTime,
-        );
-
-        upcomingTodos.forEach((task) => {
-          if (!task.startTime || notifiedTasksRef.current.has(task.id)) return;
-
-          let startTimeObj: Date;
-          if (task.startTime.includes("T")) {
-            startTimeObj = new Date(task.startTime);
-          } else {
-            const [hours, minutes] = task.startTime.split(":");
-            startTimeObj = new Date();
-            startTimeObj.setHours(
-              parseInt(hours, 10) || 0,
-              parseInt(minutes, 10) || 0,
-              0,
-              0,
-            );
-          }
-
-          const timeDiffMs = startTimeObj.getTime() - now.getTime();
-          const timeDiffMinutes = Math.floor(timeDiffMs / 60000);
-
-          // If task is starting in 0 to 10 minutes
-          if (timeDiffMinutes >= 0 && timeDiffMinutes <= 10) {
-            sendNotification("Upcoming Scheduled Task", {
-              body: `Your task "${task.text}" starts in ${timeDiffMinutes} minute(s). Get ready!`,
-              icon: "/icon.png",
-              silent: !notificationSettings.soundEnabled,
-            });
-            notifiedTasksRef.current.add(task.id);
-          }
-        });
-      }
-    }, 1000 * 60);
-
-    return () => clearInterval(heartbeatInterval);
-  }, [isLoaded]);
+    if (!canUseHistoryRouting()) return;
+    const nextPath = getPathForTab(activeTab);
+    if (isPopStateNavRef.current) {
+      isPopStateNavRef.current = false;
+      return;
+    }
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({ tab: activeTab }, "", nextPath);
+    }
+  }, [activeTab, isLoaded, level]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -1287,6 +1382,7 @@ function AppContent() {
     { id: "quests", label: "Missions", icon: Target, requiredLevel: 3 },
     { id: "protocols", label: "Protocols", icon: Shield, requiredLevel: 4 },
     { id: "store", label: "Store", icon: ShoppingBag, requiredLevel: 8 },
+    { id: "rivals", label: "Rivals (simulated)", icon: Target, requiredLevel: 1 },
     { id: "backlog", label: "Tracker 360", icon: Layers, requiredLevel: 1 },
     { id: "profile", label: "Profile", icon: User, requiredLevel: 1 },
     { id: "settings", label: "Settings", icon: SettingsIcon, requiredLevel: 1 },
@@ -1404,11 +1500,13 @@ function AppContent() {
     return (
       <div className="relative min-h-screen w-full flex flex-col items-center justify-center overflow-hidden bg-black text-white font-sans select-none z-[10000]">
         {/* Background WebGL Shader Animation */}
-        <div className="absolute inset-0 z-0 opacity-100 pointer-events-none overflow-hidden">
-          <Suspense fallback={null}>
-            <WebGLShader />
-          </Suspense>
-        </div>
+        {!isPowerSaver && (
+          <div className="absolute inset-0 z-0 opacity-100 pointer-events-none overflow-hidden">
+            <Suspense fallback={null}>
+              <WebGLShader />
+            </Suspense>
+          </div>
+        )}
 
         {/* Ambient Overlay to darken background edges slightly while leaving center glowing bright */}
         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/60 z-10 pointer-events-none" />
@@ -1556,7 +1654,7 @@ function AppContent() {
       case "backlog":
         return <BacklogHQ />;
       case "rivals":
-        return <Rivals onNavigate={setActiveTab} />;
+        return <Rivals onNavigate={handleTabChange} />;
       case "profile":
         return <Profile />;
       default:
@@ -1965,11 +2063,12 @@ function AppContent() {
                         const effectiveXp = targetEntry?.xpEarned || xpGainedToday || 0;
                         const effectiveHours = targetEntry?.hoursStudied || hoursStudiedToday || 0;
 
-                        // Guarantee deterministic AI Coach feedback is never blank or stuck loading
-                        let feedbackText = targetEntry?.aiFeedback;
+                        // Use live brutal AI feedback when available, otherwise persisted/deterministic report
+                        let feedbackText = yesterdayAiFeedback || targetEntry?.aiFeedback;
                         if (!feedbackText || feedbackText.trim().length === 0) {
                           try {
                             const canonicalReport = generateDeterministicCoachReport({
+          date: yesterdayKey, scheduleProfile,
                               hours: effectiveHours,
                               sleep: effectiveSleep,
                               screenTime: effectiveScreen,
@@ -2097,9 +2196,38 @@ function AppContent() {
 
                             {/* AI Coach Assessment - Single Card matching screenshot */}
                             <div className="bg-cyan-950/20 border border-cyan-800/50 p-3.5 sm:p-5 rounded-xl sm:rounded-2xl mt-3 sm:mt-4 text-left">
-                              <h3 className="flex items-center gap-2 dark:text-cyan-400 text-cyan-700 font-bold mb-3 sm:mb-4 uppercase text-xs sm:text-sm tracking-wider">
-                                <BrainCircuit className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" /> Coach Assessment
-                              </h3>
+                              <div className="flex items-center justify-between gap-2 mb-3 sm:mb-4 flex-wrap">
+                                <h3 className="flex items-center gap-2 dark:text-cyan-400 text-cyan-700 font-bold uppercase text-xs sm:text-sm tracking-wider">
+                                  <BrainCircuit className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+                                  <span>Coach Assessment</span>
+                                  {yesterdayAiSource === "ai" && (
+                                    <span className="text-[10px] font-mono normal-case font-medium dark:text-emerald-400 text-emerald-700">
+                                      · AI Mentor{yesterdayAiModel ? ` (${yesterdayAiModel})` : ""}
+                                    </span>
+                                  )}
+                                  {isGeneratingYesterdayAi && (
+                                    <span className="text-[10px] font-mono normal-case font-medium dark:text-cyan-300 text-cyan-700">
+                                      · Analyzing all stats…
+                                    </span>
+                                  )}
+                                </h3>
+                                {isAiMentorConfiguredAndEnabled() && (
+                                  <button
+                                    type="button"
+                                    disabled={isGeneratingYesterdayAi}
+                                    onClick={() => void runYesterdayAiAnalysis([])}
+                                    className="px-2 py-1 rounded-lg border dark:border-cyan-800/60 border-cyan-300 dark:text-cyan-300 text-cyan-700 hover:bg-cyan-500/10 text-[10px] sm:text-xs font-mono flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <RefreshCw className={`w-3 h-3 ${isGeneratingYesterdayAi ? "animate-spin" : ""}`} />
+                                    {isGeneratingYesterdayAi ? "Generating…" : "Regenerate AI"}
+                                  </button>
+                                )}
+                              </div>
+                              {yesterdayAiSource === "offline" && yesterdayAiFallbackReason && !isGeneratingYesterdayAi && (
+                                <p className="text-[10px] sm:text-xs font-mono dark:text-amber-400/90 text-amber-700 mb-2">
+                                  {yesterdayAiFallbackReason}
+                                </p>
+                              )}
                               <div className="dark:text-slate-300 text-slate-800 text-xs sm:text-sm leading-relaxed space-y-2 sm:space-y-3 font-normal">
                                 {displayEntry.aiFeedback.split("\n\n").map((paragraph: string, idx: number, arr: string[]) => {
                                   const match = paragraph.match(/^(Raw Report|Diagnosis|Verdict|Today's Mission|Closing):\s*([\s\S]*)$/i);
@@ -2298,7 +2426,7 @@ function AppContent() {
             let progressPercent = 0;
             let xpReq = 0;
             if (isLocked) {
-              xpReq = getXpForLevel(tab.requiredLevel);
+              xpReq = getXpForLevel(tab.requiredLevel, totalXpGoal);
               progressPercent = Math.min(100, Math.max(0, (xp / xpReq) * 100));
             }
             return (
@@ -2433,7 +2561,7 @@ function AppContent() {
             let progressPercent = 0;
             let xpReq = 0;
             if (isLocked) {
-              xpReq = getXpForLevel(tab.requiredLevel);
+              xpReq = getXpForLevel(tab.requiredLevel, totalXpGoal);
               progressPercent = Math.min(100, Math.max(0, (xp / xpReq) * 100));
             }
             return (
@@ -3004,29 +3132,35 @@ function AppContent() {
         document.body,
       )}
       {effectiveLoaded && !showWelcomeHero && (isNewUser || onboardingModalActive) && (
-        <NewUserOnboardingWizard
-          onCompleteWithTour={() => {
-            setOnboardingModalActive(false);
-            setMorningStep(null);
-            startFullTour();
-          }}
-          onCompleteSkipTour={() => {
-            setOnboardingModalActive(false);
-            setMorningStep(null);
-            skipFullTour();
-          }}
-        />
+        <Suspense fallback={<div role="status" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 text-sm text-slate-200">Loading setup…</div>}>
+          <NewUserOnboardingWizard
+            onCompleteWithTour={() => {
+              setOnboardingModalActive(false);
+              setMorningStep(null);
+              startFullTour();
+            }}
+            onCompleteSkipTour={() => {
+              setOnboardingModalActive(false);
+              setMorningStep(null);
+              skipFullTour();
+            }}
+          />
+        </Suspense>
       )}
-      <FloatingAIMentor
-        onOpenSettings={() => handleTabChange("settings")}
-        hidden={Boolean(
-          showWelcomeHero ||
-            morningStep !== null ||
-            isNewUser ||
-            onboardingModalActive ||
-            isGuidedTourActive
-        )}
-      />
+      {!(
+        showWelcomeHero ||
+        morningStep !== null ||
+        isNewUser ||
+        onboardingModalActive ||
+        isGuidedTourActive
+      ) && (
+        <Suspense fallback={null}>
+          <FloatingAIMentor
+            onOpenSettings={() => handleTabChange("settings")}
+            hidden={false}
+          />
+        </Suspense>
+      )}
       <OfflineIndicator />
     </div>
   );

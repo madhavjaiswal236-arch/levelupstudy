@@ -38,6 +38,7 @@ describe('calendar API rate-limit, date validation & secondary calendar isolatio
   });
 
   it('discovers LevelUp Study secondary calendar, tags events privately, and never touches primary', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => 'cal_levelup_secondary_123' });
     const calledUrls: string[] = [];
     const postedBodies: any[] = [];
 
@@ -50,7 +51,7 @@ describe('calendar API rate-limit, date validation & secondary calendar isolatio
           JSON.stringify({
             items: [
               { id: 'user@gmail.com', primary: true, summary: 'Personal' },
-              { id: 'cal_levelup_secondary_123', primary: false, summary: LEVELUP_CALENDAR_SUMMARY },
+              { id: 'cal_levelup_secondary_123', accessRole: 'owner', primary: false, summary: LEVELUP_CALENDAR_SUMMARY },
             ],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -78,6 +79,7 @@ describe('calendar API rate-limit, date validation & secondary calendar isolatio
       'task-abc-123'
     );
 
+    vi.unstubAllGlobals();
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(calledUrls.some(u => u.includes('/calendars/primary/'))).toBe(false);
     expect(calledUrls.some(u => u.includes('/calendars/cal_levelup_secondary_123/events'))).toBe(true);
@@ -119,6 +121,7 @@ describe('calendar API rate-limit, date validation & secondary calendar isolatio
     const res = await createCalendarEventDirect('Physics — Lecture 1', start, end, 'Lecture', false);
 
     expect(callCount).toBe(2);
+    vi.unstubAllGlobals();
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(res).toEqual({
       id: 'gcal_retry_ok',

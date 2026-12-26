@@ -44,10 +44,10 @@ export function onRetrieval(
   const safeAttempts = Number.isFinite(attempts) ? Math.max(0, Math.floor(attempts)) : 0;
   const safeEffAcc = Number.isFinite(effectiveAccuracy) ? clamp(effectiveAccuracy, 0, 1) : 0;
   const safePl = Number.isFinite(s.pL) ? clamp(s.pL, 0, 1) : 0.2;
-  const R = retrievability(s, today) ?? 0;
+  const R = retrievability(s, today);
   let h = Number.isFinite(s.halfLifeDays) ? Math.max(MIN_H, s.halfLifeDays) : MIN_H;
 
-  if (safeAttempts >= 5 && safeEffAcc >= 0.6) {
+  if (safeAttempts >= 5 && safeEffAcc >= 0.6 && R !== null) {
     // Successful retrieval: lower R yields greater expansion
     const M = 0.8 + 0.4 * safePl;
     h = h * (1 + ALPHA * M * (1 - R));
@@ -58,8 +58,8 @@ export function onRetrieval(
   // Neutral zone (0.4 <= accuracy < 0.6) leaves half-life unchanged
 
   let maxHorizon = MAX_H;
-  if (examDate) {
-    const daysLeft = Math.max(1, daysBetween(today, examDate));
+  const daysLeft = examDate ? daysBetween(today, examDate) : 0;
+  if (daysLeft > 0) {
     maxHorizon = Math.min(MAX_H, Math.max(MIN_H, Math.round(daysLeft * 0.20)));
   }
 

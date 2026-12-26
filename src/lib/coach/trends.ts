@@ -295,9 +295,9 @@ export function computeTrends(
       hoursDirection: "STABLE",
       consecutiveTrendDays: 0,
       sleepSlope: 0,
-      sleepDebt7d: Math.max(0, 6.0 - currentSleep),
+      sleepDebt7d: Math.max(0, 6.0 - dataPoints[0].sleep),
       screenSlope: 0,
-      screenEscalating: currentScreen > 5,
+      screenEscalating: false,
       hoursVolatility: 0,
     };
   }
@@ -339,7 +339,7 @@ export function computeTrends(
     Math.round(
       sleepVals.reduce((sum, s) => sum + Math.max(0, 6.0 - s), 0) * 10,
     ) / 10;
-  const screenEscalating = screenSlope > 0.4 || currentScreen > 5;
+  const screenEscalating = screenSlope > 0.4;
 
   const meanHours = hoursVals.reduce((a, b) => a + b, 0) / hoursVals.length;
   const variance =

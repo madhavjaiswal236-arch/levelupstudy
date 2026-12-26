@@ -100,8 +100,8 @@ export function computeBaseline(history: any[]): StudentBaseline {
     const slp = pickNum(h.sleepTime, 7);
     const scr = pickNum(h.screenTime, 3.5);
 
-    const planned = h.plannedTasks?.length || 0;
-    const completed = h.completedTasks?.length || 0;
+    const planned = h.plannedTasks?.length ?? h.plannedTasksCount ?? 0;
+    const completed = h.completedTasks?.length ?? h.completedTasksCount ?? 0;
     const rate = planned > 0 ? completed / planned : 0.8;
 
     if (i === 0) {

@@ -1,9 +1,7 @@
-"use client"
-
 import { useEffect, useRef } from "react"
 import * as THREE from "three"
 
-export function WebGLShader() {
+export function WebGLShader({ reducedMotion = false }: { reducedMotion?: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const sceneRef = useRef<{
     scene: THREE.Scene | null
@@ -79,9 +77,10 @@ export function WebGLShader() {
       try {
         const width = window.innerWidth
         const height = window.innerHeight
-        refs.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+        const dpr = Math.min(window.devicePixelRatio || 1, 2)
+        refs.renderer.setPixelRatio(dpr)
         refs.renderer.setSize(width, height, false)
-        refs.uniforms.resolution.value = [width, height]
+        refs.uniforms.resolution.value = [width * dpr, height * dpr]
         
         // Dynamically tune wave geometry across mobile, tablet, and desktop
         if (width < 640) {
@@ -93,6 +92,9 @@ export function WebGLShader() {
         } else {
           refs.uniforms.xScale.value = 1.2
           refs.uniforms.yScale.value = 0.35
+        }
+        if (reducedMotion && refs.renderer && refs.scene && refs.camera) {
+          refs.renderer.render(refs.scene, refs.camera)
         }
       } catch (e) {
         // ignore resize error
@@ -114,8 +116,10 @@ export function WebGLShader() {
         refs.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, -1)
 
         const initialWidth = window.innerWidth
+        const initialHeight = window.innerHeight
+        const initialDpr = Math.min(window.devicePixelRatio || 1, 2)
         refs.uniforms = {
-          resolution: { value: [initialWidth, window.innerHeight] },
+          resolution: { value: [initialWidth * initialDpr, initialHeight * initialDpr] },
           time: { value: 0.0 },
           xScale: { value: initialWidth < 640 ? 1.0 : initialWidth < 1024 ? 1.1 : 1.2 },
           yScale: { value: initialWidth < 640 ? 0.28 : initialWidth < 1024 ? 0.32 : 0.35 },
@@ -155,22 +159,31 @@ export function WebGLShader() {
       }
     }
 
-    const animate = () => {
-      if (refs.uniforms) refs.uniforms.time.value += 0.01
+    const renderFrame = () => {
       if (refs.renderer && refs.scene && refs.camera) {
         try {
           refs.renderer.render(refs.scene, refs.camera)
         } catch (e) {
           console.warn("WebGL render error:", e)
-          return
+          return false
         }
       }
+      return true
+    }
+
+    const animate = () => {
+      if (refs.uniforms) refs.uniforms.time.value += 0.01
+      if (!renderFrame()) return
       refs.animationId = requestAnimationFrame(animate)
     }
 
     const success = initScene()
     if (success) {
-      animate()
+      if (reducedMotion) {
+        renderFrame()
+      } else {
+        animate()
+      }
       window.addEventListener("resize", handleResize)
     }
 
@@ -197,7 +210,7 @@ export function WebGLShader() {
       refs.mesh = null
       refs.uniforms = null
     }
-  }, [])
+  }, [reducedMotion])
 
   return (
     <canvas

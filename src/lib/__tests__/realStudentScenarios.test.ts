@@ -932,11 +932,8 @@ describe("Suite 5: StudyBlock Scheduling & Rollover Date Hygiene (20 scenarios)"
     expect(getRolloverOffsetHours("04:30")).toBeCloseTo(4.5, 2);
   });
 
-  it("RS118: calculateNextAvailableStudySlot clamps task larger than narrow study window", () => {
-    const slot = calculateNextAvailableStudySlot("2026-06-15", 180, [], "09:00", "10:00");
-    expect(slot.startTime).toBeTruthy();
-    expect(slot.endTime).toBeTruthy();
-    expect(new Date(slot.endTime).getTime()).toBeGreaterThan(new Date(slot.startTime).getTime());
+  it("RS118: a task larger than a study window stays unscheduled", () => {
+    expect(calculateNextAvailableStudySlot("2099-06-15", 180, [], "09:00", "10:00")).toBeNull();
   });
 
   it("RS119: realignTasksToStudyBlock ignores invalid hour/min block strings safely", () => {
@@ -987,7 +984,7 @@ describe("Suite 5: StudyBlock Scheduling & Rollover Date Hygiene (20 scenarios)"
   for (let h = 0; h < 10; h++) {
     const hh = String(6 + h).padStart(2, "0");
     it(`RS122-${h + 1}: sequential scheduling at ${hh}:00 produces valid 60-min blocks`, () => {
-      const slot = calculateNextAvailableStudySlot("2026-07-01", 60, [], `${hh}:00`, "22:00");
+      const slot = calculateNextAvailableStudySlot("2099-07-01", 60, [], `${hh}:00`, "22:00");
       expect(new Date(slot.endTime).getTime() - new Date(slot.startTime).getTime()).toBe(60 * 60000);
     });
   }

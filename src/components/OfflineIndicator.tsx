@@ -1,3 +1,4 @@
+import { retryPendingCloudSave } from '@/lib/firebase';
 import React, { useState, useEffect } from 'react';
 import { WifiOff, Wifi } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -8,12 +9,18 @@ export const OfflineIndicator: React.FC = () => {
   );
   const [showReconnected, setShowReconnected] = useState(false);
 
+  const [warning, setWarning] = useState("");
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const status = (event: Event) => setWarning((event as CustomEvent<string>).detail);
+    window.addEventListener("levelup-sync", status);
     const handleOnline = () => {
       setIsOnline(true);
       setShowReconnected(true);
-      const timer = setTimeout(() => setShowReconnected(false), 3000);
-      return () => clearTimeout(timer);
+      retryPendingCloudSave();
+      clearTimeout(timer);
+      timer = setTimeout(() => setShowReconnected(false), 3000);
+
     };
 
     const handleOffline = () => {
@@ -25,13 +32,18 @@ export const OfflineIndicator: React.FC = () => {
     window.addEventListener('offline', handleOffline);
 
     return () => {
-      window.removeEventListener('online', handleOnline);
+      clearTimeout(timer);
+      window.removeEventListener("levelup-sync", status);
+      window.removeEventListener('online' , handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
 
   return (
     <AnimatePresence>
+      {warning && isOnline && <div role="alert" className="fixed bottom-20 left-4 right-4 z-[200] rounded-xl p-3 bg-amber-950 text-amber-100 text-sm">
+        {warning} <button className="underline" onClick={retryPendingCloudSave}>Retry</button>
+      </div>}
       {!isOnline && (
         <motion.div
           initial={{ opacity: 0, y: 50 }}

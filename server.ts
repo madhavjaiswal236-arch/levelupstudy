@@ -1,5 +1,6 @@
 import rateLimit from 'express-rate-limit';
 import express from 'express';
+import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
 import { OAuth2Client } from 'google-auth-library';
@@ -7,6 +8,7 @@ import {
   REFRESH_COOKIE_NAME,
   PERMISSIONS_POLICY_HEADER,
   PRODUCTION_CSP_HEADER,
+  buildCspHeader,
   sealRefreshToken,
   openRefreshToken,
   parseCookies,
@@ -111,11 +113,6 @@ const jsonCandidateEnvKeys = [
 for (const key of jsonCandidateEnvKeys) {
   const val = process.env[key];
   if (typeof val === 'string') {
-    registerOAuthJson(val);
-  }
-}
-for (const val of Object.values(process.env)) {
-  if (typeof val === 'string' && val.trim().startsWith('{') && val.includes('client_secret')) {
     registerOAuthJson(val);
   }
 }
@@ -227,7 +224,11 @@ googleAuthRouter.get('/config', (req: express.Request, res: express.Response) =>
 });
 
 function getCookieSecretMaterial(activeClient: OAuthClientRecord): string {
-  return (process.env.SESSION_SECRET || activeClient.clientSecret).trim();
+  const secret = process.env.SESSION_SECRET?.trim();
+  if (process.env.NODE_ENV === 'production' && (!secret || secret.length < 32 || secret === activeClient.clientSecret)) {
+    throw new Error("Configure an independent SESSION_SECRET (at least 32 characters).");
+  }
+  return secret || activeClient.clientSecret.trim();
 }
 
 function getIsSecureRequest(req: express.Request): boolean {
@@ -364,14 +365,17 @@ const googleAuthCallbackHandler = (req: express.Request, res: express.Response) 
   const authError = req.query.error ? String(req.query.error) : '';
   const authState = req.query.state ? String(req.query.state) : '';
   const callbackPath = `${req.baseUrl || ''}${req.path || ''}`.replace(/\/+$/, '');
+  const nonce = crypto.randomBytes(16).toString('base64');
 
   const html = buildOAuthCallbackHtml({
     authCode,
     authError,
     authState,
     callbackPath,
+    nonce,
   });
 
+  res.setHeader('Content-Security-Policy', buildCspHeader(nonce));
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
   res.send(html);
@@ -399,7 +403,7 @@ app.use('/api', (req, res, next) => {
   }
   return next();
 });
-app.use(express.json({ limit: '512kb' }));
+app.use(express.json({ limit: '512kb', type: ['application/json', 'application/*+json'] }));
 app.use('/api', (req, res, next) => {
   if (
     req.method === 'POST' &&
@@ -640,6 +644,12 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 
 async function startServer() {
   // Vite development middleware vs Static file server
+  for (const page of ["home", "privacy", "terms"]) {
+    app.get("/" + page, (_req, res) => {
+      const base = process.env.NODE_ENV === "production" ? "dist" : "public";
+      res.sendFile(path.join(process.cwd(), base, page + ".html"));
+    });
+  }
   if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

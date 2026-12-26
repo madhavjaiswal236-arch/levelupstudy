@@ -1,3 +1,4 @@
+import { isOwnedCalendarEvent } from "@/lib/calendar";
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
@@ -146,7 +147,6 @@ export function StudyCalendar({
     hasToken,
     setHasToken,
     firebaseUser,
-    setFirebaseUser,
     backlogPlan,
     scheduleProfile,
     saveStateToCloudNow,
@@ -306,56 +306,14 @@ export function StudyCalendar({
         setTodos((prev) => {
           let updated = false;
           const nowMs = Date.now();
-          // Step 1: Deduplicate active todos via soft-delete tombstones (never hard-drop so Firestore won't resurrect)
-          const seenIds = new Set<string | number>();
-          const seenGoogleIds = new Set<string>();
-          const seenContentSignatures = new Set<string>();
-          const deduplicatedList: typeof prev = [];
-
-          prev.forEach((t) => {
-            if (t.isDeleted) {
-              deduplicatedList.push(t);
-              return;
-            }
-
-            if (seenIds.has(t.id)) {
-              updated = true;
-              deduplicatedList.push({ ...t, isDeleted: true, deletedAt: nowMs, updatedAt: nowMs });
-              return;
-            }
-            seenIds.add(t.id);
-
-            if (t.calendarEventId && !t.calendarEventId.startsWith("local-")) {
-              if (seenGoogleIds.has(t.calendarEventId)) {
-                updated = true;
-                deduplicatedList.push({ ...t, isDeleted: true, deletedAt: nowMs, updatedAt: nowMs });
-                return;
-              }
-              seenGoogleIds.add(t.calendarEventId);
-            }
-
-            if (t.startTime && t.text) {
-              const startMs = new Date(t.startTime).getTime();
-              const sig = `${(t.subject || "").trim().toLowerCase()}_${t.text.trim().toLowerCase()}_${startMs}`;
-              if (seenContentSignatures.has(sig)) {
-                updated = true;
-                deduplicatedList.push({ ...t, isDeleted: true, deletedAt: nowMs, updatedAt: nowMs });
-                return;
-              }
-              seenContentSignatures.add(sig);
-            }
-
-            deduplicatedList.push(t);
-          });
-
-          // Step 2: Keep non-backlog times aligned using local ISO (never overwrite backlog roadmap slots or in-flight drags)
-          const claimedGcalIds = new Set<string>(seenGoogleIds);
+          const deduplicatedList = prev;
+          const claimedGcalIds = new Set(prev.map(t => t.calendarEventId).filter(Boolean));
           const next = deduplicatedList.map((t) => {
             if (t.isDeleted || inFlightTaskIdsRef.current.has(t.id)) return t;
             if (hasActiveRoadmap && t.isBacklogTask) return t;
 
             if (t.calendarEventId && !t.calendarEventId.startsWith("local-")) {
-              const match = events.find((e: any) => e.id === t.calendarEventId && e.status !== "cancelled");
+              const match = events.find((e: any) => e.id === t.calendarEventId && isOwnedCalendarEvent(e, t));
               if (match && match.start?.dateTime && match.end?.dateTime) {
                 const mStartDate = safeParseDate(match.start.dateTime);
                 const mEndDate = safeParseDate(match.end.dateTime);
@@ -379,6 +337,7 @@ export function StudyCalendar({
               const tStartMs = new Date(t.startTime).getTime();
               const tNorm = normalizeCalendarTitle(t.text);
               const match = events.find((e: any) => {
+                if (!isOwnedCalendarEvent(e, t)) return false;
                 if (!e.id || claimedGcalIds.has(e.id) || !e.start?.dateTime || e.status === "cancelled") return false;
                 const eStartMs = new Date(e.start.dateTime).getTime();
                 return normalizeCalendarTitle(e.summary) === tNorm && Math.abs(eStartMs - tStartMs) <= 2 * 60 * 1000;
@@ -734,7 +693,6 @@ export function StudyCalendar({
       showToast("Connecting Google account (one-time setup)...", "info");
       const loginRes = await googleSignIn();
       if (loginRes) {
-        if (loginRes.user) setFirebaseUser(loginRes.user);
         const token = loginRes.accessToken || (await getAccessToken());
         setHasToken(Boolean(token));
         if (token) {
@@ -790,7 +748,7 @@ export function StudyCalendar({
           pendingTasks: pendingTasksRef.current,
           hasGoogleAuth: hasAuth,
         });
-
+        if (result.abortedDueToFetchError) throw new Error(result.fetchError);
         const mergedFinalTodos = mergeSyncedTodosWithLatest(
           todosRef.current,
           result.finalTodos,
@@ -810,16 +768,7 @@ export function StudyCalendar({
         });
 
         if (hasAuth) {
-          if (result.abortedDueToFetchError) {
-            allSuccess = false;
-            errorMessage =
-              result.fetchError ||
-              "Could not reach Google Calendar cleanly — skipped calendar edits to protect your existing events. Please retry.";
-            setCalendarSyncHealth(
-              errorMessage.toLowerCase().includes("expired") ? "reconnect" : "error"
-            );
-            setLastSyncErrorMsg(errorMessage);
-          } else {
+          {
             setGoogleEvents((prev) => {
               const outside = prev.filter((ge) => {
                 const { startDate, endDate } = getGoogleEventDateBounds(ge);
@@ -836,12 +785,12 @@ export function StudyCalendar({
             } else {
               setCalendarSyncHealth("synced");
               setLastSyncErrorMsg("");
-              customSuccessMsg = `Synced ${result.roadmapTaskCount} roadmap tasks to "LevelUp Study" calendar (${result.createdGoogleCount} created, ${result.keptGoogleCount} matched, ${result.deletedGoogleCount} stray study events & ${result.deletedLocalCount} extra tasks cleared).`;
+              customSuccessMsg = `Synced ${result.roadmapTaskCount} roadmap tasks to "LevelUp Study" calendar (${result.createdGoogleCount} created, ${result.keptGoogleCount} matched, unrelated work kept).`;
             }
           }
         } else {
           setCalendarSyncHealth(isOnline ? "disconnected" : "offline");
-          customSuccessMsg = `Synced ${result.roadmapTaskCount} tasks strictly to your roadmap (${result.deletedLocalCount} extra tasks cleared).`;
+          customSuccessMsg = `Synced ${result.roadmapTaskCount} tasks strictly to your roadmap (unrelated work kept).`;
         }
       } else {
         // Legacy fallback when user has no active BacklogPlan roadmap
@@ -924,199 +873,8 @@ export function StudyCalendar({
             setLastSyncErrorMsg(errorMessage);
           }
         }
-
-        // Step 2: LECTURE OVERLAP CLEARING
-        const isLecture = (item: { text?: string; type?: string; backlogTaskType?: string; lectureNumber?: number; summary?: string }) => {
-          const text = (item.text || item.summary || "").toLowerCase();
-          const type = (item.type || "").toLowerCase();
-          const backlogType = (item.backlogTaskType || "").toLowerCase();
-          return (
-            type === "lecture" ||
-            backlogType === "lecture" ||
-            item.lectureNumber !== undefined ||
-            /lecture|lec\s*\d+|class|session/i.test(text)
-          );
-        };
-
-        const scheduledLectures = currentTodosState.filter(
-          (t) =>
-            !t.isDeleted &&
-            t.startTime &&
-            t.endTime &&
-            isLecture(t)
-        );
-
-        const lectureIntervals: Array<{ start: number; end: number; sourceId?: string | number; gcalId?: string; title: string }> = [];
-
-        scheduledLectures.forEach((l) => {
-          lectureIntervals.push({
-            start: new Date(l.startTime!).getTime(),
-            end: new Date(l.endTime!).getTime(),
-            sourceId: l.id,
-            gcalId: l.calendarEventId,
-            title: l.text || "",
-          });
-        });
-
-        if (gcalEvents && gcalEvents.length > 0) {
-          gcalEvents.forEach((ge) => {
-            if (!ge.start?.dateTime || !ge.end?.dateTime) return;
-            if (isLecture(ge)) {
-              const geStart = new Date(ge.start.dateTime).getTime();
-              const geEnd = new Date(ge.end.dateTime).getTime();
-              const alreadyMapped = lectureIntervals.some(
-                (li) => Math.abs(li.start - geStart) <= 5 * 60 * 1000 && (li.gcalId === ge.id || li.title.toLowerCase() === (ge.summary || "").toLowerCase())
-              );
-              if (!alreadyMapped) {
-                lectureIntervals.push({
-                  start: geStart,
-                  end: geEnd,
-                  gcalId: ge.id,
-                  title: ge.summary || "",
-                });
-              }
-            }
-          });
-        }
-
-        const conflictingLocalTaskIdsToDelete = new Set<string | number>();
-        const conflictingGoogleEventIdsToDelete = new Set<string>();
-
-        for (const lec of lectureIntervals) {
-          const lStart = lec.start;
-          const lEnd = lec.end;
-          const lecTitleNorm = (lec.title || "").trim().toLowerCase();
-
-          currentTodosState.forEach((t) => {
-            if (t.isDeleted || !t.startTime || !t.endTime) return;
-            if (lec.sourceId !== undefined && t.id === lec.sourceId) return;
-            if (lec.gcalId && t.calendarEventId === lec.gcalId) return;
-
-            const tTitleNorm = (t.text || "").trim().toLowerCase();
-            if (tTitleNorm === lecTitleNorm && isLecture(t)) return;
-
-            const tStart = new Date(t.startTime).getTime();
-            const tEnd = new Date(t.endTime).getTime();
-            if (tStart < lEnd && tEnd > lStart) {
-              conflictingLocalTaskIdsToDelete.add(t.id);
-              if (t.calendarEventId && !t.calendarEventId.startsWith("local-")) {
-                conflictingGoogleEventIdsToDelete.add(t.calendarEventId);
-              }
-            }
-          });
-
-          if (gcalEvents && gcalEvents.length > 0) {
-            for (const ge of gcalEvents) {
-              if (!ge.start?.dateTime || !ge.end?.dateTime) continue;
-              if (lec.gcalId && ge.id === lec.gcalId) continue;
-              const geSummary = (ge.summary || "").trim().toLowerCase();
-              if (geSummary === lecTitleNorm && isLecture(ge)) {
-                continue;
-              }
-
-              const geStart = new Date(ge.start.dateTime).getTime();
-              const geEnd = new Date(ge.end.dateTime).getTime();
-              if (geStart < lEnd && geEnd > lStart) {
-                conflictingGoogleEventIdsToDelete.add(ge.id);
-              }
-            }
-          }
-        }
-
-        // Step 3: DEDUPLICATION
-        const seenIds = new Set<string | number>();
-        const seenGoogleIds = new Set<string>();
-        const seenSlots = new Set<string>();
-        const duplicatesToDelete = new Set<string | number>();
-        const duplicateGoogleEventIdsToDelete: string[] = [];
-
-        currentTodosState.forEach((t) => {
-          if (t.isDeleted || conflictingLocalTaskIdsToDelete.has(t.id)) return;
-
-          if (seenIds.has(t.id)) {
-            duplicatesToDelete.add(t.id);
-            return;
-          }
-          seenIds.add(t.id);
-
-          if (t.calendarEventId && !t.calendarEventId.startsWith("local-")) {
-            if (seenGoogleIds.has(t.calendarEventId)) {
-              duplicatesToDelete.add(t.id);
-              duplicateGoogleEventIdsToDelete.push(t.calendarEventId);
-              return;
-            }
-            seenGoogleIds.add(t.calendarEventId);
-          }
-
-          const normTitle = (t.text || "").trim().toLowerCase().replace(/^\[done\]\s*/i, "");
-          if (t.startTime && normTitle) {
-            const sMs = new Date(t.startTime).getTime();
-            const slotBucket = Math.round(sMs / (15 * 60 * 1000));
-            const slotKey = `${(t.subject || "").trim().toLowerCase()}_${normTitle}_${slotBucket}`;
-            if (seenSlots.has(slotKey)) {
-              duplicatesToDelete.add(t.id);
-              if (t.calendarEventId && !t.calendarEventId.startsWith("local-")) {
-                duplicateGoogleEventIdsToDelete.push(t.calendarEventId);
-              }
-              return;
-            }
-            seenSlots.add(slotKey);
-          } else if (t.chapter && t.lectureNumber !== undefined) {
-            const chapKey = `${(t.subject || "").trim().toLowerCase()}_${t.chapter.toLowerCase()}_lec${t.lectureNumber}_${t.type}`;
-            if (seenSlots.has(chapKey)) {
-              duplicatesToDelete.add(t.id);
-              return;
-            }
-            seenSlots.add(chapKey);
-          }
-        });
-
-        if (hasAuth && gcalEvents && gcalEvents.length > 0) {
-          const seenGcalSignatures = new Set<string>();
-          for (const ge of gcalEvents) {
-            if (!ge.start?.dateTime || !ge.summary) continue;
-            if (conflictingGoogleEventIdsToDelete.has(ge.id)) continue;
-            const sig = `${ge.summary.trim().toLowerCase().replace(/^\[done\]\s*/i, "")}_${Math.round(new Date(ge.start.dateTime).getTime() / (15 * 60 * 1000))}`;
-            if (seenGcalSignatures.has(sig)) {
-              duplicateGoogleEventIdsToDelete.push(ge.id);
-            } else {
-              seenGcalSignatures.add(sig);
-            }
-          }
-        }
-
-        const allGoogleIdsToDelete = new Set([
-          ...Array.from(conflictingGoogleEventIdsToDelete),
-          ...duplicateGoogleEventIdsToDelete,
-        ]);
-        if (hasAuth && gcalFetchComplete && allGoogleIdsToDelete.size > 0) {
-          for (const gid of allGoogleIdsToDelete) {
-            try {
-              await deleteCalendarEvent(gid);
-            } catch (e) {
-              console.warn("Failed to delete event from Google Calendar:", gid, e);
-            }
-          }
-          setGoogleEvents((prev) => prev.filter((ge) => !allGoogleIdsToDelete.has(ge.id)));
-        }
-
-        // Tombstone local conflicts/duplicates so cloud sync never resurrects them
-        const allLocalIdsToDelete = new Set([
-          ...Array.from(conflictingLocalTaskIdsToDelete),
-          ...Array.from(duplicatesToDelete),
-        ]);
-
-        const nowMs = Date.now();
-        let cleanTodos = currentTodosState.map((t) =>
-          allLocalIdsToDelete.has(t.id)
-            ? { ...t, isDeleted: true, deletedAt: nowMs, updatedAt: nowMs }
-            : t
-        );
-        if (allLocalIdsToDelete.size > 0) {
-          cleanTodos = mergeSyncedTodosWithLatest(todosRef.current, cleanTodos, syncStartedAtMs);
-          setCalendarTodos(cleanTodos);
-        }
-
+        if (hasAuth && !gcalFetchComplete) throw new Error("Calendar read incomplete. Retry sync.");
+        let cleanTodos = [...currentTodosState];
         if (hasAuth && gcalFetchComplete) {
           const eventsToUpdate = cleanTodos
             .filter(
@@ -1128,6 +886,7 @@ export function StudyCalendar({
                 t.endTime
             )
             .map((t) => ({
+              owner: t,
               eventId: t.calendarEventId!,
               startTime: new Date(t.startTime!),
               endTime: new Date(t.endTime!),
@@ -1156,6 +915,7 @@ export function StudyCalendar({
 
               const normTitle = normalizeCalendarTitle(t.text);
               const existingMatch = gcalEvents.find((ge: any) => {
+                if (!isOwnedCalendarEvent(ge, t)) return false;
                 if (!ge.start?.dateTime || !ge.id) return false;
                 const geStart = new Date(ge.start.dateTime).getTime();
                 return (
@@ -1182,7 +942,7 @@ export function StudyCalendar({
                 tStart,
                 tEnd,
                 t.type || "Lecture",
-                Boolean(t.completed)
+                Boolean(t.completed), t.id, t.backlogPlanId
               );
               if (result && result.id && !result.id.startsWith("local-")) {
                 const idx = cleanTodos.findIndex((ct) => ct.id === t.id);
@@ -1308,6 +1068,10 @@ export function StudyCalendar({
       activeBlock.start,
       activeBlock.end
     );
+    if (!slot) {
+      showToast("No open study block on this date. Pick a different date.", "error");
+      return;
+    }
     const currentStart = new Date(slot.startTime);
     const end = new Date(slot.endTime);
 
@@ -1339,7 +1103,7 @@ export function StudyCalendar({
           currentStart,
           end,
           task.type || "Lecture",
-          Boolean(task.completed)
+          Boolean(task.completed), task.id, task.backlogPlanId
         );
         if (res && res.id) {
           const linkedAt = Date.now();
@@ -1371,27 +1135,10 @@ export function StudyCalendar({
     for (const task of unscheduledTasks) {
       const intendedDate = resolveIntendedDateForTask(task);
       const durationMins = Math.max(15, task.durationMinutes || (task.lectureHours ? task.lectureHours * 60 : 105));
-
-      // Find latest scheduled end on intendedDate in workingTodos to enforce 15-min break cleanly
-      const dayExistingEnds = workingTodos
-        .filter((t) => !t.isDeleted && t.startTime && t.endTime && (t.dateScheduled?.slice(0, 10) || t.startTime.slice(0, 10)) === intendedDate)
-        .map((t) => new Date(t.endTime!).getTime())
-        .filter((ms) => !isNaN(ms));
-
-      let slotStart: Date;
-      if (dayExistingEnds.length > 0) {
-        slotStart = new Date(Math.max(...dayExistingEnds) + 15 * 60000);
-      } else {
-        const fallbackSlot = calculateNextAvailableStudySlot(
-          intendedDate,
-          durationMins,
-          workingTodos,
-          activeBlock.start,
-          activeBlock.end
-        );
-        slotStart = new Date(fallbackSlot.startTime);
-      }
-      const slotEnd = new Date(slotStart.getTime() + durationMins * 60000);
+      const slot = calculateNextAvailableStudySlot(intendedDate, durationMins, workingTodos, activeBlock.start, activeBlock.end);
+      if (!slot) continue;
+      const slotStart = new Date(slot.startTime);
+      const slotEnd = new Date(slot.endTime);
 
       const tIndex = workingTodos.findIndex((t) => t.id === task.id);
       if (tIndex >= 0) {
@@ -1399,7 +1146,7 @@ export function StudyCalendar({
           ...workingTodos[tIndex],
           startTime: formatLocalISO(slotStart),
           endTime: formatLocalISO(slotEnd),
-          dateScheduled: intendedDate,
+          dateScheduled: slot.dateScheduled,
           durationMinutes: durationMins,
           updatedAt: Date.now(),
         };
@@ -1407,6 +1154,10 @@ export function StudyCalendar({
       }
     }
 
+    if (!scheduledIds.length) {
+      showToast("No open study blocks. Choose another date.", "error");
+      return;
+    }
     setCalendarTodos(workingTodos);
 
     const authed = await ensureCalendarAuth();
@@ -1424,7 +1175,7 @@ export function StudyCalendar({
             new Date(item.endTime),
             item.type || "Lecture",
             Boolean(item.completed),
-            String(item.id)
+            item.id, item.backlogPlanId
           );
           if (res?.id && !String(res.id).startsWith("local-")) {
             syncedCount++;
@@ -1454,7 +1205,7 @@ export function StudyCalendar({
               new Date(item.endTime),
               item.type || "Lecture",
               Boolean(item.completed),
-              String(item.id)
+            item.id, item.backlogPlanId
             );
             if (res?.id && !String(res.id).startsWith("local-")) {
               syncedCount++;
@@ -1492,7 +1243,9 @@ export function StudyCalendar({
     if (failedCount > 0) {
       showToast(`Scheduled ${scheduledIds.length} tasks locally (${syncedCount} synced to Google Calendar, ${failedCount} rate-limited — click Sync to finish).`, "info");
     } else {
-      showToast("Study plan generated with 15-minute breaks!", "success");
+      const skipped = unscheduledTasks.length - scheduledIds.length;
+      if (skipped) showToast(skipped + " tasks could not fit. Choose another date.", "info");
+      else showToast("Study plan generated with 15-minute breaks!", "success");
     }
   };
 
@@ -2185,6 +1938,7 @@ export function StudyCalendar({
                               ev.calendarEventId,
                               finalStart,
                               finalEnd,
+                              undefined, undefined, todosRef.current.find(t => String(t.id) === String(ev.id)),
                             )
                               .then((ok) => {
                                 if (!ok) {
@@ -2210,6 +1964,7 @@ export function StudyCalendar({
                                 todosRef.current,
                                 finalStart,
                                 finalEnd,
+                                ev.id, todosRef.current.find(t => String(t.id) === String(ev.id))?.backlogPlanId,
                               )
                                 .then((res) => {
                                   if (
@@ -2287,6 +2042,7 @@ export function StudyCalendar({
                         if ((ev as any).calendarEventId && !(ev as any).calendarEventId.startsWith("local-")) {
                           deleteCalendarEvent(
                             (ev as any).calendarEventId,
+                              todosRef.current.find(t => String(t.id) === String(ev.id)),
                           )
                             .then((ok) => {
                               if (!ok) {
@@ -2323,7 +2079,7 @@ export function StudyCalendar({
                                 setCalendarTodos((prev) =>
                                   prev.map((t) =>
                                     t.id === ev.id
-                                      ? { ...t, completed: nextState, updatedAt: toggledAt }
+                                      ? { ...t, completed: nextState, uncheckedAt: nextState ? undefined : toggledAt, completedAt: nextState ? toggledAt : undefined, updatedAt: toggledAt }
                                       : t,
                                   ),
                                 );
@@ -2342,6 +2098,7 @@ export function StudyCalendar({
                                   ev.calendarEventId,
                                   nextState,
                                   ev.title,
+                              todosRef.current.find(t => String(t.id) === String(ev.id)),
                                 )
                                   .then((ok) => {
                                     if (!ok) {
@@ -2413,7 +2170,7 @@ export function StudyCalendar({
                                     setCalendarTodos((prev) =>
                                       prev.map((t) =>
                                         t.id === ev.id
-                                          ? { ...t, completed: nextState, updatedAt: toggledAt }
+                                          ? { ...t, completed: nextState, uncheckedAt: nextState ? undefined : toggledAt, completedAt: nextState ? toggledAt : undefined, updatedAt: toggledAt }
                                           : t,
                                       ),
                                     );
@@ -2432,6 +2189,7 @@ export function StudyCalendar({
                                       ev.calendarEventId,
                                       nextState,
                                       ev.title,
+                              todosRef.current.find(t => String(t.id) === String(ev.id)),
                                     )
                                       .then((ok) => {
                                         if (!ok) {
@@ -2710,6 +2468,7 @@ export function StudyCalendar({
                               ev.calendarEventId,
                               ev.start,
                               finalEnd,
+                              undefined, undefined, todosRef.current.find(t => String(t.id) === String(ev.id)),
                             )
                               .then((ok) => {
                                 if (!ok) {
@@ -2734,6 +2493,7 @@ export function StudyCalendar({
                                 todosRef.current,
                                 ev.start,
                                 finalEnd,
+                                ev.id, todosRef.current.find(t => String(t.id) === String(ev.id))?.backlogPlanId,
                               )
                                 .then((res) => {
                                   if (

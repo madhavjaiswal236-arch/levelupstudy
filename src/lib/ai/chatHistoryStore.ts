@@ -122,7 +122,7 @@ function pruneThreadsToByteCap(threads: AiChatThread[]): AiChatThread[] {
       messages: t.messages.slice(-MAX_MESSAGES_PER_THREAD),
     }));
   let serialized = JSON.stringify(bounded);
-  while (serialized.length > MAX_THREAD_JSON_BYTES && bounded.length > 0) {
+  while (new TextEncoder().encode(serialized).length > MAX_THREAD_JSON_BYTES && bounded.length > 0) {
     const largestIdx = bounded.reduce(
       (best, t, idx) => (t.messages.length > bounded[best].messages.length ? idx : best),
       0,
@@ -138,7 +138,7 @@ function pruneThreadsToByteCap(threads: AiChatThread[]): AiChatThread[] {
     } else if (bounded[0].messages.length > 1) {
       bounded = [{ ...bounded[0], messages: bounded[0].messages.slice(1) }];
     } else {
-      break;
+      return [];
     }
     serialized = JSON.stringify(bounded);
   }

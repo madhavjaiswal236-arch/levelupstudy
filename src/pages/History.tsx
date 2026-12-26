@@ -17,7 +17,7 @@ const getDailyRating = (hoursStudied: number) => {
 };
 
 const History = React.memo(function History() {
- const { history, xp, level, streakDays, isLoaded, hoursStudiedToday, loggedTasksToday, practiceSessions, lifeMetrics = [], totalXpGoal = 800000 } = useAppContext();
+ const { history, xp, level, streakDays, isLoaded, hoursStudiedToday, loggedTasksToday, practiceSessions, lifeMetrics = [], totalXpGoal = 800000, scheduleProfile } = useAppContext();
  const { activeStep } = useTour();
  void activeStep;
  
@@ -139,9 +139,10 @@ const History = React.memo(function History() {
         const safeDate = rawDate.includes('T') ? rawDate.split('T')[0] : (rawDate || getLocalDateString());
         const synth = generateDeterministicCoachReport({
           date: safeDate,
+          scheduleProfile,
           hours: entry.hoursStudied || 0,
-          sleep: Number.isFinite(entry.sleepTime) ? entry.sleepTime : 0,
-          screenTime: Number.isFinite(entry.screenTime) ? entry.screenTime : 0,
+          sleep: entry.sleepTime,
+          screenTime: entry.screenTime,
           history: history,
           plannedTasks: entry.plannedTasks || [],
           practiceSessions: practiceSessions || [],

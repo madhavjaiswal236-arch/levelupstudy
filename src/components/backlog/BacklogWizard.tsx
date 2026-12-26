@@ -1,3 +1,5 @@
+import { canApplyRoadmap } from "@/lib/backlog/engine";
+import { filterCompletedBacklogDuplicates } from "@/lib/backlog/syncRoadmap";
 import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -41,127 +43,18 @@ import { getLocalDateString, getActiveBacklogPlanKey } from '@/lib/utils';
 import { formatTime12h } from '@/lib/studyBlock';
 import { batchDeleteCalendarEvents } from '@/lib/calendar';
 
+import { DEFAULT_SUBJECTS } from '@/lib/backlog/defaults';
+
+export { DEFAULT_SUBJECTS };
+
 interface BacklogWizardProps {
   onComplete: () => void;
   onCancel?: () => void;
   initialPlan?: BacklogPlan | null;
 }
 
-export const DEFAULT_SUBJECTS: BacklogSubject[] = [
-  {
-    id: 'sub-phy',
-    name: 'Physics',
-    color: '#06b6d4', // cyan-500
-    chapters: [
-      {
-        id: 'phy-nlm',
-        name: "Newton's Laws of Motion",
-        subject: 'Physics',
-        order: 1,
-        selectedLectures: [],
-        lecturesRemaining: 0,
-        lectureDurationMinutes: 120, // 2 Hours default
-        totalLecturesInChapter: 15,
-        practice: {
-          enabled: false,
-          questionCount: 45,
-          estimatedMinutesPerQuestion: 2.5
-        }
-      },
-      {
-        id: 'phy-wpe',
-        name: 'Work, Power & Energy',
-        subject: 'Physics',
-        order: 2,
-        selectedLectures: [],
-        lecturesRemaining: 0,
-        lectureDurationMinutes: 120, // 2 Hours default
-        totalLecturesInChapter: 12,
-        practice: {
-          enabled: false,
-          questionCount: 40,
-          estimatedMinutesPerQuestion: 2.5
-        }
-      }
-    ]
-  },
-  {
-    id: 'sub-chem',
-    name: 'Chemistry',
-    color: '#a855f7', // purple-500
-    chapters: [
-      {
-        id: 'chem-atomic',
-        name: 'Structure of Atom',
-        subject: 'Chemistry',
-        order: 1,
-        selectedLectures: [],
-        lecturesRemaining: 0,
-        lectureDurationMinutes: 120, // 2 Hours default
-        totalLecturesInChapter: 14,
-        practice: {
-          enabled: false,
-          questionCount: 40,
-          estimatedMinutesPerQuestion: 2
-        }
-      },
-      {
-        id: 'chem-bond',
-        name: 'Chemical Bonding and Molecular Structure',
-        subject: 'Chemistry',
-        order: 2,
-        selectedLectures: [],
-        lecturesRemaining: 0,
-        lectureDurationMinutes: 120, // 2 Hours default
-        totalLecturesInChapter: 16,
-        practice: {
-          enabled: false,
-          questionCount: 50,
-          estimatedMinutesPerQuestion: 2
-        }
-      }
-    ]
-  },
-  {
-    id: 'sub-math',
-    name: 'Mathematics',
-    color: '#f59e0b', // amber-500
-    chapters: [
-      {
-        id: 'math-quad',
-        name: 'Quadratic Equations',
-        subject: 'Mathematics',
-        order: 1,
-        selectedLectures: [],
-        lecturesRemaining: 0,
-        lectureDurationMinutes: 120, // 2 Hours default
-        totalLecturesInChapter: 12,
-        practice: {
-          enabled: false,
-          questionCount: 45,
-          estimatedMinutesPerQuestion: 3
-        }
-      },
-      {
-        id: 'math-seq',
-        name: 'Sequences and Series',
-        subject: 'Mathematics',
-        order: 2,
-        selectedLectures: [],
-        lecturesRemaining: 0,
-        lectureDurationMinutes: 120, // 2 Hours default
-        totalLecturesInChapter: 15,
-        practice: {
-          enabled: false,
-          questionCount: 40,
-          estimatedMinutesPerQuestion: 3
-        }
-      }
-    ]
-  }
-];
-
 export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCancel, initialPlan }) => {
+  const { backlogPlan } = useAppContext();
   const { todos, setBacklogPlan, setTodos, saveStateToCloudNow, scheduleProfile, setScheduleProfile } = useAppContext();
 
   // Wizard Steps: 1. Setup Chapters & Lectures -> 2. Review Backlog -> 3. Capacity & Rotation -> 4. Roadmap & Commit
@@ -483,38 +376,15 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
 
     const roadmap = generateRoadmap(newPlan);
     newPlan.roadmap = roadmap;
+    if (!canApplyRoadmap(newPlan)) {
+      window.alert("Not all tasks fit. Increase the study block or adjust the workload before applying this plan.");
+      return;
+    }
 
     const newTodos = generateTodosFromRoadmap(roadmap, planId, studyBlockStart, studyBlockEnd);
 
-    // Save to context
+    if (backlogPlan && !window.confirm("Replace this plan’s unfinished tasks? Completed work and Calendar events will remain.")) return;
     setBacklogPlan(newPlan);
-
-    const planStartDate = roadmap[0]?.date || currentSettings.startDate || getLocalDateString();
-    const planEndDate = roadmap[roadmap.length - 1]?.date || planStartDate;
-
-    // Collect all previous uncompleted tasks scheduled in the plan window [planStartDate, planEndDate]
-    // or previous backlog tasks so they do not collide with the new roadmap
-    const tasksToClear = (todos || []).filter((t) => {
-      if (t.isDeleted || t.completed) return false;
-      if (t.isBacklogTask) return true;
-      const taskDate = t.dateScheduled || (t.startTime ? t.startTime.split("T")[0] : null);
-      if (taskDate && taskDate >= planStartDate && taskDate <= planEndDate) {
-        return true;
-      }
-      return false;
-    });
-
-    const calendarEventIdsToDelete = tasksToClear
-      .filter((t) => t.calendarEventId && !t.calendarEventId.startsWith("local-"))
-      .map((t) => t.calendarEventId!);
-
-    if (calendarEventIdsToDelete.length > 0) {
-      batchDeleteCalendarEvents(calendarEventIdsToDelete).catch((err) =>
-        console.warn("Background calendar cleanup failed:", err),
-      );
-    }
-
-    // Save directly to dedicated fallback key in localStorage
     if (typeof window !== "undefined") {
       try {
         localStorage.setItem(getActiveBacklogPlanKey(), JSON.stringify(newPlan));
@@ -528,6 +398,7 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
     const nowMs = Date.now();
     const baseTodos = todos || [];
     const preservedNonBacklog: any[] = [];
+    const completedFromReplacedPlan: any[] = [];
     const tombstonedTodos: any[] = [];
 
     baseTodos.forEach((t) => {
@@ -535,37 +406,25 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
         tombstonedTodos.push(t);
         return;
       }
-      if (t.isBacklogTask && t.completed) {
-        return;
-      }
-      const taskDate = t.dateScheduled || (t.startTime ? t.startTime.split("T")[0] : null);
-      const inWindow = Boolean(taskDate && taskDate >= planStartDate && taskDate <= planEndDate);
-      if (t.isBacklogTask || t.backlogChapterId || inWindow) {
-        tombstonedTodos.push({
-          ...t,
-          isDeleted: true,
-          deletedAt: nowMs,
-          updatedAt: nowMs,
-        });
+      if (t.isBacklogTask && backlogPlan?.id && t.backlogPlanId === backlogPlan.id) {
+        if (t.completed) {
+          completedFromReplacedPlan.push(t);
+          preservedNonBacklog.push(t);
+        } else {
+          tombstonedTodos.push({
+            ...t,
+            isDeleted: true,
+            deletedAt: nowMs,
+            updatedAt: nowMs,
+          });
+        }
       } else {
         preservedNonBacklog.push(t);
       }
     });
 
-    const completedBacklog = baseTodos.filter((t) => !t.isDeleted && t.isBacklogTask && t.completed);
-
-    // Filter out new tasks that were already completed using canonical signature generator
-    const completedSignatures = new Set<string>();
-    completedBacklog.forEach((t) => {
-      getTaskSignaturesWithLegacy(t).forEach((sig) => completedSignatures.add(sig));
-    });
-
-    const deduplicatedNew = newTodos.filter((t) => {
-      const sigs = getTaskSignaturesWithLegacy(t);
-      return !sigs.some((s) => completedSignatures.has(s));
-    });
-
-    const updatedTodos = [...preservedNonBacklog, ...completedBacklog, ...deduplicatedNew, ...tombstonedTodos];
+    const deduplicatedNewTodos = filterCompletedBacklogDuplicates(newTodos, completedFromReplacedPlan);
+    const updatedTodos = [...preservedNonBacklog, ...deduplicatedNewTodos, ...tombstonedTodos];
     setTodos(updatedTodos);
 
     if (setScheduleProfile) {

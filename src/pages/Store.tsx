@@ -8,18 +8,10 @@ import { ShoppingCart, BrainCircuit, Activity, Gamepad2, Coffee, Smartphone, Ale
 import { HAPTIC_PATTERNS, vibrate } from "@/lib/haptics";
 import { useAppContext } from '@/context/AppContext';
 import { TourStep, useTour } from '@/components/TourGuide';
-import { getActiveStorageNamespace, getLocalDateString } from '@/lib/utils';
+import { profileKey as getStoreKey, getLocalDateString } from '@/lib/utils';
 
-export function getStoreItemCost(baseCost: number, uses: number): number {
-  const safeBase = Number.isFinite(baseCost) && baseCost > 0 ? baseCost : 0;
-  const safeUses = Number.isFinite(uses) ? Math.min(20, Math.max(0, Math.floor(uses))) : 0;
-  return Math.floor(safeBase * Math.pow(1.5, safeUses));
-}
-
-function getStoreKey(base: string): string {
-  const ns = getActiveStorageNamespace();
-  return ns && ns !== 'local' ? `${base}_${ns}` : base;
-}
+import { getStoreItemCost } from "@/lib/storePricing";
+export { getStoreItemCost } from "@/lib/storePricing";
 
 interface StoreItem {
  id: number;

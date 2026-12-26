@@ -16,19 +16,26 @@ const REFRESH_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 180; // 180 days
 const PERMISSIONS_POLICY_HEADER =
   'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
 
-const PRODUCTION_CSP_HEADER = [
-  "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.googleapis.com",
-  "style-src 'self' 'unsafe-inline'",
-  "font-src 'self' data:",
-  "img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com https://lh3.googleusercontent.com",
-  "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://oauth2.googleapis.com https://accounts.google.com https://levelupstudy.vercel.app wss://*.firebaseio.com",
-  "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.google.com",
-  "worker-src 'self' blob:",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self' https://accounts.google.com",
-].join('; ');
+function buildCspHeader(scriptNonce?: string): string {
+  const scriptSrc = scriptNonce
+    ? `script-src 'nonce-${scriptNonce}'`
+    : "script-src 'self' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.googleapis.com";
+  return [
+    "default-src 'self'",
+    scriptSrc,
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self' data:",
+    "img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com https://lh3.googleusercontent.com",
+    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://oauth2.googleapis.com https://accounts.google.com https://levelupstudy.vercel.app wss://*.firebaseio.com",
+    "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.google.com",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self' https://accounts.google.com",
+  ].join('; ');
+}
+
+const PRODUCTION_CSP_HEADER = buildCspHeader();
 
 function escapeHtml(input: string): string {
   return String(input)
@@ -145,11 +152,13 @@ function buildOAuthCallbackHtml(params: {
   authError: string;
   authState: string;
   callbackPath: string;
+  nonce?: string;
 }): string {
-  const { authCode, authError, authState, callbackPath } = params;
+  const { authCode, authError, authState, callbackPath, nonce } = params;
   const safeErrorDisplay = authError
     ? `Authentication error: ${escapeHtml(authError)}`
     : 'Authentication successful! Closing window...';
+  const scriptTag = nonce ? `<script nonce="${escapeHtml(nonce)}">` : '<script>';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -162,7 +171,7 @@ function buildOAuthCallbackHtml(params: {
     <h3 style="margin-bottom: 8px;">LevelUp Study</h3>
     <p style="color: #a1a1aa; font-size: 14px;">${safeErrorDisplay}</p>
   </div>
-  <script>
+  ${scriptTag}
     (function() {
       var callbackRedirectUri = window.location.origin + ${safeJsonForScript(callbackPath)};
       var authCode = ${safeJsonForScript(authCode)};
@@ -303,11 +312,6 @@ function loadOAuthClients(): { targetClientId: string; clients: Map<string, OAut
   for (const key of jsonCandidateEnvKeys) {
     const val = process.env[key];
     if (typeof val === 'string') {
-      registerOAuthJson(val);
-    }
-  }
-  for (const val of Object.values(process.env)) {
-    if (typeof val === 'string' && val.trim().startsWith('{') && val.includes('client_secret')) {
       registerOAuthJson(val);
     }
   }
@@ -491,8 +495,9 @@ function assertPlainJsonObject(parsed: unknown): Record<string, any> {
   return parsed as Record<string, any>;
 }
 
-function assertJsonContentType(req: IncomingMessage) {
-  const hasBody = Number(req.headers['content-length'] || 0) > 0 || Boolean(req.headers['transfer-encoding']);
+function assertJsonContentType(req: IncomingMessage & { body?: unknown }, streamed = false) {
+  const hasBody = streamed || (req.body != null && req.body !== '') ||
+    Number(req.headers['content-length'] || 0) > 0 || Boolean(req.headers['transfer-encoding']);
   const rawCt = String(req.headers['content-type'] || '');
   const mediaType = rawCt.split(';')[0].trim().toLowerCase();
   if ((hasBody && !mediaType) || (mediaType && mediaType !== 'application/json' && !mediaType.endsWith('+json'))) {
@@ -569,7 +574,7 @@ async function readJsonBody(req: IncomingMessage & { body?: any }): Promise<Reco
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
 
-  assertJsonContentType(req);
+  assertJsonContentType(req, true);
 
   let parsed: unknown;
   try {
@@ -657,7 +662,11 @@ function checkRateLimit(
 }
 
 function getCookieSecretMaterial(activeClient: OAuthClientRecord): string {
-  return (process.env.SESSION_SECRET || activeClient.clientSecret).trim();
+  const secret = process.env.SESSION_SECRET?.trim();
+  if (process.env.NODE_ENV === 'production' && (!secret || secret.length < 32 || secret === activeClient.clientSecret)) {
+    throw new Error("Configure an independent SESSION_SECRET (at least 32 characters).");
+  }
+  return secret || activeClient.clientSecret.trim();
 }
 
 // ============================================================================
@@ -1364,10 +1373,12 @@ export default async function handler(
       const authCode = parsedUrl.searchParams.get('code') || '';
       const authError = parsedUrl.searchParams.get('error') || '';
       const authState = parsedUrl.searchParams.get('state') || '';
+      const nonce = crypto.randomBytes(16).toString('base64');
       res.statusCode = 200;
+      res.setHeader('Content-Security-Policy', buildCspHeader(nonce));
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      res.end(buildOAuthCallbackHtml({ authCode, authError, authState, callbackPath: pathname }));
+      res.end(buildOAuthCallbackHtml({ authCode, authError, authState, callbackPath: pathname, nonce }));
       return;
     }
 
@@ -1498,7 +1509,7 @@ export default async function handler(
     return sendJson(res, 404, { error: 'API route not found' });
   } catch (error: any) {
     if (error instanceof BadRequestError || error?.statusCode === 400) {
-      return sendJson(res, 400, {
+      return sendJson(res, error.statusCode === 415 ? 415 : 400, {
         code: (error as BadRequestError)?.code || 'INVALID_JSON',
         error: error?.message || 'Invalid JSON request body.',
       });

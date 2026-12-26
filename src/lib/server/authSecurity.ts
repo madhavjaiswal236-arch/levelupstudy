@@ -7,19 +7,26 @@ const REFRESH_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 180; // 180 days
 export const PERMISSIONS_POLICY_HEADER =
   'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
 
-export const PRODUCTION_CSP_HEADER = [
-  "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.googleapis.com",
-  "style-src 'self' 'unsafe-inline'",
-  "font-src 'self' data:",
-  "img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com https://lh3.googleusercontent.com",
-  "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://oauth2.googleapis.com https://accounts.google.com https://levelupstudy.vercel.app wss://*.firebaseio.com",
-  "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.google.com",
-  "worker-src 'self' blob:",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self' https://accounts.google.com",
-].join('; ');
+export function buildCspHeader(scriptNonce?: string): string {
+  const scriptSrc = scriptNonce
+    ? `script-src 'nonce-${scriptNonce}'`
+    : "script-src 'self' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.googleapis.com";
+  return [
+    "default-src 'self'",
+    scriptSrc,
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self' data:",
+    "img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com https://lh3.googleusercontent.com",
+    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://oauth2.googleapis.com https://accounts.google.com https://levelupstudy.vercel.app wss://*.firebaseio.com",
+    "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.google.com",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self' https://accounts.google.com",
+  ].join('; ');
+}
+
+export const PRODUCTION_CSP_HEADER = buildCspHeader();
 
 /**
  * Escapes all HTML special characters to neutralize reflected XSS (FORT-003).
@@ -165,11 +172,13 @@ export function buildOAuthCallbackHtml(params: {
   authError: string;
   authState: string;
   callbackPath: string;
+  nonce?: string;
 }): string {
-  const { authCode, authError, authState, callbackPath } = params;
+  const { authCode, authError, authState, callbackPath, nonce } = params;
   const safeErrorDisplay = authError
     ? `Authentication error: ${escapeHtml(authError)}`
     : 'Authentication successful! Closing window...';
+  const scriptTag = nonce ? `<script nonce="${escapeHtml(nonce)}">` : '<script>';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -182,7 +191,7 @@ export function buildOAuthCallbackHtml(params: {
     <h3 style="margin-bottom: 8px;">LevelUp Study</h3>
     <p style="color: #a1a1aa; font-size: 14px;">${safeErrorDisplay}</p>
   </div>
-  <script>
+  ${scriptTag}
     (function() {
       var callbackRedirectUri = window.location.origin + ${safeJsonForScript(callbackPath)};
       var authCode = ${safeJsonForScript(authCode)};

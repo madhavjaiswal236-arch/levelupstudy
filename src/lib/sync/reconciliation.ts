@@ -1,11 +1,10 @@
 import { Todo, PlayHistoryEntry, PracticeSession, SyllabusData, Habit, LifeMetric, MonthlyGoal } from "@/context/AppContext";
-import { stripSensitiveStorageKeys } from "./backupSchema";
+
 
 const finiteNum = (val: unknown, fallback = 0): number =>
   typeof val === "number" && Number.isFinite(val) ? val : fallback;
 
-function canonicalizeForSyncDiff(state: any): string {
-  if (!state || typeof state !== "object") return JSON.stringify(state ?? null);
+function sameSyncContent(left: any, right: any): boolean {
   const DEFAULT_EMPTY_KEYS = new Set([
     "loggedTasksToday",
     "pendingTasks",
@@ -58,33 +57,42 @@ function canonicalizeForSyncDiff(state: any): string {
     if (!v || typeof v !== "object" || Array.isArray(v)) return false;
     return Object.values(v).every((arr) => Array.isArray(arr) && arr.length === 0);
   };
-  const normalize = (val: any, isRoot = false): any => {
-    if (val === undefined) return undefined;
-    if (val === null || typeof val !== "object") return val;
-    if (Array.isArray(val)) return val.map((item) => normalize(item, false));
-    const out: Record<string, any> = {};
-    for (const key of Object.keys(val).sort()) {
-      // Ignore volatile sync bookkeeping timestamps when deciding if cloud needs a write (FORT-002)
-      if (key === "lastSyncTimestamp" || key === "updatedAt" || key === "lastLocalMutationTime") {
-        continue;
-      }
-      const normalizedVal = normalize(val[key], false);
-      if (normalizedVal === undefined) continue;
-      if (isRoot) {
-        if (DEFAULT_EMPTY_KEYS.has(key) && isEmptyValue(normalizedVal)) continue;
-        if (DEFAULT_FALSE_KEYS.has(key) && normalizedVal === false) continue;
-        if (DEFAULT_ZERO_KEYS.has(key) && normalizedVal === 0) continue;
-        if (key === "lastStudyDate" && isEmptyValue(normalizedVal)) continue;
-        if (key === "playerName" && (!normalizedVal || normalizedVal === "Player 1")) continue;
-        if (key === "goalMode" && normalizedVal === "preset") continue;
-        if (key === "backlogPlanDeletedAt" && (!normalizedVal || normalizedVal === 0)) continue;
-        if (key === "syllabus" && isEmptySyllabus(normalizedVal)) continue;
-      }
-      out[key] = normalizedVal;
-    }
-    return out;
+  const ignored = (obj: any, key: string, root: boolean) => {
+    if (key === "lastSyncTimestamp" || key === "updatedAt" || key === "lastLocalMutationTime") return true;
+    const value = obj[key];
+    if (value === undefined) return true;
+    if (!root) return (value === false && ["isDeleted", "homeworkDone", "dppDone", "calendarSynced", "xpAwarded"].includes(key)) ||
+      (key === "plannedTasks" && Array.isArray(value) && !value.length);
+    if (key === "totalXpGoal" && value === 800000) return true;
+    if (key === "dailyTarget" && value === 100) return true;
+    if (key === "coins" && value === obj.xp) return true;
+    if (DEFAULT_EMPTY_KEYS.has(key) && isEmptyValue(value)) return true;
+    if (DEFAULT_FALSE_KEYS.has(key) && value === false) return true;
+    if (DEFAULT_ZERO_KEYS.has(key) && value === 0) return true;
+    if (key === "lastStudyDate" && isEmptyValue(value)) return true;
+    if (key === "playerName" && (!value || value === "Player 1")) return true;
+    if (key === "goalMode" && value === "preset") return true;
+    if (key === "backlogPlanDeletedAt" && !value) return true;
+    return key === "syllabus" && isEmptySyllabus(value);
   };
-  return JSON.stringify(normalize(state, true));
+  const equal = (a: any, b: any, root = false): boolean => {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+    if (Array.isArray(a) || Array.isArray(b)) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) if (!equal(a[i], b[i])) return false;
+      return true;
+    }
+    for (const key of Object.keys(a)) {
+      if (ignored(a, key, root)) continue;
+      if (!Object.hasOwn(b, key) || ignored(b, key, root) || !equal(a[key], b[key])) return false;
+    }
+    for (const key of Object.keys(b)) {
+      if ((!Object.hasOwn(a, key) || ignored(a, key, root)) && !ignored(b, key, root)) return false;
+    }
+    return true;
+  };
+  return equal(left, right, true);
 }
 
 export function getTimestampMs(val: any): number {
@@ -112,10 +120,10 @@ export function hasMeaningfulUserData(state: any): boolean {
   if ((state.hoursStudiedToday || 0) > 0) return true;
   if (Array.isArray(state.todos) && state.todos.some((t: any) => t && !t.isDeleted)) return true;
   if (Array.isArray(state.history) && state.history.length > 0) return true;
-  if (Array.isArray(state.practiceSessions) && state.practiceSessions.length > 0) return true;
+  if (Array.isArray(state.practiceSessions) && state.practiceSessions.some((p: PracticeSession) => p && !p.isDeleted)) return true;
   if (state.backlogPlan && Array.isArray(state.backlogPlan.subjects) && state.backlogPlan.subjects.length > 0) return true;
-  if (Array.isArray(state.habits) && state.habits.length > 0) return true;
-  if (Array.isArray(state.monthlyGoals) && state.monthlyGoals.length > 0) return true;
+  if (Array.isArray(state.habits) && state.habits.some((h: Habit) => h && !h.isDeleted)) return true;
+  if (Array.isArray(state.monthlyGoals) && state.monthlyGoals.some((g: MonthlyGoal) => g && !g.isDeleted)) return true;
   if (Array.isArray(state.unlockedItems) && state.unlockedItems.length > 0) return true;
   if (
     typeof state.playerName === "string" &&
@@ -144,6 +152,13 @@ export function hasMeaningfulUserData(state: any): boolean {
     }
   }
   return false;
+}
+
+// A deletion can be the last mutation after every visible record has gone.
+export function hasSyncEvidence(state: any): boolean {
+  return hasMeaningfulUserData(state) || Boolean(state?.backlogPlanDeletedAt) ||
+    ["todos", "pendingTasks", "loggedTasksToday", "practiceSessions", "monthlyGoals", "habits"]
+      .some(key => Array.isArray(state?.[key]) && state[key].some((item: any) => item?.isDeleted || item?.deletedAt));
 }
 
 export function shouldRunOnboarding(state: any): boolean {
@@ -196,11 +211,13 @@ const sanitizeTodoTimestamps = (t: Todo): Todo => {
     hasInvalidDateSched ||
     (Boolean(startTime) !== Boolean(endTime))
   ) {
-    const bothValid = Boolean(startTime && endTime);
+    const bothValid = Boolean(startTime && endTime && Date.parse(endTime) > Date.parse(startTime));
     return {
       ...t,
-      startTime: bothValid ? startTime : undefined,
-      endTime: bothValid ? endTime : undefined,
+      startTime,
+      endTime: bothValid ? endTime : startTime
+        ? new Date(Date.parse(startTime) + (Number.isFinite(t.durationMinutes) && t.durationMinutes! > 0 ? t.durationMinutes! : 60) * 60000).toISOString()
+        : undefined,
       ...(hasInvalidDateSched ? { dateScheduled: startTime ? startTime.slice(0, 10) : undefined } : {}),
     };
   }
@@ -214,6 +231,7 @@ export function mergeTaskArrays(
 ): Todo[] {
   const safeLocalTasks = Array.isArray(localTasks) ? localTasks : [];
   const safeCloudTasks = Array.isArray(cloudTasks) ? cloudTasks : [];
+  if (!safeLocalTasks.length && !safeCloudTasks.length) return [];
   const localMap = new Map<string, Todo>();
   safeLocalTasks.forEach((t) => {
     if (t && (typeof t.id === "string" || typeof t.id === "number")) {
@@ -238,6 +256,11 @@ export function mergeTaskArrays(
     const local = localMap.get(id);
     const cloud = cloudMap.get(id);
 
+    if (local && local === cloud && !local.isDeleted && !local.uncheckedAt &&
+        !local.completedAt && !local.deletedAt) {
+      mergedMap.set(id, local);
+      continue;
+    }
     const localDeleted = Boolean(local?.isDeleted);
     const cloudDeleted = Boolean(cloud?.isDeleted);
     const localUpdatedMs = getTimestampMs((local as any)?.updatedAt || (local as any)?.completedAt || 0);
@@ -251,19 +274,13 @@ export function mergeTaskArrays(
 
     const isDeleted = effectiveLocalDeleted || effectiveCloudDeleted;
     const deletedAt = Math.max(localDeletedAt, cloudDeletedAt);
-    const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
     if (isDeleted) {
-      // Retain tombstone in merged set so stale offline devices do not resurrect it
-      if (!deletedAt || Date.now() - deletedAt <= THIRTY_DAYS_MS) {
-        mergedMap.set(id, {
-          ...(cloud || {}),
-          ...(local || {}),
-          id,
-          isDeleted: true,
-          deletedAt: deletedAt || Date.now(),
-        } as any);
-      }
+      // Retain evidence indefinitely. Do not expire a delete while peers may be offline.
+      mergedMap.set(id, {
+        ...(cloud || {}), ...(local || {}), id: local?.id ?? cloud!.id,
+        isDeleted: true, deletedAt: deletedAt || Date.now(),
+      } as Todo);
       continue;
     }
 
@@ -292,6 +309,10 @@ export function mergeTaskArrays(
         deletedAt: undefined,
         ...(mergedUpdatedAt > 0 ? { updatedAt: mergedUpdatedAt } : {}),
         // Preserve offline-first completion monotonicity unless explicitly unchecked more recently
+        uncheckedAt: explicitlyUnchecked ? latestUncheckedMs : undefined,
+        completedAt: explicitlyUnchecked ? undefined : latestCompletedMs || undefined,
+        completedDate: explicitlyUnchecked ? undefined : (local.completedDate ?? cloud.completedDate),
+        xpAwarded: Boolean(local.xpAwarded || cloud.xpAwarded || latestCompletedMs),
         completed: explicitlyUnchecked ? false : Boolean(local.completed || cloud.completed),
         homeworkDone: localIsNewer && typeof local.homeworkDone === "boolean" && (local as any).homeworkUpdatedAt
           ? local.homeworkDone
@@ -313,37 +334,54 @@ export function mergeTaskArrays(
 
   // Deduplicate tasks: drop duplicate Google calendar events and duplicate scheduled slots
   const deduplicated: Todo[] = [];
-  const seenGoogleEventIds = new Set<string>();
-  const seenSlotSignatures = new Set<string>();
-
+  const events = new Map<string, number>();
+  const slots = new Map<string, number>();
+  const remoteId = (t: Todo) => t.calendarEventId && !t.calendarEventId.startsWith("local-") ? t.calendarEventId : "";
   for (const t of mergedMap.values()) {
     if (t.isDeleted) {
       deduplicated.push(t);
       continue;
     }
-
-    if (t.calendarEventId && !t.calendarEventId.startsWith("local-")) {
-      if (seenGoogleEventIds.has(t.calendarEventId)) {
-        continue; // duplicate task referencing same Google Calendar event
-      }
-      seenGoogleEventIds.add(t.calendarEventId);
+    const event = remoteId(t);
+    if (!event && !t.startTime) {
+      deduplicated.push(t);
+      continue;
     }
-
-    if (t.text && t.startTime) {
-      const sMs = new Date(t.startTime).getTime();
-      if (!isNaN(sMs)) {
-        const roundedSlot = Math.round(sMs / (20 * 60 * 1000));
-        const sig = `${(t.subject || "").trim().toLowerCase()}_${t.text.trim().toLowerCase().replace(/^\[done\]\s*/i, "")}_${roundedSlot}`;
-        if (seenSlotSignatures.has(sig)) {
-          continue; // duplicate task in identical slot
-        }
-        seenSlotSignatures.add(sig);
-      }
+    const start = t.startTime ? Date.parse(t.startTime) : NaN;
+    const title = String(t.text ?? "").trim().toLowerCase().replace(/^\[done\]\s*/i, "");
+    const slot = Number.isFinite(start) && title ? JSON.stringify([
+      t.backlogPlanId, t.backlogChapterId, t.lectureNumber, t.type, t.chapter,
+      String(t.subject ?? "").trim().toLowerCase(), title, start,
+    ]) : "";
+    const byEvent = event ? events.get(event) : undefined;
+    const bySlot = slot ? slots.get(slot) : undefined;
+    const i = byEvent ?? bySlot;
+    const prev = i === undefined ? undefined : deduplicated[i];
+    // Never collapse two distinct provider events or unrelated plans by proximity.
+    if (prev && i !== undefined && prev.backlogPlanId === t.backlogPlanId &&
+        (!remoteId(prev) || !event || remoteId(prev) === event)) {
+      const keep = remoteId(prev) || !event ? prev : t;
+      const other = keep === prev ? t : prev;
+      const undo = Math.max(prev.uncheckedAt || 0, t.uncheckedAt || 0);
+      const done = Math.max(prev.completedAt || 0, t.completedAt || 0);
+      const complete = undo <= done && Boolean(prev.completed || t.completed);
+      deduplicated[i] = {
+        ...other, ...keep, completed: complete, completedAt: complete ? done || undefined : undefined,
+        completedDate: complete ? keep.completedDate ?? other.completedDate : undefined,
+        uncheckedAt: complete ? undefined : undo || undefined,
+        calendarTaskId: keep.calendarTaskId || other.calendarTaskId,
+        calendarSynced: Boolean(prev.calendarSynced || t.calendarSynced),
+        xpAwarded: Boolean(prev.xpAwarded || t.xpAwarded || done),
+        homeworkDone: Boolean(prev.homeworkDone || t.homeworkDone),
+        dppDone: Boolean(prev.dppDone || t.dppDone),
+      };
+      if (event) events.set(event, i);
+      continue;
     }
-
+    if (event) events.set(event, deduplicated.length);
+    if (slot) slots.set(slot, deduplicated.length);
     deduplicated.push(t);
   }
-
   return deduplicated;
 }
 
@@ -362,6 +400,7 @@ export function mergeHistoryEntries(
     if (!h || !h.date) return "";
     const normalized = normalizeEntryDate(h.date);
     if (!normalized) return "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(normalized)) return normalized;
     const d = new Date(normalized);
     if (isNaN(d.getTime())) return "";
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -422,7 +461,6 @@ export function mergePracticeSessions(
     if (s && s.id) localMap.set(String(s.id), { ...s });
   });
 
-  const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
   const allIds = new Set([...cloudMap.keys(), ...localMap.keys()]);
   const out: PracticeSession[] = [];
 
@@ -438,9 +476,7 @@ export function mergePracticeSessions(
     const effCloudDel = Boolean(cloud?.isDeleted) && !(local && !local.isDeleted && localUpdatedMs > cloudDeletedAt && cloudDeletedAt > 0);
     if (effLocalDel || effCloudDel) {
       const deletedAt = Math.max(localDeletedAt, cloudDeletedAt);
-      if (!deletedAt || Date.now() - deletedAt <= THIRTY_DAYS_MS) {
-        out.push({ ...(cloud || {}), ...(local || {}), id, isDeleted: true, deletedAt: deletedAt || Date.now() } as any);
-      }
+      out.push({ ...(cloud || {}), ...(local || {}), id, isDeleted: true, deletedAt: deletedAt || Date.now() } as any);
       continue;
     }
 
@@ -547,7 +583,6 @@ export function mergeHabits(
     }
   });
 
-  const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
   const allIds = new Set([...cloudMap.keys(), ...localMap.keys()]);
   const out: Habit[] = [];
 
@@ -563,9 +598,7 @@ export function mergeHabits(
     const effCloudDel = Boolean(existing?.isDeleted) && !(h && !h.isDeleted && localUpdatedMs > cloudDeletedAt && cloudDeletedAt > 0);
     if (effLocalDel || effCloudDel) {
       const deletedAt = Math.max(localDeletedAt, cloudDeletedAt);
-      if (!deletedAt || Date.now() - deletedAt <= THIRTY_DAYS_MS) {
-        out.push({ ...(existing || {}), ...(h || {}), id, isDeleted: true, deletedAt: deletedAt || Date.now(), completedDays: [] } as any);
-      }
+      out.push({ ...(existing || {}), ...(h || {}), id, isDeleted: true, deletedAt: deletedAt || Date.now(), completedDays: [] } as any);
       continue;
     }
 
@@ -609,7 +642,6 @@ export function mergeMonthlyGoals(
     if (g && g.id) localMap.set(String(g.id), { ...g });
   });
 
-  const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
   const allIds = new Set([...cloudMap.keys(), ...localMap.keys()]);
   const out: MonthlyGoal[] = [];
 
@@ -625,9 +657,7 @@ export function mergeMonthlyGoals(
     const effCloudDel = Boolean(existing?.isDeleted) && !(g && !g.isDeleted && localUpdatedMs > cloudDeletedAt && cloudDeletedAt > 0);
     if (effLocalDel || effCloudDel) {
       const deletedAt = Math.max(localDeletedAt, cloudDeletedAt);
-      if (!deletedAt || Date.now() - deletedAt <= THIRTY_DAYS_MS) {
-        out.push({ ...(existing || {}), ...(g || {}), id, isDeleted: true, deletedAt: deletedAt || Date.now() } as any);
-      }
+      out.push({ ...(existing || {}), ...(g || {}), id, isDeleted: true, deletedAt: deletedAt || Date.now() } as any);
       continue;
     }
 
@@ -723,12 +753,12 @@ export function reconcileState(
   cloudState: any
 ): ReconcileResult {
   const sanitizeBranchState = (state: any) => {
-    if (!state || typeof state !== "object" || state.localStorageDump === undefined) return state;
-    return {
-      ...state,
-      localStorageDump: stripSensitiveStorageKeys(state.localStorageDump),
-    };
+    if (!state || !Object.hasOwn(state, "localStorageDump")) return state;
+    const { localStorageDump: _removed, ...rest } = state;
+    return rest;
   };
+  localState = sanitizeBranchState(localState);
+  cloudState = sanitizeBranchState(cloudState);
 
   if (!cloudState && localState) {
     return {
@@ -761,8 +791,8 @@ export function reconcileState(
     getTimestampMs(cloudState.updatedAt)
   );
 
-  const localHasData = hasMeaningfulUserData(localState);
-  const cloudHasData = hasMeaningfulUserData(cloudState);
+  const localHasData = hasSyncEvidence(localState);
+  const cloudHasData = hasSyncEvidence(cloudState);
 
   // CRITICAL LOCAL-FIRST GUARD: Never allow an empty/blank cloud document (even with a newer
   // server timestamp) to wipe or zero out real local user data. Preserve local and heal cloud.
@@ -936,11 +966,6 @@ export function reconcileState(
     : { ...localExt, ...cloudExt };
 
   // Strip sensitive OAuth/auth keys from localStorageDump before persisting or syncing (FORT-006)
-  const sanitizedDump = stripSensitiveStorageKeys({
-    ...(cloudState.localStorageDump || {}),
-    ...(localState.localStorageDump || {}),
-  });
-
   const mergedState = {
     ...(localIsNewer ? cloudState : localState),
     ...(localIsNewer ? localState : cloudState),
@@ -1054,13 +1079,12 @@ export function reconcileState(
     arcadeIssuedCodes: localIsNewer
       ? (localState.arcadeIssuedCodes || cloudState.arcadeIssuedCodes || null)
       : (cloudState.arcadeIssuedCodes || localState.arcadeIssuedCodes || null),
-    localStorageDump: sanitizedDump,
     lastSyncTimestamp: mergedTs,
   };
 
   // Compare canonical state without volatile sync timestamps to eliminate infinite write loops (FORT-002)
   const hasContentDifference =
-    canonicalizeForSyncDiff(mergedState) !== canonicalizeForSyncDiff(cloudState);
+    !sameSyncContent(mergedState, cloudState);
   const needsCloudUpload = hasContentDifference;
 
   return {

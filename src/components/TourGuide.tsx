@@ -179,8 +179,7 @@ function readCompletedMap(uid?: string | null): Record<string, boolean> {
     if (typeof window === "undefined") return {};
     const scopedKey = getActiveTourCompletedKey(uid);
     const saved =
-      localStorage.getItem(scopedKey) ||
-      (!uid ? localStorage.getItem("app_tour_completed") : null);
+      localStorage.getItem(scopedKey);
     if (!saved) return {};
     const parsed = JSON.parse(saved);
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)

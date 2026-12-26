@@ -117,39 +117,60 @@ export default defineConfig(({ mode }) => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.svg', 'robots.txt'],
+        includeAssets: ['favicon.svg', 'apple-touch-icon.png', 'theme-init.js', 'robots.txt', 'sitemap.xml'],
         manifest: {
           id: '/',
           name: 'LevelUp Study - High Performance Productivity & Study Tracker',
           short_name: 'LevelUp',
-          description: 'A gamified, high-performance study tracker and adaptive backlog productivity ecosystem.',
+          description: 'A gamified, high-performance study tracker and adaptive backlog productivity ecosystem for JEE and NEET students.',
           theme_color: '#000000',
           background_color: '#000000',
           display: 'standalone',
           start_url: '/',
           scope: '/',
           icons: [
-            {
-              src: '/favicon.svg',
-              sizes: '192x192 512x512',
-              type: 'image/svg+xml',
-              purpose: 'any'
-            },
-            {
-              src: '/favicon.svg',
-              sizes: '512x512',
-              type: 'image/svg+xml',
-              purpose: 'maskable'
-            }
+            { src: '/app-icon.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+            { src: '/logo.png', sizes: '512x512', type: 'image/png', purpose: 'any' }
           ]
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: [
+            '**/vendor-three-*.js',
+            '**/html2canvas*.js',
+            '**/index.es-*.js',
+            '**/purify.es-*.js',
+            '**/exportPdf-*.js',
+            '**/og-image.png',
+            '**/logo.png',
+          ],
+          runtimeCaching: [
+            {
+              urlPattern: /\/assets\/.*\.(?:js|css)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'levelup-lazy-assets',
+                expiration: { maxEntries: 60, maxAgeSeconds: 30 * 24 * 60 * 60 },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
+            {
+              urlPattern: /\.(?:png|svg|woff2)$/i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'levelup-media',
+                expiration: { maxEntries: 40, maxAgeSeconds: 30 * 24 * 60 * 60 },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
+          ],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [
             /^\/api\//,
             /^\/__\//,
-            /\.html$/,
+            /^\/(?:home|privacy|terms)\/?(?:\?|$)/,
+            /^\/(?:sitemap\.xml|robots\.txt|llms\.txt)/,
+            /\.html(?:\?|$)/,
           ],
         },
         devOptions: {
@@ -170,15 +191,33 @@ export default defineConfig(({ mode }) => {
       minify: 'esbuild',
       rollupOptions: {
         output: {
-          manualChunks: {
-            'vendor-react': ['react', 'react-dom'],
-            'vendor-motion': ['motion'],
-            'vendor-firebase': ['firebase/app', 'firebase/firestore', 'firebase/auth'],
-            'vendor-charts': ['recharts'],
-            'vendor-icons': ['lucide-react'],
-            'vendor-dnd': ['@dnd-kit/core', '@dnd-kit/sortable', '@dnd-kit/utilities'],
-            'vendor-date': ['date-fns'],
-            'vendor-three': ['three'],
+          manualChunks(id) {
+            const normalized = id.replace(/\\/g, '/');
+            if (!normalized.includes('/node_modules/')) return;
+            if (
+              normalized.includes('/node_modules/clsx/') ||
+              normalized.includes('/node_modules/tailwind-merge/') ||
+              normalized.includes('/node_modules/class-variance-authority/')
+            ) {
+              return 'vendor-ui';
+            }
+            if (normalized.includes('/node_modules/recharts/')) return 'vendor-charts';
+            if (
+              normalized.includes('/node_modules/firebase/') ||
+              normalized.includes('/node_modules/@firebase/')
+            ) {
+              return 'vendor-firebase';
+            }
+            if (normalized.includes('/node_modules/three/')) return 'vendor-three';
+            if (
+              normalized.includes('/node_modules/motion/') ||
+              normalized.includes('/node_modules/framer-motion/')
+            ) {
+              return 'vendor-motion';
+            }
+            if (normalized.includes('/node_modules/lucide-react/')) return 'vendor-icons';
+            if (normalized.includes('/node_modules/@dnd-kit/')) return 'vendor-dnd';
+            if (normalized.includes('/node_modules/date-fns/')) return 'vendor-date';
           }
         }
       }

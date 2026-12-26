@@ -1,3 +1,5 @@
+import { canApplyRoadmap } from "@/lib/backlog/engine";
+import { buildTodosFromRoadmapPreservingProgress } from "@/lib/backlog/syncRoadmap";
 import React, { useState, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
@@ -187,38 +189,13 @@ export const BacklogSimulator: React.FC<BacklogSimulatorProps> = ({ onClose }) =
 
     const newRoadmap = generateRoadmap(updatedPlan);
     updatedPlan.roadmap = newRoadmap;
+    if (!canApplyRoadmap(updatedPlan)) {
+      window.alert("Not all tasks fit. Increase the study block or adjust the workload before applying this plan.");
+      return;
+    }
 
-    const newFutureTodos = generateTodosFromRoadmap(
-      newRoadmap,
-      updatedPlan.id,
-      updatedPlan.settings?.studyBlockStart,
-      updatedPlan.settings?.studyBlockEnd
-    );
-
-    // Keep completed tasks, tombstone replaced incomplete backlog tasks so cloud sync never resurrects them
-    const nowMs = Date.now();
-    const nonBacklog = todos.filter(t => !t.isDeleted && !t.isBacklogTask && !t.backlogChapterId);
-    const completedBacklog = todos.filter(t => !t.isDeleted && (t.isBacklogTask || t.backlogChapterId) && t.completed);
-    const replacedTombstones = todos
-      .filter(t => t.isDeleted || ((t.isBacklogTask || t.backlogChapterId) && !t.completed))
-      .map(t => (t.isDeleted ? t : { ...t, isDeleted: true, deletedAt: nowMs, updatedAt: nowMs }));
-
-    const completedSignatures = new Set<string>();
-    completedBacklog.forEach(t => {
-      getTaskSignaturesWithLegacy(t).forEach(sig => completedSignatures.add(sig));
-    });
-
-    const seenFreshSigs = new Set<string>();
-    const deduplicatedFresh = newFutureTodos.filter(t => {
-      const sigs = getTaskSignaturesWithLegacy(t);
-      if (sigs.some(s => completedSignatures.has(s))) return false;
-      const primarySig = sigs[0] || `${t.id}`;
-      if (seenFreshSigs.has(primarySig)) return false;
-      seenFreshSigs.add(primarySig);
-      return true;
-    });
-
-    const mergedTodos = [...nonBacklog, ...completedBacklog, ...deduplicatedFresh, ...replacedTombstones];
+    if (!window.confirm("Apply the new schedule to this plan’s unfinished tasks?")) return;
+    const { syncedTodos: mergedTodos } = buildTodosFromRoadmapPreservingProgress(newRoadmap, updatedPlan.id, todos, { removeObsolete: true });
 
     setBacklogPlan(updatedPlan);
     if (typeof window !== "undefined") {

@@ -5,9 +5,11 @@ import {
   calculateDateDiffDays,
   calculateMetrics,
   generateRoadmap,
-  generateTodosFromRoadmap
+  canApplyRoadmap
 } from './engine';
-import { getTaskSignature, getTaskSignaturesWithLegacy } from './signature';
+import { getTaskSignature } from './signature';
+import { bindLegacyTasks, ownedByPlan } from './ownership';
+import { buildTodosFromRoadmapPreservingProgress } from './syncRoadmap';
 import { getLocalDateString } from '@/lib/utils';
 
 export function detectMissedBacklogTasks(
@@ -39,6 +41,7 @@ export function recalculateRoadmap(
   diff: RecalculationDiff;
 } {
   const referenceDate = todayDateStr || getLocalDateString();
+  currentTodos = bindLegacyTasks(currentTodos, plan.id, plan.roadmap || []);
   const missedTasks = detectMissedBacklogTasks(currentTodos, plan.id, referenceDate);
   const missedMinutes = missedTasks.reduce((acc, t) => acc + (t.durationMinutes || 60), 0);
 
@@ -56,7 +59,7 @@ export function recalculateRoadmap(
     // Extend deadline by the required days to keep workload completely flat
     const extraDaysNeeded = Math.ceil(missedMinutes / Math.max(30, plan.settings.targetDailyMinutes));
     if (extraDaysNeeded > 0) {
-      effectiveDeadline = addDaysToDate(plan.settings.deadlineDate, extraDaysNeeded);
+      effectiveDeadline = addDaysToDate(effectiveDeadline > referenceDate ? effectiveDeadline : referenceDate, extraDaysNeeded);
     }
   }
 
@@ -74,12 +77,18 @@ export function recalculateRoadmap(
 
   // Collect all completed backlog tasks and build signature set (with legacy aliases)
   const completedBacklogTasks = currentTodos.filter(
-    t => !t.isDeleted && t.completed && t.isBacklogTask && (!t.backlogPlanId || t.backlogPlanId === plan.id)
+    t => !t.isDeleted && t.completed && ownedByPlan(t, plan.id)
   );
 
   const completedSignatures = new Set<string>();
   completedBacklogTasks.forEach(t => {
-    getTaskSignaturesWithLegacy(t).forEach(sig => completedSignatures.add(sig));
+    if (t.backlogChapterId) {
+      completedSignatures.add(getTaskSignature(t));
+    } else {
+      const chapters = sourceSubjects.filter(s => s.name === t.subject)
+        .flatMap(s => s.chapters.filter(c => c.name === t.chapter));
+      if (chapters.length === 1) completedSignatures.add(getTaskSignature({ ...t, backlogChapterId: chapters[0].id }));
+    }
   });
 
   // Derive remaining work from original source without destructive mutation
@@ -98,21 +107,10 @@ export function recalculateRoadmap(
             .map(t => t.lectureNumber!)
         );
 
-        let remainingSelectedLectures: number[] | undefined;
-        let remainingLecs = 0;
-
-        if (chap.selectedLectures && chap.selectedLectures.length > 0) {
-          remainingSelectedLectures = chap.selectedLectures.filter(
-            lecNum => !completedLectureNumbers.has(lecNum)
-          );
-          remainingLecs = remainingSelectedLectures.length;
-        } else {
-          const totalEnrolled = chap.totalLecturesInChapter && chap.totalLecturesInChapter >= chap.lecturesRemaining
-            ? chap.totalLecturesInChapter
-            : chap.lecturesRemaining;
-          remainingLecs = Math.max(0, totalEnrolled - completedLectureNumbers.size);
-        }
-
+        const enrolled = chap.selectedLectures?.length ? chap.selectedLectures
+          : Array.from({ length: Math.min(200, Math.max(0, chap.lecturesRemaining)) }, (_, index) => index + 1);
+        const remainingSelectedLectures = enrolled.filter(lec => !completedLectureNumbers.has(lec));
+        const remainingLecs = remainingSelectedLectures.length;
         return {
           ...chap,
           selectedLectures: remainingSelectedLectures,
@@ -122,7 +120,7 @@ export function recalculateRoadmap(
     };
   });
 
-  const newMetrics = calculateMetrics(updatedSubjects, updatedSettings);
+  const newMetrics = calculateMetrics(sourceSubjects, updatedSettings, completedSignatures);
   const updatedPlan: BacklogPlan = {
     ...plan,
     subjects: updatedSubjects,
@@ -132,62 +130,13 @@ export function recalculateRoadmap(
     updatedAt: new Date().toISOString()
   };
 
-  const newRoadmap = generateRoadmap(updatedPlan);
-  updatedPlan.roadmap = newRoadmap;
-
-  // Generate new todos for future days and filter out any that match already-completed signatures
-  const newFutureTodos = generateTodosFromRoadmap(
-    newRoadmap,
-    updatedPlan.id,
-    updatedPlan.settings?.studyBlockStart,
-    updatedPlan.settings?.studyBlockEnd
-  );
-  const freshTasks = newFutureTodos.filter(t => {
-    const sigs = getTaskSignaturesWithLegacy(t);
-    return !sigs.some(s => completedSignatures.has(s));
-  });
-
-  // Preserve user custom modifications on existing incomplete future tasks (e.g., custom time notes)
-  const existingFutureIncompleteMap = new Map<string, Todo>();
-  currentTodos
-    .filter(t => t.isBacklogTask && t.backlogPlanId === plan.id && !t.completed && !t.isDeleted)
-    .forEach(t => {
-      const sig = getTaskSignature(t);
-      existingFutureIncompleteMap.set(sig, t);
-    });
-
-  const reconciledFreshTasks = freshTasks.map(fresh => {
-    const sig = getTaskSignature(fresh);
-    const existing = existingFutureIncompleteMap.get(sig);
-    if (existing) {
-      // Retain custom priority or user-adjusted duration if present
-      return {
-        ...fresh,
-        priority: existing.priority || fresh.priority,
-        durationMinutes: existing.durationMinutes || fresh.durationMinutes
-      };
-    }
-    return fresh;
-  });
-
-  // Combine: keep all COMPLETED non-deleted todos and non-backlog todos, tombstone replaced incomplete backlog tasks
-  const nowMs = Date.now();
-  const preservedTodos = currentTodos.filter(
-    t => !t.isDeleted && ((!t.isBacklogTask && !t.backlogChapterId) || t.completed)
-  );
-  const tombstonedOldBacklog = currentTodos
-    .filter(t => t.isDeleted || ((t.isBacklogTask || t.backlogChapterId) && !t.completed))
-    .map(t => (t.isDeleted ? t : { ...t, isDeleted: true, deletedAt: nowMs, updatedAt: nowMs }));
-
-  const seenFreshSigs = new Set<string>();
-  const deduplicatedFresh = reconciledFreshTasks.filter(fresh => {
-    const sig = getTaskSignature(fresh);
-    if (seenFreshSigs.has(sig)) return false;
-    seenFreshSigs.add(sig);
-    return true;
-  });
-
-  const mergedTodos = [...preservedTodos, ...deduplicatedFresh, ...tombstonedOldBacklog];
+  // Filter the original queue before packing so practice, revisions and tests keep their identities.
+  updatedPlan.roadmap = generateRoadmap({ ...updatedPlan, subjects: sourceSubjects }, completedSignatures);
+  const mergedTodos = canApplyRoadmap(updatedPlan)
+    ? buildTodosFromRoadmapPreservingProgress(updatedPlan.roadmap, plan.id, currentTodos, {
+        studyBlockStart: updatedSettings.studyBlockStart,
+      }).syncedTodos
+    : currentTodos;
 
   // Daily diff calculations
   const oldDailyMins = plan.metrics.requiredDailyMinutes || plan.settings.targetDailyMinutes;
@@ -216,7 +165,12 @@ export function recalculateRoadmap(
     }
   }
 
-  if (newMetrics.feasibilityRatio > 1.15) {
+  if (!canApplyRoadmap(updatedPlan)) {
+    overflowWarning = newMetrics.unscheduledReason
+      ? 'Some tasks could not be scheduled. Increase capacity before applying this plan.'
+      : 'No remaining tasks to reschedule.';
+    changesSummary.push(overflowWarning);
+  } else if (newMetrics.bufferDaysRemaining < 0 || newMetrics.feasibilityRatio > 1.15) {
     overflowWarning = `Workload exceeds daily surge limit (+${maxSurge}m). Consider extending deadline by 2–3 buffer days for realistic mastery.`;
     changesSummary.push(overflowWarning);
   } else if (newMetrics.feasibilityRatio <= 1.0) {

@@ -127,6 +127,10 @@ function sanitizeTodoEntry(raw: unknown): Record<string, any> | null {
     if (FORBIDDEN_PROTOTYPE_KEYS.has(k) || isSensitiveStorageKey(k)) continue;
     clean[k] = v;
   }
+  for (const field of ['uncheckedAt', 'deletedAt', 'updatedAt', 'completedAt']) {
+    if (!Number.isFinite(clean[field]) || clean[field] <= 0) delete clean[field];
+  }
+  clean.isDeleted = item.isDeleted === true;
   clean.text = item.text.slice(0, 500);
   clean.completed = Boolean(item.completed);
   clean.xpReward = clampFiniteNumber(item.xpReward, 0, 10000, 60);
@@ -693,7 +697,9 @@ export function validateAndSanitizeBackupPayload(raw: unknown): BackupValidation
   }
 
   if (sanitized.localStorageDump !== undefined) {
-    sanitized.localStorageDump = stripSensitiveStorageKeys(sanitized.localStorageDump);
+    // Only the old UI theme is a supported legacy preference. Never replay arbitrary keys.
+    const theme = sanitized.localStorageDump?.theme;
+    sanitized.localStorageDump = theme === 'dark' || theme === 'light' ? { theme } : {};
   }
 
   return { valid: true, data: sanitized };
