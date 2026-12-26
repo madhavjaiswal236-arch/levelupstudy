@@ -182,9 +182,9 @@ describe("Remaining Audit Fixes Regression Suite", () => {
 
     it("computes calendar-day diff deterministically in calculate8HourGoalXp (S064)", () => {
       const res = calculate8HourGoalXp("2026-12-11", 5000, "2026-12-01");
-      expect(res.daysRemaining).toBe(10);
-      expect(res.totalHours).toBe(80);
-      expect(res.goalXp).toBe(10 * 8 * 300 + 5000);
+    expect(res.daysRemaining).toBe(11);
+    expect(res.totalHours).toBe(88);
+    expect(res.goalXp).toBe(11 * 8 * 300 + 5000);
     });
   });
 

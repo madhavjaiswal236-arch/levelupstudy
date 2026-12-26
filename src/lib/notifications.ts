@@ -1,3 +1,4 @@
+import { PushNotifications } from '@capacitor/push-notifications';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { HAPTIC_PATTERNS, vibrate } from './haptics';
@@ -130,6 +131,10 @@ export async function initializeNotificationChannels() {
         lights: true,
         lightColor: '#22d3ee',
       });
+    await LocalNotifications.createChannel({
+      id: "study_quiet", name: "Quiet study reminders", importance: 2,
+      visibility: 0, vibration: false, lights: false,
+    });
     } catch (e) {
       console.warn('Failed to create LocalNotifications channel:', e);
     }
@@ -160,6 +165,9 @@ export async function requestNotificationPermissions(): Promise<boolean> {
     try {
       await initializeNotificationChannels();
       const perms = await LocalNotifications.requestPermissions();
+      if (perms.display === 'granted') {
+        void PushNotifications.register().catch(() => console.warn("Push unavailable"));
+      }
       return perms.display === 'granted';
     } catch (e) {
       console.error('Failed to request Capacitor notification permissions', e);
@@ -189,7 +197,8 @@ export interface NotificationOptions {
 }
 
 export async function sendNotification(title: string, options: NotificationOptions = {}) {
-  const { body = '', type = 'general', sound = true } = options;
+  const { body = '', type = 'general' } = options;
+  const sound = options.sound !== false && !options.silent;
 
   // Always emit to in-app subscribers first
   notifyInAppSubscribers(title, body, type);
@@ -227,7 +236,7 @@ export async function sendNotification(title: string, options: NotificationOptio
               id: Math.floor(Math.random() * 1000000) + 1,
               schedule: { at: new Date(Date.now() + 500) },
               sound: sound ? 'res://platform_default' : undefined,
-              channelId: 'study_reminders',
+          channelId: sound ? 'study_reminders' : 'study_quiet',
               actionTypeId: 'OPEN_APP',
             },
           ],
@@ -243,7 +252,7 @@ export async function sendNotification(title: string, options: NotificationOptio
         try {
           const notif = new Notification(title, {
             body,
-            icon: options.icon || '/favicon.ico',
+        icon: options.icon || '/favicon.svg',
             tag: options.tag || type,
             silent: !sound,
             requireInteraction: type === 'streak' // Require user close for streak warnings
@@ -320,57 +329,57 @@ export function getRandomMotivation() {
   return MOTIVATIONAL_NOTIFICATIONS[index];
 }
 
-export function triggerMotivationNotification() {
+export function triggerMotivationNotification(sound = true) {
   const item = getRandomMotivation();
   sendNotification(item.title, {
     body: item.body,
-    type: 'motivation'
+    sound, type: 'motivation'
   });
 }
 
-export function triggerTaskReminder(taskName: string, pendingCount?: number) {
+export function triggerTaskReminder(taskName: string, pendingCount?: number, sound = true) {
   if (pendingCount && pendingCount > 1) {
     sendNotification(`📋 ${pendingCount} Tasks Pending Today`, {
       body: `Current priority: "${taskName}". Clear your list to claim massive XP!`,
-      type: 'task'
+      sound, type: 'task'
     });
   } else {
     sendNotification(`⏰ Task Reminder: ${taskName}`, {
       body: `Stay on schedule! Tackle "${taskName}" now to keep your study velocity high.`,
-      type: 'task'
+      sound, type: 'task'
     });
   }
 }
 
-export function triggerStudyBlockNotification(subject: string, phase: 'start' | 'midway' | 'end') {
+export function triggerStudyBlockNotification(subject: string, phase: 'start' | 'midway' | 'end', sound = true) {
   if (phase === 'start') {
     sendNotification(`📚 Study Block Launch: ${subject}`, {
       body: `Your ${subject} focus block is starting now! Switch to Deep Focus mode.`,
-      type: 'study_block'
+      sound, type: 'study_block'
     });
   } else if (phase === 'midway') {
     sendNotification(`⏳ Block Halfway Point: ${subject}`, {
       body: `You are 25 minutes into your session. Maintain maximum focus and problem speed!`,
-      type: 'study_block'
+      sound, type: 'study_block'
     });
   } else if (phase === 'end') {
     sendNotification(`🔔 Study Block Finishing!`, {
       body: `5 minutes left in your ${subject} block. Wrap up your notes and prepare to log your XP.`,
-      type: 'study_block'
+      sound, type: 'study_block'
     });
   }
 }
 
-export function triggerStreakProtectionAlert(streakDays: number, hoursStudied: number) {
+export function triggerStreakProtectionAlert(streakDays: number, hoursStudied: number, sound = true) {
   if (hoursStudied < 0.5) {
     sendNotification(`🚨 Urgent: Streak Shield Warning!`, {
-      body: `You have ${streakDays} days on the line and < 0.5 hrs logged today. Complete a session before midnight!`,
-      type: 'streak'
+      body: 'If you are tired, rest and move unfinished tasks to tomorrow.',
+      sound, type: 'streak'
     });
   } else {
     sendNotification(`🔥 Streak Active: ${streakDays} Days!`, {
       body: `Great work showing up today! Keep pushing to reach today's total XP goal.`,
-      type: 'streak'
+      sound, type: 'streak'
     });
   }
 }

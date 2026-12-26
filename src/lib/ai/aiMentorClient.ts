@@ -2,6 +2,7 @@ import {
   cleanClientApiKey,
   DailyAiBriefing,
   getAiMentorConfig,
+  getAiRequestSignal,
   getApiBaseUrl,
   getCachedDailyBriefing,
   getStoredGeminiApiKey,
@@ -60,15 +61,16 @@ export function buildOfflineFallbackBriefing(
   } else if (det.todayMission) {
     actionPlan.push(det.todayMission);
   }
-  if (snapshot.tasksSummary.pendingToday.length > 0) {
-    const topTasks = snapshot.tasksSummary.pendingToday
+  const pending = [...snapshot.tasksSummary.pendingToday, ...snapshot.tasksSummary.overdue];
+  if (!can?.meta.recoveryOnly && pending.length > 0) {
+    const topTasks = pending
       .slice(0, 2)
       .map((t) => t.text)
       .join(' & ');
     actionPlan.push(`Finish your priority pending work today: ${topTasks}.`);
   }
   const weakSub = snapshot.syllabusSummary.subjects.find((s) => s.weakChapters.length > 0);
-  if (weakSub) {
+  if (!can?.meta.recoveryOnly && weakSub) {
     actionPlan.push(`Repair weak ${weakSub.subject} concepts before taking new lectures: ${weakSub.weakChapters[0]}.`);
   }
   if (actionPlan.length === 0) {
@@ -112,17 +114,17 @@ export async function fetchWithTimeout(
   url: string,
   init: RequestInit,
   timeoutMs: number,
+  sessionSignal?: AbortSignal,
 ): Promise<Response> {
   const controller = new AbortController();
-  const externalSignal = init.signal;
+  const signals = [init.signal, sessionSignal];
   const onExternalAbort = () => controller.abort();
 
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      controller.abort();
-    } else {
-      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-    }
+  for (const signal of signals) {
+    if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+  }
+  for (const signal of signals) {
+    signal?.addEventListener('abort', onExternalAbort, { once: true });
   }
 
   const timerId = setTimeout(() => controller.abort(), timeoutMs);
@@ -130,13 +132,14 @@ export async function fetchWithTimeout(
     return await fetch(url, { ...init, signal: controller.signal });
   } finally {
     clearTimeout(timerId);
-    if (externalSignal) {
-      externalSignal.removeEventListener('abort', onExternalAbort);
+    for (const signal of signals) {
+      signal?.removeEventListener('abort', onExternalAbort);
     }
   }
 }
 
-export async function testGeminiApiKey(apiKey: string): Promise<{ ok: true; modelUsed: string }> {
+export async function testGeminiApiKey(apiKey: string, signal?: AbortSignal): Promise<{ ok: true; modelUsed: string }> {
+  const session = getAiRequestSignal();
   const cleaned = cleanClientApiKey(apiKey);
   if (cleaned.length < 20) {
     throw new AiMentorError('Gemini API key looks too short. Paste your full key from Google AI Studio.', 'MISSING_KEY', 400);
@@ -148,12 +151,14 @@ export async function testGeminiApiKey(apiKey: string): Promise<{ ok: true; mode
       `${getApiBaseUrl()}/api/ai/test`,
       {
         method: 'POST',
+        signal,
         headers: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ apiKey: cleaned }),
       },
       15000,
+      session,
     );
   } catch (err: any) {
     if (err?.name === 'AbortError') {
@@ -163,6 +168,9 @@ export async function testGeminiApiKey(apiKey: string): Promise<{ ok: true; mode
   }
 
   const data = await res.json().catch(() => ({}));
+  if (signal?.aborted || session !== getAiRequestSignal()) {
+    throw new AiMentorError('Request cancelled', 'ABORTED', 499);
+  }
   if (!res.ok || !data.ok) {
     const detailSuffix = data.details ? ` (${data.details})` : '';
     throw new AiMentorError(
@@ -172,19 +180,16 @@ export async function testGeminiApiKey(apiKey: string): Promise<{ ok: true; mode
     );
   }
 
-  updateAiMentorConfig({
-    lastVerifiedAt: Date.now(),
-    lastModelUsed: data.modelUsed || 'gemini-2.5-flash',
-  });
-
   return { ok: true, modelUsed: data.modelUsed || 'gemini-2.5-flash' };
 }
 
 export async function fetchDailyAiMentorBriefing(
   snapshot: StudentContextSnapshot,
-  options?: { forceRefresh?: boolean; focusPrompt?: string },
+  options?: { forceRefresh?: boolean; focusPrompt?: string; signal?: AbortSignal },
 ): Promise<DailyAiBriefing> {
   const apiKey = getStoredGeminiApiKey();
+  const session = getAiRequestSignal();
+  const cancelled = () => options?.signal?.aborted || session !== getAiRequestSignal() || !isAiMentorConfiguredAndEnabled();
 
   if (!isAiMentorConfiguredAndEnabled() || !apiKey) {
     return buildOfflineFallbackBriefing(snapshot, 'AI Mentor key not connected — running Offline Mentor');
@@ -211,6 +216,7 @@ export async function fetchDailyAiMentorBriefing(
         `${getApiBaseUrl()}/api/ai/mentor`,
         {
           method: 'POST',
+          signal: options?.signal,
           headers: {
             'Content-Type': 'application/json',
           },
@@ -222,16 +228,17 @@ export async function fetchDailyAiMentorBriefing(
           }),
         },
         timeoutMs,
+        session,
       );
 
     let res: Response;
     try {
       res = await callMentor(undefined, 26000);
-      if (res.status === 502 || res.status === 503) {
+      if (!cancelled() && (res.status === 502 || res.status === 503)) {
         res = await callMentor('gemini-2.5-flash-lite', 16000);
       }
     } catch (firstErr: any) {
-      if (firstErr?.name === 'AbortError') {
+      if (!cancelled() && firstErr?.name === 'AbortError') {
         res = await callMentor('gemini-2.5-flash-lite', 16000);
       } else {
         throw firstErr;
@@ -239,6 +246,7 @@ export async function fetchDailyAiMentorBriefing(
     }
 
     const data = await res.json().catch(() => ({}));
+    if (cancelled()) return buildOfflineFallbackBriefing(snapshot);
     if (!res.ok) {
       const reason =
         res.status === 504
@@ -319,6 +327,8 @@ export async function sendMentorChatMessage(
   options?: { signal?: AbortSignal },
 ): Promise<{ reply: string; modelUsed: string }> {
   const apiKey = getStoredGeminiApiKey();
+  const session = getAiRequestSignal();
+  const cancelled = () => options?.signal?.aborted || session !== getAiRequestSignal() || !isAiMentorConfiguredAndEnabled();
   if (!apiKey) {
     throw new AiMentorError(
       'No Gemini API key configured. Add your key in Settings to activate AI Mentor chat.',
@@ -359,23 +369,24 @@ export async function sendMentorChatMessage(
         }),
       },
       timeoutMs,
+      session,
     );
 
   let res: Response;
   try {
     res = await callChat(undefined, 26000);
-    if ((res.status === 502 || res.status === 503) && !options?.signal?.aborted) {
+    if ((res.status === 502 || res.status === 503) && !cancelled()) {
       res = await callChat('gemini-2.5-flash-lite', 16000);
     }
   } catch (firstErr: any) {
-    if (options?.signal?.aborted) {
+    if (cancelled()) {
       throw new AiMentorError('Request cancelled', 'ABORTED', 499);
     }
     if (firstErr?.name === 'AbortError') {
       try {
         res = await callChat('gemini-2.5-flash-lite', 16000);
       } catch (retryErr: any) {
-        if (options?.signal?.aborted) {
+        if (cancelled()) {
           throw new AiMentorError('Request cancelled', 'ABORTED', 499);
         }
         if (retryErr?.name === 'AbortError') {
@@ -393,6 +404,7 @@ export async function sendMentorChatMessage(
   }
 
   const data = await res.json().catch(() => ({}));
+  if (cancelled()) throw new AiMentorError('Request cancelled', 'ABORTED', 499);
   if (!res.ok || typeof data.reply !== 'string' || !data.reply.trim()) {
     const fallbackMsg =
       res.status === 504

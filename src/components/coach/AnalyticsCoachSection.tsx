@@ -51,7 +51,7 @@ interface DayAssessmentData {
 }
 
 export function AnalyticsCoachSection() {
-  const { history, practiceSessions, streakDays } = useAppContext();
+  const { history, practiceSessions, streakDays, scheduleProfile } = useAppContext();
   const [selectedCompanionDay, setSelectedCompanionDay] = useState<DayAssessmentData | null>(null);
 
   // Lock body scroll and prevent viewport shifts when inspecting a companion day
@@ -81,9 +81,10 @@ export function AnalyticsCoachSection() {
         );
         const synth = generateDeterministicCoachReport({
           date: dateKey,
+          scheduleProfile,
           hours: entry.hoursStudied || 0,
-          sleep: entry.sleepTime || 6.0,
-          screenTime: entry.screenTime || 2.0,
+          sleep: entry.sleepTime,
+          screenTime: entry.screenTime,
           history: history,
           plannedTasks: entry.plannedTasks || [],
           practiceSessions: dayPractice as any,
@@ -148,7 +149,7 @@ export function AnalyticsCoachSection() {
       yesterdayData: parsedDays[0] || null,
       companionDays: parsedDays.slice(1, 3), // Day -2 and Day -3 (just 2 small cards)
     };
-  }, [history, practiceSessions, streakDays]);
+  }, [history, practiceSessions, streakDays, scheduleProfile]);
 
   // 2. Compute 10-Day Pattern Matrix using full application logic with 6h basic sleep benchmark
   const matrixInsights = useMemo(() => {

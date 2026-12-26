@@ -115,7 +115,11 @@ export function computeDaysRemaining(
     let endMs: number;
     if (isDateOnly) {
       const [y, m, d] = endDateStr.trim().split("-").map(Number);
-      endMs = new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
+      const now = new Date(nowMs);
+      // Inclusive civil days are independent of DST and the time of day.
+      if (!Number.isFinite(nowMs)) return DEFAULT_DAYS_REMAINING;
+      const first = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+      return Math.max(1, 1 + Math.round((Date.UTC(y, m - 1, d) - first) / 86400000));
     } else {
       endMs = new Date(endDateStr).getTime();
     }

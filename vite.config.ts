@@ -129,18 +129,8 @@ export default defineConfig(({ mode }) => {
           start_url: '/',
           scope: '/',
           icons: [
-            {
-              src: '/favicon.svg',
-              sizes: '192x192 512x512',
-              type: 'image/svg+xml',
-              purpose: 'any'
-            },
-            {
-              src: '/favicon.svg',
-              sizes: '512x512',
-              type: 'image/svg+xml',
-              purpose: 'maskable'
-            }
+          { src: '/app-icon.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: '/logo.png', sizes: '512x512', type: 'image/png', purpose: 'any' }
           ]
         },
         workbox: {
@@ -149,7 +139,8 @@ export default defineConfig(({ mode }) => {
           navigateFallbackDenylist: [
             /^\/api\//,
             /^\/__\//,
-            /\.html$/,
+          /^\/(?:home|privacy|terms)\/?(?:\?|$)/,
+          /\.html(?:\?|$)/,
           ],
         },
         devOptions: {
@@ -171,7 +162,6 @@ export default defineConfig(({ mode }) => {
       rollupOptions: {
         output: {
           manualChunks: {
-            'vendor-react': ['react', 'react-dom'],
             'vendor-motion': ['motion'],
             'vendor-firebase': ['firebase/app', 'firebase/firestore', 'firebase/auth'],
             'vendor-charts': ['recharts'],

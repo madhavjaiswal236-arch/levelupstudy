@@ -42,14 +42,15 @@ export function selectPrimaryMission(ctx: PlannerContext): {
 } {
   const { input, sleepTier, hypotheses, chapterMasteries, baselineHours, outcomeHistory, disengaged } = ctx;
 
-  const lightsOutTime = computeLightsOutTime("06:00", input.targetSleepHours || 6.0);
+  const wakeTime = input.usualWakeTime ?? "06:00";
+  const lightsOutTime = computeLightsOutTime(wakeTime, input.targetSleepHours || 6.0);
 
   // 1. Hard Override: RED Sleep Tier -> M0 only
   if (sleepTier === "RED") {
     const recoveryMission = buildMission("M0_RECOVERY_SLEEP", {
       today: input.today,
       lightsOutTime,
-      wakeTime: "06:00",
+      wakeTime,
       targetSleepHours: input.targetSleepHours || 6.0,
     });
 

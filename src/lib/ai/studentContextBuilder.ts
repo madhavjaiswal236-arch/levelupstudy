@@ -1,5 +1,6 @@
 import { generateDeterministicCoachReport } from '../coach/engine';
 import type { DeterministicCoachReport, CoachReport } from '../coach/types';
+import type { StudentScheduleProfile } from '../coach/student-model/profile';
 import {
   computeDaysRemaining,
   computeRequiredDailyHours,
@@ -38,6 +39,7 @@ export interface StudentTelemetryInput {
   practiceSessions: PracticeSession[];
   syllabus: SyllabusData;
   backlogPlan?: BacklogPlan | null;
+  scheduleProfile?: StudentScheduleProfile;
   lifeMetrics?: LifeMetric[];
   habits?: Habit[];
   monthlyGoals?: MonthlyGoal[];
@@ -250,16 +252,15 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
 
   // Partition tasks cleanly
   const todayTodos = activeTodos.filter((t) => isCurrentDayTask(t, dateKey));
-  const pendingToday = todayTodos.filter((t) => !t.completed);
   const completedToday = todayTodos.filter((t) => t.completed);
-  const pendingTodayIds = new Set(pendingToday.map((t) => String(t.id)));
-  const overdue = activeTodos.filter(
-    (t) => {
-      if (t.completed || pendingTodayIds.has(String(t.id))) return false;
-      const sched = t.dateScheduled || (typeof t.startTime === 'string' && /^\d{4}-\d{2}-\d{2}/.test(t.startTime) ? t.startTime.slice(0, 10) : '');
-      return Boolean(sched && sched < dateKey);
-    },
-  );
+  // A rolled personal task is still actionable today, but list it only once in the dossier.
+  const overdue = activeTodos.filter((t) => {
+    if (t.completed) return false;
+    const due = t.dateScheduled || t.startTime?.match(/^\d{4}-\d{2}-\d{2}/)?.[0];
+    return Boolean(due && due < dateKey);
+  });
+  const overdueIds = new Set(overdue.map((t) => String(t.id)));
+  const pendingToday = todayTodos.filter((t) => !t.completed && !overdueIds.has(String(t.id)));
   const recentlyCompleted = activeTodos
     .filter((t) => t.completed)
     .sort((a, b) => (b.completedAt || b.updatedAt || 0) - (a.completedAt || a.updatedAt || 0))
@@ -268,6 +269,7 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
   // 1. Run full 14-stage deterministic cognitive mentor engine (80+ metrics/signals)
   const deterministicReport = generateDeterministicCoachReport({
     date: dateKey,
+    scheduleProfile: input.scheduleProfile,
     today: dateKey,
     hours: input.hoursStudiedToday || 0,
     sleep: effectiveSleep,
@@ -465,14 +467,9 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
         : 'None yet'
     }`,
   );
-  const rolledOverOverdue = pendingToday.filter((t) => {
-    const sched = t.dateScheduled || (typeof t.startTime === 'string' && /^\d{4}-\d{2}-\d{2}/.test(t.startTime) ? t.startTime.slice(0, 10) : '');
-    return Boolean(sched && sched < dateKey);
-  });
-  if (overdue.length > 0 || rolledOverOverdue.length > 0) {
-    const combinedOverdue = [...overdue, ...rolledOverOverdue];
+  if (overdue.length > 0) {
     lines.push(
-      `Overdue Tasks (${combinedOverdue.length}): ${combinedOverdue
+      `Overdue Tasks (${overdue.length}): ${overdue
         .slice(0, 8)
         .map((t) => `[due ${sanitizePromptField(t.dateScheduled || String(t.startTime || '').slice(0, 10), 20)}] ${sanitizePromptField(t.text)}`)
         .join(' | ')}`,
@@ -539,7 +536,7 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
     'Give me a brutal, honest audit of my race position and past 7 days.',
   ];
   if (pendingToday.length > 0 || overdue.length > 0) {
-    quickPrompts.push(`Build a focused battle plan to clear my ${pendingToday.length} pending tasks today.`);
+    quickPrompts.push(`Help me prioritize my ${pendingToday.length} tasks due today and ${overdue.length} overdue tasks.`);
   } else {
     quickPrompts.push('What high-yield chapter should I attack right now based on my syllabus?');
   }

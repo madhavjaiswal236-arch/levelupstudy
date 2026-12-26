@@ -9,8 +9,8 @@ import { TourStep, useTour } from '@/components/TourGuide';
 
 const Protocols = React.memo(function Protocols() {
  const { 
- monthlyGoals, setMonthlyGoals, 
- habits, setHabits, 
+ monthlyGoals: allGoals, setMonthlyGoals,
+ habits: allHabits, setHabits,
  lifeMetrics, setLifeMetrics,
  setHistory,
  class11EndDate,
@@ -27,7 +27,9 @@ const Protocols = React.memo(function Protocols() {
  const [newGoalText, setNewGoalText] = useState('');
  const [newHabitName, setNewHabitName] = useState('');
 
- const currentLogicalDate = useMemo(() => getLogicalDate(), []);
+ const habits = allHabits.filter(h => !h.isDeleted);
+  const monthlyGoals = allGoals.filter(g => !g.isDeleted);
+  const currentLogicalDate = useMemo(() => getLogicalDate(), []);
  const todayDateKey = useMemo(() => getStandardDateKey(currentLogicalDate), [currentLogicalDate]);
  const currentDay = currentLogicalDate.getDate();
  const currentMonthKey = useMemo(() => {
@@ -84,7 +86,7 @@ const Protocols = React.memo(function Protocols() {
  const handleApplyAutoGoal = () => {
    const autoGoalText = `Complete ${autoTargetDailyHours} Hours of Focused JEE Study Daily (${daysLeft} Days Remaining)`;
    setMonthlyGoals((prev) => {
-     if (prev.some((g) => g.text.includes(`${autoTargetDailyHours} Hours`))) return prev;
+     if (prev.some((g) => !g.isDeleted && g.text.includes(`${autoTargetDailyHours} Hours`))) return prev;
      const newGoal: MonthlyGoal = {
        id: Date.now().toString(),
        text: autoGoalText,
@@ -110,12 +112,13 @@ const Protocols = React.memo(function Protocols() {
 
  const toggleGoal = (id: string) => {
  setMonthlyGoals((prev) =>
-   prev.map((g) => (g.id === id ? { ...g, completed: !g.completed } : g)),
+   prev.map((g) => (g.id === id ? { ...g, completed: !g.completed, updatedAt: Date.now() } : g)),
  );
  };
 
  const deleteGoal = (id: string) => {
- setMonthlyGoals((prev) => prev.filter((g) => g.id !== id));
+ const now = Date.now();
+    setMonthlyGoals(prev => prev.map(g => g.id === id ? { ...g, isDeleted: true, deletedAt: now, updatedAt: now } : g));
  };
 
  // --- Habit Tracker Handlers ---
@@ -151,7 +154,8 @@ const Protocols = React.memo(function Protocols() {
  };
 
  const deleteHabit = (id: string) => {
- setHabits((prev) => prev.filter((h) => h.id !== id));
+ const now = Date.now();
+    setHabits(prev => prev.map(h => h.id === id ? { ...h, isDeleted: true, deletedAt: now, updatedAt: now } : h));
  };
 
  // --- Life Metrics Handlers ---
@@ -431,7 +435,7 @@ const Protocols = React.memo(function Protocols() {
  </CardTitle>
  </CardHeader>
  <CardContent className="p-6 relative z-10">
- 
+
  {/* Daily Input Area */}
  <div className="dark:bg-slate-900/50 bg-white border dark:border-slate-800 border-slate-200 rounded-xl p-4 mb-8 flex flex-col sm:flex-row items-center gap-6">
  <div className="dark:text-slate-300 text-slate-600 font-medium whitespace-nowrap">

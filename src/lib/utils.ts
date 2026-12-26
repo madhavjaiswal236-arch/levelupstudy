@@ -157,8 +157,7 @@ export function getRolloverOffsetHours(customRolloverTime?: string | number): nu
       try {
         if (typeof window !== "undefined" && window.localStorage) {
           const saved =
-            localStorage.getItem(getActiveExtendedSettingsKey()) ||
-            localStorage.getItem("app_settings_extended");
+            localStorage.getItem(getActiveExtendedSettingsKey());
           if (saved) {
             const parsed = JSON.parse(saved);
             if (parsed && typeof parsed.rolloverTime === "string") {
@@ -346,7 +345,23 @@ export function filterTodayTasks<T extends {
   return tasks.filter((t) => !t.isDeleted && isCurrentDayTask(t, todayStr));
 }
 
+// Pin the authenticated namespace per tab. Another tab may change the disk pointer.
+let currentNamespace: string | undefined;
+export function bindStorageNamespace(ns: string) {
+  currentNamespace = ns;
+  setCachedRolloverTime(null);
+}
+
+export function profileKey(base: string, ns = getActiveStorageNamespace()) {
+  return base + "_" + ns;
+}
+
+export function profileSessionKey(key: string, ns = getActiveStorageNamespace()) {
+  return "levelup:" + ns + ":" + key;
+}
+
 export function getActiveStorageNamespace(): string {
+  if (currentNamespace) return currentNamespace;
   try {
     if (typeof window !== "undefined" && window.localStorage) {
       const saved =

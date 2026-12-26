@@ -21,3 +21,10 @@
 
 # Keep MainActivity
 -keep class com.levelupstudy.app.MainActivity { *; }
+
+# Capacitor Firebase Authentication links Facebook only for an explicitly enabled provider.
+# This app enables Google alone. Revisit these four optional types if adding Facebook login.
+-dontwarn com.facebook.CallbackManager$Factory
+-dontwarn com.facebook.CallbackManager
+-dontwarn com.facebook.FacebookCallback
+-dontwarn com.facebook.login.LoginManager

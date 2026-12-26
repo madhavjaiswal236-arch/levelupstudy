@@ -1,3 +1,4 @@
+import { profileSessionKey } from "@/lib/utils";
 import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "motion/react";
@@ -26,11 +27,11 @@ export function ImmersiveTimer({
     Number.isFinite(initialSeconds) && initialSeconds > 0
       ? Math.floor(initialSeconds)
       : 60;
-  const timerStorageKey = `active_immersive_timer_${taskId || 'general'}`;
+  const timerStorageKey = profileSessionKey("timer:" + JSON.stringify(taskId ?? null));
 
   const [timeLeft, setTimeLeft] = useState(() => {
     try {
-      const saved = sessionStorage.getItem(`active_immersive_timer_${taskId || 'general'}`);
+      const saved = sessionStorage.getItem(timerStorageKey);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed.endTime && Number.isFinite(parsed.endTime) && parsed.endTime > Date.now()) {

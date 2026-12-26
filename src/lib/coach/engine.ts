@@ -46,7 +46,8 @@ export function runCoach(
   const currentDate = now || input.today;
 
   // Stage 1: Ingest & Sanity bounds
-  const normalized = normalizeCoachInput(input);
+  const normalized = normalizeCoachInput({ ...input, today: currentDate });
+  const previousDays = normalized.dailyHistory.filter((day) => day.date < currentDate);
 
   // Stage 2: Coverage & Day typing
   const coverage = computeCoverage(normalized.dailyHistory, currentDate);
@@ -61,7 +62,7 @@ export function runCoach(
   const metrics = computeMetrics(legacyNormalized);
 
   // Stage 4: Day-Type Baselines (slow, frozen against last 7 days)
-  const baselines = computeDayTypeBaselines(normalized.dailyHistory);
+  const baselines = computeDayTypeBaselines(previousDays);
   const expectedForDayType = (dt: any) => baselines.expectedHours[dt] || 4.5;
   const currentBaselineHours = expectedForDayType(normalized.dayType);
 
@@ -77,7 +78,10 @@ export function runCoach(
   );
 
   // Stage 6: Sleep Tier (Run early so planner & firewall can enforce safety)
-  const nights = normalized.dailyHistory.slice(-7).map((d) => ({
+  const nights = (normalized.sleepLastNight === null
+    ? normalized.dailyHistory.slice(-7)
+    : previousDays.slice(-6)
+  ).map((d) => ({
     date: d.date,
     hours: d.sleep,
   }));
@@ -127,9 +131,20 @@ export function runCoach(
   evaluateCalibration(normalized.practiceSessions);
 
   // Stage 10: Diagnostic Hypotheses
-  const legacyBaseline = computeBaseline(normalized.dailyHistory);
+  // The compatibility calculators use AppContext field names, not DayRecord fields.
+  const history = previousDays.map((day) => ({
+    date: day.date,
+    hoursStudied: day.hours,
+    isMissed: day.hours === null,
+    sleepTime: day.sleep,
+    screenTime: day.screen,
+    xpEarned: day.xp,
+    completedTasksCount: day.completedTasksCount,
+    plannedTasksCount: day.plannedTasksCount,
+  }));
+  const legacyBaseline = computeBaseline(history);
   const legacyTrends = computeTrends(
-    normalized.dailyHistory,
+    history,
     normalized.hoursToday,
     normalized.sleepLastNight ?? 7,
     normalized.screenToday ?? 3,
@@ -181,7 +196,7 @@ export function runCoach(
     {
       today: currentDate,
       targetSleepHours: normalized.targetSleepHours || 6.0,
-      wakeTime: (normalized.scheduleProfile as any)?.wakeTime || "06:00",
+      wakeTime: normalized.usualWakeTime ?? "06:00",
       baselineHours: currentBaselineHours,
     },
   );
@@ -202,9 +217,13 @@ export function generateDeterministicCoachReport(
   // 1. Run legacy pipeline to preserve exact explanation payloads for existing consumers
   const normalized = normalizeInput(input);
   const metrics = computeMetrics(normalized);
-  const baseline = computeBaseline(normalized.history);
+  const currentDay = (input.date || input.today)?.slice(0, 10);
+  const history = currentDay
+    ? normalized.history.filter((day) => day.date?.slice(0, 10) < currentDay)
+    : normalized.history;
+  const baseline = computeBaseline(history);
   const trends = computeTrends(
-    normalized.history,
+    history,
     normalized.hours,
     normalized.sleep,
     normalized.screenTime,
@@ -230,8 +249,9 @@ export function generateDeterministicCoachReport(
       sleepLastNight: input.sleep,
       screenToday: input.screenTime,
       examDate: input.examDate,
-      targetSleepHours: (input as any).targetSleepHours,
-      scheduleProfile: (input as any).scheduleProfile,
+      targetSleepHours: input.targetSleepHours ?? input.scheduleProfile?.targetSleepHours,
+      scheduleProfile: input.scheduleProfile?.weeklyDayTypes,
+      usualWakeTime: input.usualWakeTime ?? input.scheduleProfile?.usualWakeTime,
       history: input.history,
       practiceSessions: input.practiceSessions,
     },

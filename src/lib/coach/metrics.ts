@@ -66,7 +66,7 @@ export function computeMetrics(data: NormalizedStudentData): DerivedMetrics {
   const allTasks: typeof data.loggedTasksToday = [];
 
   for (const t of [...data.loggedTasksToday, ...data.completedTasks]) {
-    const key = t.id
+    const key = t.id != null
       ? String(t.id)
       : `${t.text}_${t.type || ""}_${t.subject || ""}_${t.lectureHours || 0}`;
     if (!seenTaskIds.has(key)) {
@@ -79,11 +79,13 @@ export function computeMetrics(data: NormalizedStudentData): DerivedMetrics {
     const taskHours =
       task.lectureHours ||
       (task.durationMinutes ? task.durationMinutes / 60 : 0.5);
-    const typeLower = (task.type || "").toLowerCase();
+    const typeLower = String(task.type || "").trim().toLowerCase();
     if (typeLower.includes("lecture") || typeLower.includes("theory")) {
       lectureHours += taskHours;
     } else if (
       typeLower.includes("practice") ||
+      typeLower === "test" ||
+      typeLower === "mock test" ||
       typeLower.includes("dpp") ||
       typeLower.includes("pyq")
     ) {

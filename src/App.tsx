@@ -1,3 +1,4 @@
+import { profileSessionKey } from "@/lib/utils";
 import React, {
   useState,
   useEffect,
@@ -148,9 +149,9 @@ function AppContent() {
     hoursStudiedToday,
     notificationSettings,
     firebaseUser,
-    setFirebaseUser,
     setHasToken,
     isCloudSyncComplete,
+    scheduleProfile,
     syllabus,
     accuracy,
     loggedTasksToday,
@@ -228,21 +229,21 @@ function AppContent() {
     }
   }, []);
   useEffect(() => {
-    const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-    if (!isMobile) return;
-    if ("getBattery" in navigator) {
-      (navigator as any)
-        .getBattery()
-        .then((battery: any) => {
-          const updateBattery = () => {
-            setIsPowerSaver(!battery.charging && battery.level <= 0.2);
-          };
-          updateBattery();
-          battery.addEventListener("levelchange", updateBattery);
-          battery.addEventListener("chargingchange", updateBattery);
-        })
-        .catch(() => {});
-    }
+    if (!/iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || !("getBattery" in navigator)) return;
+    let disposed = false;
+    let detach = () => {};
+    (navigator as any).getBattery().then((battery: any) => {
+      if (disposed) return;
+      const update = () => setIsPowerSaver(!battery.charging && battery.level <= 0.2);
+      update();
+      battery.addEventListener("levelchange", update);
+      battery.addEventListener("chargingchange", update);
+      detach = () => {
+        battery.removeEventListener("levelchange", update);
+        battery.removeEventListener("chargingchange", update);
+      };
+    }).catch(() => {});
+    return () => { disposed = true; detach(); };
   }, []);
   useAuthToken();
   const processedHistoryRef = useRef(new Set<string>());
@@ -314,31 +315,6 @@ function AppContent() {
     return () => clearTimeout(timer);
   }, []);
 
-  // Instant dynamic tab preloading during browser idle time
-  useEffect(() => {
-    const preloadRoutes = () => {
-      import("./pages/Missions");
-      import("./pages/Store");
-      import("./pages/Settings");
-      import("./pages/Analytics");
-      import("./pages/Syllabus");
-      import("./pages/Protocols");
-      import("./pages/Rivals");
-      import("./pages/BacklogHQ");
-      import("./pages/Profile");
-      import("./pages/History");
-    };
-
-    if (typeof window !== "undefined") {
-      if ("requestIdleCallback" in window) {
-        const idleId = (window as any).requestIdleCallback(preloadRoutes, { timeout: 1200 });
-        return () => (window as any).cancelIdleCallback(idleId);
-      } else {
-        const timerId = setTimeout(preloadRoutes, 600);
-        return () => clearTimeout(timerId);
-      }
-    }
-  }, []);
 
   const effectiveLoaded = isLoaded || forceLoaded;
 
@@ -350,8 +326,8 @@ function AppContent() {
       const currentLogicalDate = getLogicalDate();
       const todayKey = getStandardDateKey(currentLogicalDate);
       const completedToday =
-        localStorage.getItem(`morning_roadmap_completed_${todayKey}`) === "true" ||
-        sessionStorage.getItem(`morning_roadmap_completed_${todayKey}`) === "true";
+        localStorage.getItem(profileSessionKey(`morning_roadmap_completed_${todayKey}`)) === "true" ||
+        sessionStorage.getItem(profileSessionKey(`morning_roadmap_completed_${todayKey}`)) === "true";
       if (completedToday) return null;
 
       return "welcome";
@@ -399,7 +375,6 @@ function AppContent() {
     try {
       const res = await googleSignIn();
       if (res) {
-        setFirebaseUser(res.user);
         const activeToken = res.accessToken || (await getAccessToken());
         setHasToken(Boolean(activeToken));
       }
@@ -472,17 +447,12 @@ function AppContent() {
   const [quote, setQuote] = useState("");
 
   const [isDarkMode, setIsDarkMode] = useState(() =>
-    localStorage.getItem("theme") === "light" ? false : true,
+    document.documentElement.classList.contains("dark"),
   );
 
   useEffect(() => {
-    if (isDarkMode) {
-      document.documentElement.classList.add("dark");
-      localStorage.setItem("theme", "dark");
-    } else {
-      document.documentElement.classList.remove("dark");
-      localStorage.setItem("theme", "light");
-    }
+    document.documentElement.classList.toggle("dark", isDarkMode);
+    try { localStorage.setItem("theme", isDarkMode ? "dark" : "light"); } catch {}
   }, [isDarkMode]);
 
   const toggleTheme = () => setIsDarkMode(!isDarkMode);
@@ -543,7 +513,7 @@ function AppContent() {
     setShowTracker360GoalBox(false);
     try {
       const todayKey = getStandardDateKey(getLogicalDate());
-      sessionStorage.setItem(`tracker360_briefing_seen_${todayKey}`, "true");
+      sessionStorage.setItem(profileSessionKey(`tracker360_briefing_seen_${todayKey}`), "true");
     } catch {}
   }, []);
 
@@ -551,12 +521,12 @@ function AppContent() {
     setShowTracker360GoalBox(false);
     try {
       const todayKey = getStandardDateKey(getLogicalDate());
-      sessionStorage.setItem(`tracker360_briefing_seen_${todayKey}`, "true");
+      sessionStorage.setItem(profileSessionKey(`tracker360_briefing_seen_${todayKey}`), "true");
     } catch {}
 
     let targetTask = task;
     if (!task.startTime || !task.endTime) {
-      const block = getActiveStudyBlock();
+      const block = getActiveStudyBlock(scheduleProfile, backlogPlan);
       const todayStr = getLocalDateString();
       const slot = calculateNextAvailableStudySlot(
         todayStr,
@@ -565,6 +535,10 @@ function AppContent() {
         block.start,
         block.end
       );
+      if (!slot) {
+        showToast("No open study slot. Choose another day in Calendar.");
+        return;
+      }
       targetTask = {
         ...task,
         startTime: slot.startTime,
@@ -581,7 +555,7 @@ function AppContent() {
     setTimeout(() => {
       window.dispatchEvent(new CustomEvent("start-focus-task", { detail: { task: targetTask } }));
     }, 150);
-  }, [todos, setTodos]);
+  }, [todos, setTodos, scheduleProfile, backlogPlan]);
 
   useEffect(() => {
     const handleRemoteStartFocus = () => {
@@ -596,7 +570,7 @@ function AppContent() {
   const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>(
     () => {
       try {
-        const saved = localStorage.getItem("visited_tabs");
+        const saved = localStorage.getItem(profileSessionKey("visited_tabs"));
         return saved ? JSON.parse(saved) : { dashboard: true };
       } catch {
         return { dashboard: true };
@@ -653,6 +627,12 @@ function AppContent() {
   };
 
   const handleTabChange = (tabId: string) => {
+    const tab = tabs.find(item => item.id === tabId);
+    if (!tab) return;
+    if (levelRef.current < tab.requiredLevel) {
+      showToast(tab.label + " unlocks at Level " + tab.requiredLevel);
+      return;
+    }
     vibrate(HAPTIC_PATTERNS.TAP);
     setActiveTab(tabId);
     if (!visitedTabs[tabId] && tabTips[tabId]) {
@@ -660,7 +640,7 @@ function AppContent() {
       const newVisited = { ...visitedTabs, [tabId]: true };
       setVisitedTabs(newVisited);
       try {
-        localStorage.setItem("visited_tabs", JSON.stringify(newVisited));
+        localStorage.setItem(profileSessionKey("visited_tabs"), JSON.stringify(newVisited));
       } catch {}
       setTimeout(() => setProTip(null), 6000); // Hide after 6 seconds
     } else {
@@ -825,6 +805,7 @@ function AppContent() {
     let feedback = "";
     try {
       const canonicalReport = generateDeterministicCoachReport({
+          date: yesterdayDateStr, scheduleProfile,
         hours: yesterdayEntry.hoursStudied || 0,
         sleep: finalSleep,
         screenTime: finalScreen,
@@ -928,10 +909,10 @@ function AppContent() {
   const handleCompleteMorningFlow = () => {
     const todayKey = getStandardDateKey(getLogicalDate());
     try {
-      localStorage.setItem(`morning_roadmap_completed_${todayKey}`, "true");
-      sessionStorage.setItem(`morning_roadmap_completed_${todayKey}`, "true");
-      localStorage.setItem(`rollover_completed_${todayKey}`, "true");
-      sessionStorage.setItem(`rollover_completed_${todayKey}`, "true");
+      localStorage.setItem(profileSessionKey(`morning_roadmap_completed_${todayKey}`), "true");
+      sessionStorage.setItem(profileSessionKey(`morning_roadmap_completed_${todayKey}`), "true");
+      localStorage.setItem(profileSessionKey(`rollover_completed_${todayKey}`), "true");
+      sessionStorage.setItem(profileSessionKey(`rollover_completed_${todayKey}`), "true");
     } catch (e) {}
     setNeedsRollover(false, "Morning roadmap completed");
     closeRollover();
@@ -1038,141 +1019,11 @@ function AppContent() {
     }
   }, [level, prevLevel, isLoaded]);
 
-  // Notifications logic
-  const lastHourNotified = React.useRef<number | null>(null);
-  const stateRef = useRef({
-    xpGainedToday,
-    pendingTasks,
-    todos,
-    notificationSettings,
-    dailyTarget,
-    level,
-    streakDays,
-  });
-
   useEffect(() => {
-    stateRef.current = {
-      xpGainedToday,
-      pendingTasks,
-      todos,
-      notificationSettings,
-      dailyTarget,
-      level,
-      streakDays,
-    };
-  }, [
-    xpGainedToday,
-    pendingTasks,
-    todos,
-    notificationSettings,
-    dailyTarget,
-    level,
-    streakDays,
-  ]);
-
-  const notifiedTasksRef = React.useRef<Set<string | number>>(new Set());
-
-  useEffect(() => {
-    if (!isLoaded) return;
-    if ("Notification" in window && Notification.permission === "default") {
-      Notification.requestPermission();
-    }
-
-    // Heartbeat for motivational alerts and upcoming task notifications
-    const heartbeatInterval = setInterval(() => {
-      if (!("Notification" in window) || Notification.permission !== "granted") return;
-
-      const { xpGainedToday, todos, notificationSettings } = stateRef.current;
-      const now = new Date();
-      const hour = now.getHours();
-
-      const isFocusMode = typeof localStorage !== "undefined" && localStorage.getItem("focusModeActive") === "true";
-
-      // 1. General Motivational Alerts (once per hour)
-      if (!isFocusMode && lastHourNotified.current !== hour && notificationSettings.motivationalAlerts) {
-        let notified = false;
-
-        // At 18:00 (6 PM) if XP is very low
-        if (hour === 18 && xpGainedToday < 100) {
-          sendNotification("Wake up. Time is ticking.", {
-            body: "You've barely earned any XP today. Get a task done right now. Stay hard.",
-            icon: "/icon.png",
-            silent: !notificationSettings.soundEnabled,
-          });
-          notified = true;
-        }
-
-        // Motivation at 14:00 (2 PM)
-        if (hour === 14) {
-          sendNotification("Midday Checkpoint", {
-            body: "Don't let the day slip away. You're competing against millions. Put the work in.",
-            icon: "/icon.png",
-            silent: !notificationSettings.soundEnabled,
-          });
-          notified = true;
-        }
-
-        // Remind at 21:00 (9 PM) if there are still pending tasks for today
-        const todayStr = getLocalDateString();
-        const uncompletedToday = todos.filter(
-          (t) => !t.completed && !t.isDeleted && isCurrentDayTask(t, todayStr),
-        ).length;
-        if (hour === 21 && uncompletedToday > 0) {
-          sendNotification("Unfinished Business", {
-            body: `You still have ${uncompletedToday} task${uncompletedToday === 1 ? "" : "s"} remaining today. Don't go to sleep until you finish them.`,
-            icon: "/icon.png",
-            silent: !notificationSettings.soundEnabled,
-          });
-          notified = true;
-        }
-
-        if (notified) {
-          lastHourNotified.current = hour;
-        }
-      }
-
-      // 2. Upcoming Task Reminders
-      if (notificationSettings.taskReminders) {
-        const todayStr = getLocalDateString();
-        const upcomingTodos = todos.filter(
-          (t) => !t.completed && !t.isDeleted && isCurrentDayTask(t, todayStr) && t.startTime,
-        );
-
-        upcomingTodos.forEach((task) => {
-          if (!task.startTime || notifiedTasksRef.current.has(task.id)) return;
-
-          let startTimeObj: Date;
-          if (task.startTime.includes("T")) {
-            startTimeObj = new Date(task.startTime);
-          } else {
-            const [hours, minutes] = task.startTime.split(":");
-            startTimeObj = new Date();
-            startTimeObj.setHours(
-              parseInt(hours, 10) || 0,
-              parseInt(minutes, 10) || 0,
-              0,
-              0,
-            );
-          }
-
-          const timeDiffMs = startTimeObj.getTime() - now.getTime();
-          const timeDiffMinutes = Math.floor(timeDiffMs / 60000);
-
-          // If task is starting in 0 to 10 minutes
-          if (timeDiffMinutes >= 0 && timeDiffMinutes <= 10) {
-            sendNotification("Upcoming Scheduled Task", {
-              body: `Your task "${task.text}" starts in ${timeDiffMinutes} minute(s). Get ready!`,
-              icon: "/icon.png",
-              silent: !notificationSettings.soundEnabled,
-            });
-            notifiedTasksRef.current.add(task.id);
-          }
-        });
-      }
-    }, 1000 * 60);
-
-    return () => clearInterval(heartbeatInterval);
-  }, [isLoaded]);
+    const open = () => setActiveTab("dashboard");
+    window.addEventListener("levelup-push-open", open);
+    return () => window.removeEventListener("levelup-push-open", open);
+  }, []);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -1287,6 +1138,7 @@ function AppContent() {
     { id: "quests", label: "Missions", icon: Target, requiredLevel: 3 },
     { id: "protocols", label: "Protocols", icon: Shield, requiredLevel: 4 },
     { id: "store", label: "Store", icon: ShoppingBag, requiredLevel: 8 },
+    { id: "rivals", label: "Rivals (simulated)", icon: Target, requiredLevel: 1 },
     { id: "backlog", label: "Tracker 360", icon: Layers, requiredLevel: 1 },
     { id: "profile", label: "Profile", icon: User, requiredLevel: 1 },
     { id: "settings", label: "Settings", icon: SettingsIcon, requiredLevel: 1 },
@@ -1556,7 +1408,7 @@ function AppContent() {
       case "backlog":
         return <BacklogHQ />;
       case "rivals":
-        return <Rivals onNavigate={setActiveTab} />;
+        return <Rivals onNavigate={handleTabChange} />;
       case "profile":
         return <Profile />;
       default:
@@ -1970,6 +1822,7 @@ function AppContent() {
                         if (!feedbackText || feedbackText.trim().length === 0) {
                           try {
                             const canonicalReport = generateDeterministicCoachReport({
+          date: yesterdayKey, scheduleProfile,
                               hours: effectiveHours,
                               sleep: effectiveSleep,
                               screenTime: effectiveScreen,
@@ -2298,7 +2151,7 @@ function AppContent() {
             let progressPercent = 0;
             let xpReq = 0;
             if (isLocked) {
-              xpReq = getXpForLevel(tab.requiredLevel);
+              xpReq = getXpForLevel(tab.requiredLevel, totalXpGoal);
               progressPercent = Math.min(100, Math.max(0, (xp / xpReq) * 100));
             }
             return (
@@ -2433,7 +2286,7 @@ function AppContent() {
             let progressPercent = 0;
             let xpReq = 0;
             if (isLocked) {
-              xpReq = getXpForLevel(tab.requiredLevel);
+              xpReq = getXpForLevel(tab.requiredLevel, totalXpGoal);
               progressPercent = Math.min(100, Math.max(0, (xp / xpReq) * 100));
             }
             return (

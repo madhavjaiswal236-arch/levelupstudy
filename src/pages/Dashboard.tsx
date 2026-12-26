@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } from "react";
-import { StudyCalendar } from "@/components/StudyCalendar";
+const StudyCalendar = lazy(() => import("@/components/StudyCalendar").then(m => ({ default: m.StudyCalendar })));
 
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "motion/react";
@@ -48,7 +48,7 @@ import JeeSessionLogger from "@/components/JeeSessionLogger";
 import { predictNextLecture, getLocalDateString, isCurrentDayTask, getTaskScheduledDate } from "@/lib/utils";
 import { DeepFocusOverlay } from "@/components/DeepFocusOverlay";
 import { calculateNextAvailableStudySlot, getActiveStudyBlock, formatTime12h, formatLocalISO } from "@/lib/studyBlock";
-import { ImmersiveTimer } from "@/components/ImmersiveTimer";
+const ImmersiveTimer = lazy(() => import("@/components/ImmersiveTimer").then(m => ({ default: m.ImmersiveTimer })));
 import AnimatedNumber from "@/components/AnimatedNumber";
 import { getRankInfo, getActiveExtendedSettingsKey } from "@/lib/utils";
 import { computeDaysRemaining, calculateGoalXpForDailyHours } from "@/lib/goalPresets";
@@ -843,8 +843,7 @@ const Dashboard = React.memo(function Dashboard() {
     let customDeep = 50;
     try {
       const savedSettings =
-        localStorage.getItem(getActiveExtendedSettingsKey()) ||
-        localStorage.getItem("app_settings_extended");
+        localStorage.getItem(getActiveExtendedSettingsKey());
       if (savedSettings) {
         const parsed = JSON.parse(savedSettings);
         if (parsed.pomoTime) customPomo = parsed.pomoTime;
@@ -867,7 +866,7 @@ const Dashboard = React.memo(function Dashboard() {
 
   const handleImmersiveComplete = (
     elapsedSeconds: number,
-    taskId: number | null,
+    taskId: number | string | null,
     breaches: number,
   ) => {
     setIsImmersiveTimerActive(false);
@@ -890,7 +889,7 @@ const Dashboard = React.memo(function Dashboard() {
     setLogSessionMins(m);
     setLogSessionDeepFocus(timerMode === "deepwork");
     setShowLogSessionModal(true);
-    if (taskId) {
+    if (taskId != null) {
       // Find the task and set it as completed
       const t = todos.find((t) => t.id === taskId);
       if (t && !t.completed) {
@@ -1079,17 +1078,16 @@ const Dashboard = React.memo(function Dashboard() {
       chapter: selectedChapter || undefined,
       lectureNumber: safeLectureNumber,
       durationMinutes: durationMinutes,
-      dateScheduled: studySlot.dateScheduled,
-      startTime: studySlot.startTime,
-      endTime: studySlot.endTime,
+      dateScheduled: studySlot?.dateScheduled ?? targetDate,
+      startTime: studySlot?.startTime,
+      endTime: studySlot?.endTime,
       calendarSynced: false,
       calendarEventId: `local-${taskId}`,
       updatedAt: Date.now(),
     };
 
-    let duplicateBlocked = false;
-    setTodos((prev) => {
-      const isDuplicate = prev.some(
+    const prev = todosRef.current;
+    const isDuplicate = prev.some(
         (t) =>
           !t.isDeleted &&
           (t.id === newTask.id ||
@@ -1099,21 +1097,18 @@ const Dashboard = React.memo(function Dashboard() {
               t.chapter === newTask.chapter &&
               !t.completed)),
       );
-      if (isDuplicate) {
-        duplicateBlocked = true;
-        return prev;
-      }
-      const updated = [...prev, newTask];
-      saveStateToCloudNow({ todos: updated });
-      return updated;
-    });
-    resetTaskAdder();
-
-    if (duplicateBlocked) {
+    if (isDuplicate) {
       showToast("This active task is already in your Study Plan.", "error");
       return;
     }
+    todosRef.current = [...prev, newTask];
+    setTodos((tasks) => [...tasks, newTask]);
+    resetTaskAdder();
 
+    if (!studySlot) {
+      showToast("Task saved without a time. Choose another day in Calendar.", "success");
+      return;
+    }
     if (!addToCalendar) {
       showToast(
         `Task scheduled in Study Block (${formatTime12h(activeBlock.start)} – ${formatTime12h(activeBlock.end)})!`,
@@ -1138,7 +1133,7 @@ const Dashboard = React.memo(function Dashboard() {
         new Date(studySlot.startTime),
         new Date(studySlot.endTime),
         type || "Lecture",
-        false
+        false, taskId
       );
 
       if (result && result.id && !String(result.id).startsWith("local-")) {
@@ -1153,18 +1148,16 @@ const Dashboard = React.memo(function Dashboard() {
 
         setTodos((prev) => {
           const updated = prev.map((t) =>
-            t.id === taskId
+            t.id === taskId && !t.isDeleted && t.startTime === studySlot.startTime
               ? {
                   ...t,
                   calendarSynced: true,
                   calendarEventId: result.id,
                   calendarTaskId: taskResult ? taskResult.id : t.calendarTaskId,
-                  startTime: result.startTime,
-                  endTime: result.endTime,
                 }
               : t,
           );
-          saveStateToCloudNow({ todos: updated });
+
           return updated;
         });
 
@@ -1190,7 +1183,12 @@ const Dashboard = React.memo(function Dashboard() {
 
   const handleStartBacklog = async (task: any) => {
     // 1. Move to todos and immediately save to Firestore BEFORE calendar auth/sync!
-    await scheduleBacklogTask(task);
+    const scheduled = await scheduleBacklogTask(task);
+    if (!scheduled) {
+      showToast("No open slot. Select another day in Calendar.", "error");
+      return;
+    }
+    task = scheduled;
 
     // 2. Schedule it with calendar (respecting existing dateScheduled/slot!)
     try {
@@ -1207,27 +1205,7 @@ const Dashboard = React.memo(function Dashboard() {
         }
       }
 
-      const activeBlock = getActiveStudyBlock(scheduleProfile, backlogPlan);
-      const targetDate = task.dateScheduled || (task.startTime ? String(task.startTime).slice(0, 10) : getLocalDateString());
-      const hasValidExistingSlot =
-        Boolean(task.startTime && task.endTime) &&
-        !isNaN(new Date(task.startTime).getTime()) &&
-        !isNaN(new Date(task.endTime).getTime());
-
-      const studySlot = hasValidExistingSlot
-        ? {
-            startTime: formatLocalISO(new Date(task.startTime)),
-            endTime: formatLocalISO(new Date(task.endTime)),
-            dateScheduled: targetDate,
-          }
-        : calculateNextAvailableStudySlot(
-            targetDate,
-            durationMinutes,
-            todosRef.current,
-            activeBlock.start,
-            activeBlock.end
-          );
-
+      const studySlot = scheduled;
       const result = await createCalendarEvent(
         task.text,
         durationMinutes,
@@ -1235,7 +1213,7 @@ const Dashboard = React.memo(function Dashboard() {
         false,
         todosRef.current,
         new Date(studySlot.startTime),
-        new Date(studySlot.endTime)
+        new Date(studySlot.endTime!), task.id, task.backlogPlanId
       );
 
       if (result && result.id) {
@@ -1249,26 +1227,19 @@ const Dashboard = React.memo(function Dashboard() {
             console.warn("Google task sync notice:", taskErr);
           }
         }
-
-        let latestTodosSnapshot: Todo[] = [];
         setTodos((prev) => {
           const updated = prev.map((t) =>
-            String(t.id) === String(task.id)
+            String(t.id) === String(task.id) && !t.isDeleted && t.startTime === studySlot.startTime
               ? {
                   ...t,
                   calendarSynced: isGoogleSynced,
                   calendarEventId: result.id,
                   calendarTaskId: taskResult ? taskResult.id : t.calendarTaskId,
-                  startTime: studySlot.startTime,
-                  endTime: studySlot.endTime,
-                  dateScheduled: studySlot.dateScheduled,
                 }
               : t,
           );
-          latestTodosSnapshot = updated;
           return updated;
         });
-        await saveStateToCloudNow({ todos: latestTodosSnapshot });
 
         if (result.hasConflict) {
           showToast(
@@ -1277,7 +1248,7 @@ const Dashboard = React.memo(function Dashboard() {
         } else if (taskResult) {
           showToast("Backlog scheduled on Calendar & Tasks!", "success");
         } else {
-          showToast(`Backlog task scheduled in Study Block (${formatTime12h(activeBlock.start)} – ${formatTime12h(activeBlock.end)})!`, "success");
+          showToast("Backlog task scheduled in your study plan.", "success");
         }
       }
     } catch (e: any) {
@@ -1338,7 +1309,7 @@ const Dashboard = React.memo(function Dashboard() {
       markCalendarEventCompleted(
         task.calendarEventId,
         isNowCompleted,
-        task.text,
+        task.text, task,
       ).catch(console.error);
     }
   }, [hapticSuccess, updateTask]);
@@ -1346,21 +1317,18 @@ const Dashboard = React.memo(function Dashboard() {
   const deleteTodo = useCallback((id: number | string) => {
     const todoToDelete = todosRef.current.find((t) => String(t.id) === String(id));
     const nowTs = Date.now();
-    let updatedTodosSnapshot: Todo[] = [];
-    setTodos((prev) => {
-      updatedTodosSnapshot = prev.map((t) =>
-        String(t.id) === String(id) ? { ...t, isDeleted: true, deletedAt: nowTs } : t,
-      );
-      return updatedTodosSnapshot;
-    });
-    queueMicrotask(() => {
-      saveStateToCloudNow({ todos: updatedTodosSnapshot });
-    });
+    const updated = todosRef.current.map(t =>
+      String(t.id) === String(id) ? { ...t, isDeleted: true, deletedAt: nowTs, updatedAt: nowTs } : t
+    );
+    todosRef.current = updated;
+    setTodos(updated);
+    void saveStateToCloudNow({ todos: updated });
 
     if (todoToDelete?.calendarEventId && !String(todoToDelete.calendarEventId).startsWith("local-")) {
-      showToast("Task removed from App and Calendar", "success");
-      deleteCalendarEvent(todoToDelete.calendarEventId)
-        .then(() => {
+      showToast("Task removed locally.", "success");
+      deleteCalendarEvent(todoToDelete.calendarEventId, todoToDelete)
+        .then((removed) => {
+          if (!removed) showToast("Calendar event kept. Check sync or event ownership.", "error");
           if (todoToDelete.calendarTaskId) {
             return deleteGoogleTask(todoToDelete.calendarTaskId);
           }
@@ -1629,19 +1597,19 @@ const Dashboard = React.memo(function Dashboard() {
 
       <AnimatePresence>
         {isImmersiveTimerActive && (
-          <ImmersiveTimer
+          <Suspense fallback={<div role="status" className="fixed inset-0 z-[100] grid place-items-center bg-black/70 text-white">Loading…</div>}><ImmersiveTimer
             key="immersiveTimer"
             initialSeconds={immersiveInitialSeconds}
             taskId={timerTaskId}
             taskName={
-              timerTaskId
+              timerTaskId != null
                 ? todos.find((t) => t.id === timerTaskId)?.text
                 : undefined
             }
             isStrictMode={isStrictMode}
             onComplete={handleImmersiveComplete}
             onExitEarly={handleImmersiveExitEarly}
-          />
+          /></Suspense>
         )}
       </AnimatePresence>
 
@@ -3411,19 +3379,6 @@ const Dashboard = React.memo(function Dashboard() {
                           checked={addToCalendarOption}
                           onChange={setAddToCalendarOption}
                         />
-                        {false && (
-                          <label>
-                            <input
-                              type="checkbox"
-                              checked={addToCalendarOption}
-                              onChange={(e) =>
-                                setAddToCalendarOption(e.target.checked)
-                              }
-                              className="rounded border-slate-600 text-cyan-500 focus:ring-cyan-500/50"
-                            />
-                            Add this task to Google Calendar
-                          </label>
-                        )}
                       </form>
                     </div>
                   )}
@@ -3507,19 +3462,6 @@ const Dashboard = React.memo(function Dashboard() {
                           checked={addToCalendarOption}
                           onChange={setAddToCalendarOption}
                         />
-                        {false && (
-                          <label>
-                            <input
-                              type="checkbox"
-                              checked={addToCalendarOption}
-                              onChange={(e) =>
-                                setAddToCalendarOption(e.target.checked)
-                              }
-                              className="rounded border-slate-600 text-cyan-500 focus:ring-cyan-500/50"
-                            />
-                            Add this task to Google Calendar
-                          </label>
-                        )}
                       </form>
                     </div>
                   )}
@@ -3579,19 +3521,6 @@ const Dashboard = React.memo(function Dashboard() {
                           checked={addToCalendarOption}
                           onChange={setAddToCalendarOption}
                         />
-                        {false && (
-                          <label>
-                            <input
-                              type="checkbox"
-                              checked={addToCalendarOption}
-                              onChange={(e) =>
-                                setAddToCalendarOption(e.target.checked)
-                              }
-                              className="rounded border-slate-600 text-cyan-500 focus:ring-cyan-500/50"
-                            />
-                            Add this task to Google Calendar
-                          </label>
-                        )}
                       </form>
                     </div>
                   )}
@@ -3943,12 +3872,12 @@ const Dashboard = React.memo(function Dashboard() {
         createPortal(
           <AnimatePresence>
             {showCalendar && (
-              <StudyCalendar
+              <Suspense fallback={<div role="status" className="fixed inset-0 z-[100] grid place-items-center bg-black/70 text-white">Loading…</div>}><StudyCalendar
                 key="dashboard-full-calendar-modal"
                 onClose={() => setShowCalendar(false)}
                 dailyXpRequired={Math.round(dailyXpRequired)}
                 onToggleTodo={toggleTodo}
-              />
+              /></Suspense>
             )}
           </AnimatePresence>,
           document.body,

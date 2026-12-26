@@ -60,6 +60,7 @@ export function LiveDayOverlay({ onClose }: LiveDayOverlayProps) {
     level,
     streakDays,
     history,
+    scheduleProfile,
     syllabus,
     accuracy,
     totalXpGoal = 800000,
@@ -154,6 +155,8 @@ export function LiveDayOverlay({ onClose }: LiveDayOverlayProps) {
     const plannedForToday = [...todayTasks, ...(loggedTasksToday || [])];
     const completedForToday = [...completedTodayTasks, ...(loggedTasksToday || [])];
     return generateDeterministicCoachReport({
+      date: todayStr,
+      scheduleProfile,
       hours: hoursStudiedToday,
       sleep,
       screenTime: screen,
@@ -170,6 +173,8 @@ export function LiveDayOverlay({ onClose }: LiveDayOverlayProps) {
       loggedTasksToday,
     });
   }, [
+    todayStr,
+    scheduleProfile,
     hoursStudiedToday,
     sleep,
     screen,

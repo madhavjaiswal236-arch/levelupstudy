@@ -1,3 +1,5 @@
+import { canApplyRoadmap } from "@/lib/backlog/engine";
+import { filterCompletedBacklogDuplicates } from "@/lib/backlog/syncRoadmap";
 import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -162,6 +164,7 @@ export const DEFAULT_SUBJECTS: BacklogSubject[] = [
 ];
 
 export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCancel, initialPlan }) => {
+  const { backlogPlan } = useAppContext();
   const { todos, setBacklogPlan, setTodos, saveStateToCloudNow, scheduleProfile, setScheduleProfile } = useAppContext();
 
   // Wizard Steps: 1. Setup Chapters & Lectures -> 2. Review Backlog -> 3. Capacity & Rotation -> 4. Roadmap & Commit
@@ -483,38 +486,15 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
 
     const roadmap = generateRoadmap(newPlan);
     newPlan.roadmap = roadmap;
+    if (!canApplyRoadmap(newPlan)) {
+      window.alert("Not all tasks fit. Increase the study block or adjust the workload before applying this plan.");
+      return;
+    }
 
     const newTodos = generateTodosFromRoadmap(roadmap, planId, studyBlockStart, studyBlockEnd);
 
-    // Save to context
+    if (backlogPlan && !window.confirm("Replace this plan’s unfinished tasks? Completed work and Calendar events will remain.")) return;
     setBacklogPlan(newPlan);
-
-    const planStartDate = roadmap[0]?.date || currentSettings.startDate || getLocalDateString();
-    const planEndDate = roadmap[roadmap.length - 1]?.date || planStartDate;
-
-    // Collect all previous uncompleted tasks scheduled in the plan window [planStartDate, planEndDate]
-    // or previous backlog tasks so they do not collide with the new roadmap
-    const tasksToClear = (todos || []).filter((t) => {
-      if (t.isDeleted || t.completed) return false;
-      if (t.isBacklogTask) return true;
-      const taskDate = t.dateScheduled || (t.startTime ? t.startTime.split("T")[0] : null);
-      if (taskDate && taskDate >= planStartDate && taskDate <= planEndDate) {
-        return true;
-      }
-      return false;
-    });
-
-    const calendarEventIdsToDelete = tasksToClear
-      .filter((t) => t.calendarEventId && !t.calendarEventId.startsWith("local-"))
-      .map((t) => t.calendarEventId!);
-
-    if (calendarEventIdsToDelete.length > 0) {
-      batchDeleteCalendarEvents(calendarEventIdsToDelete).catch((err) =>
-        console.warn("Background calendar cleanup failed:", err),
-      );
-    }
-
-    // Save directly to dedicated fallback key in localStorage
     if (typeof window !== "undefined") {
       try {
         localStorage.setItem(getActiveBacklogPlanKey(), JSON.stringify(newPlan));
@@ -528,6 +508,7 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
     const nowMs = Date.now();
     const baseTodos = todos || [];
     const preservedNonBacklog: any[] = [];
+    const completedFromReplacedPlan: any[] = [];
     const tombstonedTodos: any[] = [];
 
     baseTodos.forEach((t) => {
@@ -535,37 +516,25 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
         tombstonedTodos.push(t);
         return;
       }
-      if (t.isBacklogTask && t.completed) {
-        return;
-      }
-      const taskDate = t.dateScheduled || (t.startTime ? t.startTime.split("T")[0] : null);
-      const inWindow = Boolean(taskDate && taskDate >= planStartDate && taskDate <= planEndDate);
-      if (t.isBacklogTask || t.backlogChapterId || inWindow) {
-        tombstonedTodos.push({
-          ...t,
-          isDeleted: true,
-          deletedAt: nowMs,
-          updatedAt: nowMs,
-        });
+      if (t.isBacklogTask && backlogPlan?.id && t.backlogPlanId === backlogPlan.id) {
+        if (t.completed) {
+          completedFromReplacedPlan.push(t);
+          preservedNonBacklog.push(t);
+        } else {
+          tombstonedTodos.push({
+            ...t,
+            isDeleted: true,
+            deletedAt: nowMs,
+            updatedAt: nowMs,
+          });
+        }
       } else {
         preservedNonBacklog.push(t);
       }
     });
 
-    const completedBacklog = baseTodos.filter((t) => !t.isDeleted && t.isBacklogTask && t.completed);
-
-    // Filter out new tasks that were already completed using canonical signature generator
-    const completedSignatures = new Set<string>();
-    completedBacklog.forEach((t) => {
-      getTaskSignaturesWithLegacy(t).forEach((sig) => completedSignatures.add(sig));
-    });
-
-    const deduplicatedNew = newTodos.filter((t) => {
-      const sigs = getTaskSignaturesWithLegacy(t);
-      return !sigs.some((s) => completedSignatures.has(s));
-    });
-
-    const updatedTodos = [...preservedNonBacklog, ...completedBacklog, ...deduplicatedNew, ...tombstonedTodos];
+    const deduplicatedNewTodos = filterCompletedBacklogDuplicates(newTodos, completedFromReplacedPlan);
+    const updatedTodos = [...preservedNonBacklog, ...deduplicatedNewTodos, ...tombstonedTodos];
     setTodos(updatedTodos);
 
     if (setScheduleProfile) {

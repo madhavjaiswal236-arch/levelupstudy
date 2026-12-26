@@ -1,3 +1,4 @@
+import { getApiBaseUrl } from './apiBase';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
@@ -182,117 +183,100 @@ export function sanitizeForFirestore(val: any): any {
   return cleaned;
 }
 
-const userSaveTimers = new Map<string, any>();
-const pendingSaveDataMap = new Map<string, any>();
-const activeSaveWorkersMap = new Map<string, Promise<boolean>>();
-const lastWriteTimestampMap = new Map<string, number>();
-const consecutiveFailuresMap = new Map<string, number>();
-
-const processSaveQueue = async (userId: string): Promise<boolean> => {
-  if (activeSaveWorkersMap.has(userId)) {
-    return activeSaveWorkersMap.get(userId)!;
-  }
-
-  const workerPromise = (async () => {
-    let success = true;
-    while (pendingSaveDataMap.has(userId)) {
-      if (!auth.currentUser || auth.currentUser.uid !== userId) {
-        pendingSaveDataMap.delete(userId);
-        break;
-      }
-
-      const failures = consecutiveFailuresMap.get(userId) || 0;
-      // Exponential backoff only if previous failures occurred
-      const baseDelay = failures > 0 ? Math.min(10000, 1000 * Math.pow(2, failures - 1)) : 0;
-
-      const lastWrite = lastWriteTimestampMap.get(userId) || 0;
-      const timeSinceLastWrite = Date.now() - lastWrite;
-      if (timeSinceLastWrite < baseDelay) {
-        await new Promise((r) => setTimeout(r, baseDelay - timeSinceLastWrite));
-      }
-
-      // Grab the latest aggregated state snapshot and clear queue
-      const targetData = pendingSaveDataMap.get(userId);
-      pendingSaveDataMap.delete(userId);
-      if (!targetData) break;
-
-      const path = `users/${userId}`;
-      try {
-        const userRef = doc(db, 'users', userId);
-        const sanitizedData = sanitizeForFirestore(targetData);
-        await setDoc(userRef, {
-          ...sanitizedData,
-          updatedAt: serverTimestamp()
-        }, { merge: true });
-
-        lastWriteTimestampMap.set(userId, Date.now());
-        consecutiveFailuresMap.set(userId, 0); // reset backoff on success
-        console.log(`[Firestore] Successfully saved user data to users/${userId}`);
-      } catch (err: any) {
-        success = false;
-        const failureCount = (consecutiveFailuresMap.get(userId) || 0) + 1;
-        consecutiveFailuresMap.set(userId, failureCount);
-
-        // Put the data back in the pending map so it gets saved on next attempt
-        if (!pendingSaveDataMap.has(userId)) {
-          pendingSaveDataMap.set(userId, targetData);
-        }
-
-        const isOfflineOrThrottled =
-          err?.code === 'resource-exhausted' ||
-          err?.code === 'unavailable' ||
-          err?.message?.includes('exhausted') ||
-          err?.message?.includes('offline') ||
-          err?.message?.includes('backend') ||
-          err?.message?.includes('Could not reach') ||
-          err?.message?.includes('INTERNAL ASSERTION FAILED') ||
-          err?.message?.includes('Unexpected state');
-
-        if (isOfflineOrThrottled) {
-          console.warn(`[Firestore Queue] Network/SDK transient state (attempt ${failureCount}). Backing off:`, err?.message || err);
-        } else {
-          handleFirestoreError(err, OperationType.WRITE, path);
-        }
-        break;
-      }
-    }
-    activeSaveWorkersMap.delete(userId);
-    return success;
-  })();
-
-  activeSaveWorkersMap.set(userId, workerPromise);
-  return workerPromise;
+type SaveQueue = {
+  data?: Record<string, unknown>;
+  waiting: Array<(ok: boolean) => void>;
+  timer?: ReturnType<typeof setTimeout>;
+  running?: Promise<void>;
+  failures: number;
 };
+const queues = new Map<string, SaveQueue>();
+const deleting = new Set<string>();
+const deletionKey = (uid: string) => 'levelup:' + uid + ':pending-deletion';
+function pendingDeletion(uid: string) {
+  try { return typeof localStorage !== 'undefined' && localStorage.getItem(deletionKey(uid)) === 'true'; }
+  catch { return false; }
+}
 
-export const saveUserDataToCloud = async (userId: string, data: any, immediate: boolean = false): Promise<boolean> => {
-  if (!auth.currentUser || auth.currentUser.uid !== userId) return false;
-  // Always aggregate incoming state so intermediate rapid bursts (XP gains, task toggles) collapse into 1 payload
-  const existingPending = pendingSaveDataMap.get(userId) || {};
-  pendingSaveDataMap.set(userId, { ...existingPending, ...data });
+function reportSync(uid: string, message: string) {
+  if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined' && auth.currentUser?.uid === uid)
+    window.dispatchEvent(new CustomEvent('levelup-sync', { detail: message }));
+}
 
-  if (immediate) {
-    if (userSaveTimers.has(userId)) {
-      clearTimeout(userSaveTimers.get(userId));
-      userSaveTimers.delete(userId);
+function cancelWrites(uid: string) {
+  const queue = queues.get(uid);
+  if (!queue) return;
+  clearTimeout(queue.timer);
+  queues.delete(uid);
+  queue.waiting.splice(0).forEach(resolve => resolve(false));
+  return queue.running;
+}
+
+async function drain(uid: string, queue: SaveQueue) {
+  while (queue.data && queue.waiting.length) {
+    if (queue.failures) await new Promise(r => setTimeout(r, Math.min(10000, 500 * 2 ** queue.failures)));
+    if (queues.get(uid) !== queue) return;
+    if (auth.currentUser?.uid !== uid || deleting.has(uid)) {
+      cancelWrites(uid);
+      return;
     }
-    return processSaveQueue(userId);
+    const data = queue.data;
+    delete queue.data;
+    const waiting = queue.waiting.splice(0);
+    let ok = false;
+    try {
+      const payload = sanitizeForFirestore(data);
+      delete payload.localStorageDump;
+      if (new TextEncoder().encode(JSON.stringify(payload)).length > 900 * 1024) {
+        reportSync(uid, 'Cloud save too large. Export a backup from Profile before changing devices.');
+      } else {
+        await setDoc(doc(db, 'users', uid), { ...payload, updatedAt: serverTimestamp() }, { merge: true });
+        ok = auth.currentUser?.uid === uid && queues.get(uid) === queue;
+        queue.failures = 0;
+        if (ok) reportSync(uid, '');
+      }
+    } catch (error: any) {
+      queue.failures++;
+      reportSync(uid, error?.code === 'permission-denied'
+        ? 'Cloud write denied. Export a backup and check sign-in.'
+        : 'Cloud save failed. Reconnect or retry before switching devices.');
+    } finally {
+      if (!ok) queue.data = Object.assign({}, data, queue.data);
+      waiting.forEach(resolve => resolve(ok));
+    }
   }
+}
 
-  if (userSaveTimers.has(userId)) {
-    clearTimeout(userSaveTimers.get(userId));
-  }
-
-  return new Promise((resolve) => {
-    const timer = setTimeout(async () => {
-      userSaveTimers.delete(userId);
-      const result = await processSaveQueue(userId);
-      resolve(result);
-    }, 400);
-    userSaveTimers.set(userId, timer);
+function startWrites(uid: string, queue: SaveQueue) {
+  if (queue.running) return;
+  queue.running = Promise.resolve().then(() => drain(uid, queue)).finally(() => {
+    queue.running = undefined;
+    if (queue.waiting.length && queues.get(uid) === queue) startWrites(uid, queue);
   });
-};
+}
 
-// Load user data from Firestore
+export function saveUserDataToCloud(uid: string, data: any, immediate = false): Promise<boolean> {
+  if (uid && pendingDeletion(uid)) {
+    reportSync(uid, 'Deletion incomplete. Retry account deletion from Profile.');
+    return Promise.resolve(false);
+  }
+  if (!uid || !data || auth.currentUser?.uid !== uid || deleting.has(uid)) return Promise.resolve(false);
+  const queue: SaveQueue = queues.get(uid) || { failures: 0, waiting: [] };
+  queues.set(uid, queue);
+  queue.data = { ...queue.data, ...data };
+  clearTimeout(queue.timer);
+  return new Promise(resolve => {
+    queue.waiting.push(resolve);
+    if (immediate) startWrites(uid, queue);
+    else queue.timer = setTimeout(() => startWrites(uid, queue), 400);
+  });
+}
+
+export function retryPendingCloudSave() {
+  const uid = auth.currentUser?.uid;
+  if (uid && queues.get(uid)?.data) void saveUserDataToCloud(uid, {}, true);
+}
+
 export const loadUserDataFromCloud = async (userId: string) => {
   if (!auth.currentUser || auth.currentUser.uid !== userId) return null;
   const path = `users/${userId}`;
@@ -437,7 +421,7 @@ export const prefetchGoogleAuthConfig = async (): Promise<BackendOAuthConfig | n
 
   configFetchPromise = (async () => {
     try {
-      const url = `/api/auth/google/config?origin=${encodeURIComponent(window.location.origin)}`;
+      const url = getApiBaseUrl() + `/api/auth/google/config?origin=${encodeURIComponent(window.location.origin)}`;
       const res = await fetch(url);
       if (res.ok) {
         const cfg = await res.json();
@@ -581,7 +565,7 @@ export const invalidateOAuthToken = async () => {
   hasWebRefreshCookieHint = false;
   if (typeof window !== 'undefined' && !Capacitor.isNativePlatform()) {
     try {
-      await fetch('/api/auth/google/logout', {
+      await fetch(getApiBaseUrl() + '/api/auth/google/logout', {
         method: 'POST',
         credentials: 'include',
       });
@@ -923,7 +907,7 @@ export const refreshGoogleToken = async (options?: { forceRefresh?: boolean }): 
       if (!isNative || nativeRefreshToken) {
         try {
           const storedClientId = typeof window !== 'undefined' ? localStorage.getItem('google_oauth_client_id') : null;
-          const res = await fetch('/api/auth/google/refresh', {
+          const res = await fetch(getApiBaseUrl() + '/api/auth/google/refresh', {
             method: 'POST',
             credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
@@ -985,7 +969,7 @@ export const connectGoogleCalendarOffline = async (
 ): Promise<{ user: User | null; accessToken: string } | null> => {
   try {
     const isNative = Capacitor.isNativePlatform();
-    const res = await fetch('/api/auth/google/exchange', {
+    const res = await fetch(getApiBaseUrl() + '/api/auth/google/exchange', {
       method: 'POST',
       credentials: 'include',
       headers: {
@@ -1230,6 +1214,7 @@ export const startGoogleOfflineAuthFlow = async (
 
 export const logout = async () => {
   const activeUid = auth.currentUser?.uid || null;
+  if (activeUid) void cancelWrites(activeUid);
   if (Capacitor.isNativePlatform()) {
     try {
       await FirebaseAuthentication.signOut();
@@ -1238,6 +1223,7 @@ export const logout = async () => {
   await auth.signOut();
   await invalidateOAuthToken();
   try {
+    if (!activeUid) return;
     clearUserAiStorage(activeUid);
     clearAllChatThreads(activeUid);
   } catch (e) {}
@@ -1280,8 +1266,17 @@ export const deleteUserAccountAndCloudData = async (
       }
       const uid = user.uid;
       // Fail closed: do not swallow Firestore or Auth deletion failures
-      await deleteDoc(doc(db, 'users', uid));
-      await user.delete();
+      if (auth.currentUser?.uid !== uid) return false;
+      deleting.add(uid);
+      try {
+        await cancelWrites(uid);
+        await deleteDoc(doc(db, 'users', uid));
+        localStorage.setItem(deletionKey(uid), 'true');
+        await user.delete();
+        localStorage.removeItem(deletionKey(uid));
+      } finally {
+        deleting.delete(uid);
+      }
       try {
         clearUserAiStorage(uid);
         clearAllChatThreads(uid);

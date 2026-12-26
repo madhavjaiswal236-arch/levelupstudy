@@ -63,7 +63,7 @@ const Missions = React.memo(function Missions() {
     const nextCompleted = Boolean(updatedTarget?.completed);
 
     if (target.calendarEventId) {
-      markCalendarEventCompleted(target.calendarEventId, nextCompleted, target.text).catch(console.error);
+      markCalendarEventCompleted(target.calendarEventId, nextCompleted, target.text, target).catch(console.error);
     }
     if (target.calendarTaskId) {
       updateGoogleTaskStatus(target.calendarTaskId, nextCompleted ? 'completed' : 'needsAction').catch(console.error);

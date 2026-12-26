@@ -1369,7 +1369,7 @@ describe("Suite H: StudyBlock, Calendar Safety & Impossible Dates (35 scenarios)
 
   it("MA213: calculateNextAvailableStudySlot avoids overlapping existing morning task", () => {
     const slot = calculateNextAvailableStudySlot(
-      "2026-12-23",
+      "2099-12-23",
       60,
       [
         {
@@ -1378,15 +1378,15 @@ describe("Suite H: StudyBlock, Calendar Safety & Impossible Dates (35 scenarios)
           type: "Lecture",
           xpReward: 200,
           completed: false,
-          dateScheduled: "2026-12-23",
-          startTime: "2026-12-23T09:00:00",
-          endTime: "2026-12-23T10:00:00",
+          dateScheduled: "2099-12-23",
+          startTime: "2099-12-23T09:00:00",
+          endTime: "2099-12-23T10:00:00",
         },
       ],
       "09:00",
       "21:00"
     );
-    expect(new Date(slot.startTime).getTime()).toBeGreaterThanOrEqual(new Date("2026-12-23T10:00:00").getTime());
+    expect(new Date(slot.startTime).getTime()).toBeGreaterThanOrEqual(new Date("2099-12-23T10:00:00").getTime());
   });
 
   it("MA214: realignTasksToStudyBlock skips completed and deleted tasks", () => {

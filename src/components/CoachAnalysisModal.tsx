@@ -32,6 +32,7 @@ import { adaptAppContextToCoachInput } from "@/lib/coach/adapters/appContextAdap
 import { HAPTIC_PATTERNS, vibrate } from "@/lib/haptics";
 import type { CoachReport, CoachInput, DayRecord } from "@/lib/coach/types";
 import { useDailyAiMentor } from "@/hooks/useAiMentor";
+import { getLocalDateString } from "@/lib/utils";
 
 interface CoachAnalysisModalProps {
   isOpen: boolean;
@@ -41,6 +42,7 @@ interface CoachAnalysisModalProps {
 export function CoachAnalysisModal({ isOpen, onClose }: CoachAnalysisModalProps) {
   const {
     history,
+    scheduleProfile,
     setHistory,
     lifeMetrics,
     todos,
@@ -93,7 +95,7 @@ export function CoachAnalysisModal({ isOpen, onClose }: CoachAnalysisModalProps)
     const finalScreen = Number((scH + scM / 60).toFixed(2));
 
     // Update history with the recorded recovery stats
-    const todayStr = new Date().toISOString().split("T")[0];
+    const todayStr = getLocalDateString();
     setHistory((prev) => {
       const idx = prev.findIndex((h) => h.date.startsWith(todayStr));
       if (idx >= 0) {
@@ -140,16 +142,19 @@ export function CoachAnalysisModal({ isOpen, onClose }: CoachAnalysisModalProps)
     const adapted = adaptAppContextToCoachInput(
       {
         hoursStudiedToday: hoursStudiedToday || 0,
+        scheduleProfile: scheduleProfile?.weeklyDayTypes,
+        targetSleepHours: scheduleProfile?.targetSleepHours,
+        usualWakeTime: scheduleProfile?.usualWakeTime,
         sleepLastNight: Number(Math.min(24, sH + sM / 60).toFixed(2)),
         screenToday: Number(Math.min(24, scH + scM / 60).toFixed(2)),
         history,
         practiceSessions,
       },
-      new Date().toISOString().split("T")[0],
+      getLocalDateString(),
     );
 
     return runCoach(adapted, adapted.today);
-  }, [hoursStudiedToday, sleepHrs, sleepMins, screenHrs, screenMins, history, practiceSessions]);
+  }, [hoursStudiedToday, sleepHrs, sleepMins, screenHrs, screenMins, history, practiceSessions, scheduleProfile]);
 
   const parsedSleepOverride = Number(
     Math.min(24, parseMetric(sleepHrs, 0) + parseMetric(sleepMins, 0) / 60).toFixed(2),

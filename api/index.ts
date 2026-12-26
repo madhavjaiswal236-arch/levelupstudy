@@ -306,11 +306,6 @@ function loadOAuthClients(): { targetClientId: string; clients: Map<string, OAut
       registerOAuthJson(val);
     }
   }
-  for (const val of Object.values(process.env)) {
-    if (typeof val === 'string' && val.trim().startsWith('{') && val.includes('client_secret')) {
-      registerOAuthJson(val);
-    }
-  }
 
   const envClientId = (process.env.GOOGLE_CLIENT_ID || process.env.VITE_GOOGLE_CLIENT_ID || '').trim();
   const rawEnvSecret = (
@@ -491,8 +486,9 @@ function assertPlainJsonObject(parsed: unknown): Record<string, any> {
   return parsed as Record<string, any>;
 }
 
-function assertJsonContentType(req: IncomingMessage) {
-  const hasBody = Number(req.headers['content-length'] || 0) > 0 || Boolean(req.headers['transfer-encoding']);
+function assertJsonContentType(req: IncomingMessage & { body?: unknown }, streamed = false) {
+  const hasBody = streamed || (req.body != null && req.body !== '') ||
+    Number(req.headers['content-length'] || 0) > 0 || Boolean(req.headers['transfer-encoding']);
   const rawCt = String(req.headers['content-type'] || '');
   const mediaType = rawCt.split(';')[0].trim().toLowerCase();
   if ((hasBody && !mediaType) || (mediaType && mediaType !== 'application/json' && !mediaType.endsWith('+json'))) {
@@ -569,7 +565,7 @@ async function readJsonBody(req: IncomingMessage & { body?: any }): Promise<Reco
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
 
-  assertJsonContentType(req);
+  assertJsonContentType(req, true);
 
   let parsed: unknown;
   try {
@@ -657,7 +653,11 @@ function checkRateLimit(
 }
 
 function getCookieSecretMaterial(activeClient: OAuthClientRecord): string {
-  return (process.env.SESSION_SECRET || activeClient.clientSecret).trim();
+  const secret = process.env.SESSION_SECRET?.trim();
+  if (process.env.NODE_ENV === 'production' && (!secret || secret.length < 32 || secret === activeClient.clientSecret)) {
+    throw new Error("Configure an independent SESSION_SECRET (at least 32 characters).");
+  }
+  return secret || activeClient.clientSecret.trim();
 }
 
 // ============================================================================
@@ -1498,7 +1498,7 @@ export default async function handler(
     return sendJson(res, 404, { error: 'API route not found' });
   } catch (error: any) {
     if (error instanceof BadRequestError || error?.statusCode === 400) {
-      return sendJson(res, 400, {
+      return sendJson(res, error.statusCode === 415 ? 415 : 400, {
         code: (error as BadRequestError)?.code || 'INVALID_JSON',
         error: error?.message || 'Invalid JSON request body.',
       });

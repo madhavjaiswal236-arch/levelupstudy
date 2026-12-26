@@ -18,7 +18,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { AI_FAB_POSITION_STORAGE } from '../../lib/ai/aiConfigStore';
+import { getScopedAiStorageKey, AI_FAB_POSITION_STORAGE } from '../../lib/ai/aiConfigStore';
 import {
   AiChatMessage,
   AiChatThread,
@@ -77,7 +77,7 @@ function loadSavedFabPosition(): FabPosition {
     if (typeof window === 'undefined' || !window.localStorage) {
       return getDefaultFabPosition();
     }
-    const raw = window.localStorage.getItem(AI_FAB_POSITION_STORAGE);
+    const raw = window.localStorage.getItem(getScopedAiStorageKey(AI_FAB_POSITION_STORAGE));
     if (!raw) return getDefaultFabPosition();
     const parsed = JSON.parse(raw);
     if (typeof parsed?.x === 'number' && typeof parsed?.y === 'number') {
@@ -486,7 +486,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
     if (wasDragged) {
       suppressNextClickRef.current = true;
       try {
-        window.localStorage.setItem(AI_FAB_POSITION_STORAGE, JSON.stringify(lastDraggedPosRef.current));
+        window.localStorage.setItem(getScopedAiStorageKey(AI_FAB_POSITION_STORAGE), JSON.stringify(lastDraggedPosRef.current));
       } catch {
         // ignore
       }
@@ -705,7 +705,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
           </span>
         </button>
         <p className="text-[11px] text-slate-500 dark:text-slate-500 leading-relaxed">
-          Stored privately on this device only. Never synced to cloud backups.
+          Chats stay in local history. AI requests send your messages and study context through our server to Google Gemini.
         </p>
       </div>
     </div>

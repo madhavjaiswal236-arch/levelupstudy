@@ -4,6 +4,8 @@
  * Single source of truth. Fully decoupled from React and AppContext.
  */
 
+import type { StudentScheduleProfile } from "./student-model/profile";
+
 export type ISODate = string; // 'YYYY-MM-DD', student's local date
 
 export type Subject = 'Physics' | 'Chemistry' | 'Mathematics';
@@ -182,6 +184,7 @@ export interface CoachInput {
   activeMasteries?: Record<string, ChapterMastery>;
   outcomeHistory?: MissionRecord[];
   scheduleProfile?: Record<string, DayType>; // e.g. "Monday": "SCHOOL_DAY"
+  usualWakeTime?: string;
   distressSignalLogged?: boolean;
 }
 
@@ -241,6 +244,9 @@ export interface CoachReport {
 // -------------------------------------------------------------
 
 export interface RawCoachInput {
+  scheduleProfile?: StudentScheduleProfile;
+  targetSleepHours?: number;
+  usualWakeTime?: string;
   date?: string;
   hours?: number;
   sleep?: number;

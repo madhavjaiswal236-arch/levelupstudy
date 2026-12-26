@@ -49,16 +49,12 @@ export const useCapacitorSetup = () => {
         console.warn('Push notification registration error:', err?.error || 'unknown');
       });
 
-      await registerListener('pushNotificationReceived', () => {
-        vibrate(HAPTIC_PATTERNS.SUCCESS);
-      });
-
-      await registerListener('pushNotificationActionPerformed', () => {
-        // Foreground focus handled by OS deep link
-      });
+        await registerListener('pushNotificationActionPerformed', () => {
+          window.dispatchEvent(new Event("levelup-push-open"));
+        });
 
       try {
-        const permStatus = await PushNotifications.requestPermissions();
+        const permStatus = await PushNotifications.checkPermissions();
         if (isMounted && permStatus.receive === 'granted') {
           await PushNotifications.register();
         }

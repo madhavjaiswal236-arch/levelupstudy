@@ -91,6 +91,15 @@ export function checkPlanningFeasibility(
   plannedHours: number,
   medianCapacityForDayType: number,
 ): PlanningFeasibilityCheck {
+  if (![plannedHours, medianCapacityForDayType].every((n) => Number.isFinite(n) && n >= 0)) {
+    return {
+      feasible: false,
+      plannedHours: 0,
+      capacityLimit: 0,
+      ratio: 0,
+      warning: "Enter valid study hours and capacity.",
+    };
+  }
   const capacityLimit = Math.round(1.2 * medianCapacityForDayType * 10) / 10;
   const feasible = plannedHours <= capacityLimit;
   const ratio = Math.round((plannedHours / Math.max(1, medianCapacityForDayType)) * 100) / 100;

@@ -10,6 +10,7 @@ import {
 } from './types';
 import { Todo, generateUniqueTaskId } from '@/context/AppContext';
 import { getLocalDateString } from '@/lib/utils';
+import { getTaskSignature } from './signature';
 export { getTaskSignature, getTaskSignaturesWithLegacy } from './signature';
 
 export const MAX_PLAN_HORIZON_DAYS = 730;
@@ -65,149 +66,114 @@ export function addDaysToDate(dateStr: string, daysToAdd: number): string {
   return `${year}-${month}-${day}`;
 }
 
+export const capacityMinutes = (raw: unknown, fallback = 240) =>
+  Math.min(960, Math.max(30, Math.round(finiteOr(raw, fallback))));
+
+function dayCapacity(settings: BacklogPlanSettings, date: string): number {
+  const day = new Date(date + 'T12:00:00').getDay();
+  const weekend = day === 0 || day === 6;
+  const override = weekend ? settings.weekendDailyMinutes : settings.weekdayDailyMinutes;
+  if (override === 0) return 0; // Explicit rest day.
+  const base = capacityMinutes(override, capacityMinutes(settings.targetDailyMinutes));
+  const limit = Math.min(60, Math.floor(base * 0.15));
+  const surge = Math.min(limit, Math.max(0, Math.floor(finiteOr(settings.maxDailySurgeMinutes, limit))));
+  const extra = settings.recoveryStrategy === 'WEEKEND_CATCHUP' ? (weekend ? surge : 0)
+    : settings.recoveryStrategy === 'EXTEND_DEADLINE' ? 0 : Math.round(surge * 0.6);
+  return Math.min(960, base + extra);
+}
+
+function blockMinutes(settings: BacklogPlanSettings): number {
+  const parse = (time?: string) => {
+    if (!time || !/^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(time)) return null;
+    const [h, m] = time.split(':').map(Number);
+    return h * 60 + m;
+  };
+  const start = parse(settings.studyBlockStart);
+  const end = parse(settings.studyBlockEnd);
+  if (start === null || end === null) return 1440;
+  return end > start ? end - start : end + 1440 - start;
+}
+
+export function canApplyRoadmap(plan: BacklogPlan): boolean {
+  if (!plan.id || !plan.roadmap?.length || plan.metrics?.unscheduledReason ||
+      ['EMPTY', 'INCOMPLETE'].includes(plan.metrics?.feasibilityStatus)) return false;
+  const tasks = plan.roadmap.flatMap(day => day.tasks);
+  if (!tasks.length || tasks.some(t => !(t.durationMinutes > 0 && Number.isFinite(t.durationMinutes)))) return false;
+  if (plan.metrics?.taskCount !== undefined) return tasks.length === plan.metrics.taskCount;
+  // A saved pre-migration plan can already be truncated at the old horizon.
+  if (plan.subjects?.some(s => s.chapters?.length)) {
+    const metrics = calculateMetrics(plan.subjects, plan.settings);
+    return !metrics.unscheduledReason && metrics.taskCount === tasks.length;
+  }
+  return true;
+}
+
 export function calculateMetrics(
   subjects: BacklogSubject[],
-  settings: BacklogPlanSettings
+  settings: BacklogPlanSettings,
+  completed?: ReadonlySet<string>
 ): BacklogPlanMetrics {
-  let totalLectures = 0;
-  let totalLectureMinutes = 0;
-  let totalPracticeQuestions = 0;
-  let totalPracticeMinutes = 0;
-  let totalRevisionMinutes = 0;
-  let totalTestMinutes = 0;
-
-  subjects.forEach(subject => {
-    subject.chapters.forEach(chap => {
-      const rawLecs = chap.selectedLectures && chap.selectedLectures.length > 0
-        ? new Set(chap.selectedLectures.filter((n) => Number.isFinite(Number(n)))).size
-        : Math.max(0, Math.floor(finiteOr(chap.lecturesRemaining, 0)));
-      const lecs = Math.min(MAX_LECTURES_PER_CHAPTER, Math.max(0, rawLecs));
-      const dur = Math.min(480, Math.max(15, finiteOr(chap.lectureDurationMinutes, 120)));
-      totalLectures += lecs;
-      totalLectureMinutes += lecs * dur;
-
-      if (chap.practice?.enabled) {
-        const qCount = Math.min(MAX_QUESTIONS_PER_CHAPTER, Math.max(0, Math.floor(finiteOr(chap.practice.questionCount, 0))));
-        totalPracticeQuestions += qCount;
-        if (qCount > 0) {
-          const minsPerQ = Math.min(30, Math.max(0.25, finiteOr(chap.practice.estimatedMinutesPerQuestion, 2)));
-          const customDur = chap.practice.customDurationMinutes ? Math.min(6000, Math.max(0, finiteOr(chap.practice.customDurationMinutes, 0))) : 0;
-          const pMins = Math.max(15, Math.round(customDur || qCount * minsPerQ));
-          totalPracticeMinutes += pMins;
-        }
-      }
-
-      if (settings.revisionEnabled && lecs > 0) {
-        const revEvery = Math.max(1, Math.floor(finiteOr(settings.revisionAfterEveryNLectures, 6)));
-        const revDur = Math.min(240, Math.max(15, Math.round(finiteOr(settings.revisionDurationMinutes, 45))));
-        const interimRevs = lecs > 1 ? Math.floor((lecs - 1) / revEvery) : 0;
-        const revSessions = interimRevs + 1; // interim revisions + 1 final full-chapter revision
-        totalRevisionMinutes += revSessions * revDur;
-      }
-
-      if (settings.testEnabled && settings.testAfterChapterCompletion && lecs > 0) {
-        totalTestMinutes += Math.min(360, Math.max(15, Math.round(finiteOr(settings.testDurationMinutes, 90))));
-      }
-    });
-  });
-
-  const totalWorkloadMinutes = totalLectureMinutes + totalPracticeMinutes + totalRevisionMinutes + totalTestMinutes;
-  const totalWorkloadHours = +(totalWorkloadMinutes / 60).toFixed(1);
-
-  const calendarDays = Math.min(MAX_PLAN_HORIZON_DAYS, calculateDateDiffDays(settings.startDate, settings.deadlineDate));
+  const packed = packRoadmap(subjects, settings, completed);
+  const tasks = [...packed.days.flatMap(d => d.tasks), ...packed.unscheduled];
+  const minutes = (type: RoadmapTask['type']) =>
+    tasks.reduce((total, task) => total + (task.type === type ? task.durationMinutes : 0), 0);
+  const totalLectures = tasks.filter(t => t.type === 'lecture').length;
+  const totalWorkloadMinutes = tasks.reduce((sum, t) => sum + t.durationMinutes, 0);
+  const calendarDays = calculateDateDiffDays(settings.startDate, settings.deadlineDate);
   const buffer = Math.min(calendarDays - 1, Math.max(0, Math.floor(finiteOr(settings.bufferDays, 0))));
   const availableStudyDays = Math.max(1, calendarDays - buffer);
-
-  // Compute effective daily capacity accounting for weekday vs weekend distribution
-  const safeWeekdayMins = settings.weekdayDailyMinutes !== undefined
-    ? Math.min(960, Math.max(30, finiteOr(settings.weekdayDailyMinutes, 240)))
-    : undefined;
-  const safeWeekendMins = settings.weekendDailyMinutes !== undefined
-    ? Math.min(960, Math.max(30, finiteOr(settings.weekendDailyMinutes, 240)))
-    : undefined;
-
-  let effectiveTargetDailyMinutes = Math.min(960, Math.max(30, finiteOr(settings.targetDailyMinutes, 240)));
-  if (safeWeekdayMins !== undefined && safeWeekendMins !== undefined) {
-    let weekdayCount = 0;
-    let weekendCount = 0;
-    for (let i = 0; i < calendarDays; i++) {
-      const dStr = addDaysToDate(settings.startDate, i);
-      const [y, m, d] = dStr.split('-').map(Number);
-      const dayOfWeek = new Date(y, m - 1, d).getDay();
-      if (dayOfWeek === 0 || dayOfWeek === 6) {
-        weekendCount++;
-      } else {
-        weekdayCount++;
-      }
-    }
-    const totalCapacity = (weekdayCount * safeWeekdayMins) + (weekendCount * safeWeekendMins);
-    effectiveTargetDailyMinutes = Math.max(30, Math.round(totalCapacity / Math.max(1, calendarDays)));
-  }
-
-  const requiredDailyMinutes = totalWorkloadMinutes === 0 ? 0 : Math.round(totalWorkloadMinutes / availableStudyDays);
-  const requiredDailyLectures = +(totalLectures / availableStudyDays).toFixed(1);
-
-  const targetMins = effectiveTargetDailyMinutes;
-  const ratio = totalWorkloadMinutes === 0 ? 0 : requiredDailyMinutes / targetMins;
-
-  let feasibilityStatus: FeasibilityStatus = 'ON_TRACK';
-  let healthScore = 85;
-
-  if (ratio <= 0.80) {
-    feasibilityStatus = 'COMFORTABLE';
-    healthScore = 98;
-  } else if (ratio <= 0.95) {
-    feasibilityStatus = 'ON_TRACK';
-    healthScore = 88;
-  } else if (ratio <= 1.05) {
-    feasibilityStatus = 'TIGHT';
-    healthScore = 72;
-  } else if (ratio <= 1.25) {
-    feasibilityStatus = 'AT_RISK';
-    healthScore = 50;
-  } else {
+  const projectedCompletionDate = packed.days.at(-1)?.date || settings.startDate;
+  const slack = (Date.parse(settings.deadlineDate + 'T12:00:00Z') - Date.parse(projectedCompletionDate + 'T12:00:00Z')) / 86400000;
+  const bufferDaysRemaining = finiteOr(slack, 0);
+  const ratio = packed.days.length / availableStudyDays;
+  let feasibilityStatus: FeasibilityStatus;
+  let healthScore: number;
+  if (packed.reason) {
+    feasibilityStatus = 'INCOMPLETE';
+    healthScore = 0;
+  } else if (!tasks.length) {
+    feasibilityStatus = 'EMPTY';
+    healthScore = 0;
+  } else if (bufferDaysRemaining < 0 || ratio > 1.25) {
     feasibilityStatus = 'IMPOSSIBLE';
     healthScore = 20;
+  } else if (ratio > 1.05) {
+    feasibilityStatus = 'AT_RISK';
+    healthScore = 50;
+  } else if (ratio > 0.95) {
+    feasibilityStatus = 'TIGHT';
+    healthScore = 72;
+  } else if (ratio > 0.80) {
+    feasibilityStatus = 'ON_TRACK';
+    healthScore = 88;
+  } else {
+    feasibilityStatus = 'COMFORTABLE';
+    healthScore = 98;
   }
-
-  // Realistic projected completion date using day-by-day capacity
-  let simulatedMins = 0;
-  let simulatedDayIndex = 0;
-  while (simulatedMins < totalWorkloadMinutes && simulatedDayIndex < MAX_PLAN_HORIZON_DAYS) {
-    const curDateStr = addDaysToDate(settings.startDate, simulatedDayIndex);
-    const [y, m, d] = curDateStr.split('-').map(Number);
-    const dayOfWeek = new Date(y, m - 1, d).getDay();
-    const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
-    const dayCap = isWeekend
-      ? (safeWeekendMins ?? targetMins)
-      : (safeWeekdayMins ?? targetMins);
-    simulatedMins += Math.max(30, dayCap);
-    simulatedDayIndex++;
-  }
-  const neededDays = totalWorkloadMinutes === 0 ? 0 : Math.max(1, simulatedDayIndex);
-  const projectedCompletionDate = neededDays === 0
-    ? settings.startDate
-    : addDaysToDate(settings.startDate, neededDays - 1);
-  const bufferDaysRemaining = Math.max(0, calendarDays - neededDays);
-
   return {
     totalLectures,
-    totalLectureMinutes,
-    totalPracticeQuestions,
-    totalPracticeMinutes,
-    totalRevisionMinutes,
-    totalTestMinutes,
+    totalLectureMinutes: minutes('lecture'),
+    totalPracticeQuestions: tasks.reduce((sum, t) => sum + (t.questionCount || 0), 0),
+    totalPracticeMinutes: minutes('practice'),
+    totalRevisionMinutes: minutes('revision'),
+    totalTestMinutes: minutes('test'),
     totalWorkloadMinutes,
-    totalWorkloadHours,
+    totalWorkloadHours: +(totalWorkloadMinutes / 60).toFixed(1),
     calendarDays,
     availableStudyDays,
-    requiredDailyMinutes,
-    requiredDailyLectures,
+    requiredDailyMinutes: Math.round(totalWorkloadMinutes / availableStudyDays),
+    requiredDailyLectures: +(totalLectures / availableStudyDays).toFixed(1),
     feasibilityStatus,
     feasibilityRatio: +ratio.toFixed(2),
     projectedCompletionDate,
     bufferDaysRemaining,
-    healthScore
+    healthScore,
+    taskCount: tasks.length,
+    spareMinutes: packed.spareMinutes,
+    ...(packed.reason ? {
+      unscheduledReason: packed.reason,
+      unscheduledTaskIds: packed.unscheduled.map(t => t.id),
+    } : {}),
   };
 }
 
@@ -223,10 +189,17 @@ interface InternalTaskItem {
   durationMinutes: number;
 }
 
-export function generateRoadmap(plan: BacklogPlan): RoadmapDay[] {
-  const { subjects, settings } = plan;
-  const targetDailyMinutes = Math.max(30, settings.targetDailyMinutes || 240);
+export function generateRoadmap(plan: BacklogPlan, completed?: ReadonlySet<string>): RoadmapDay[] {
+  return packRoadmap(plan.subjects, plan.settings, completed).days;
+}
 
+export function packRoadmap(
+  subjects: BacklogSubject[],
+  settings: BacklogPlanSettings,
+  completed?: ReadonlySet<string>
+) {
+  const targetDailyMinutes = capacityMinutes(settings.targetDailyMinutes);
+  let overInputLimit = false;
   // 1. Build ordered queues per subject respecting chapter order
   const subjectQueues: {
     subject: string;
@@ -246,6 +219,11 @@ export function generateRoadmap(plan: BacklogPlan): RoadmapDay[] {
             { length: Math.min(MAX_LECTURES_PER_CHAPTER, Math.max(0, Math.floor(finiteOr(chap.lecturesRemaining, 0)))) },
             (_, i) => i + 1
           );
+      if (rawLectureList.length > MAX_LECTURES_PER_CHAPTER ||
+          (!chap.selectedLectures?.length && chap.lecturesRemaining > MAX_LECTURES_PER_CHAPTER) ||
+          (chap.practice?.enabled && chap.practice.questionCount > MAX_QUESTIONS_PER_CHAPTER)) {
+        overInputLimit = true;
+      }
       const lectureList: number[] = rawLectureList.slice(0, MAX_LECTURES_PER_CHAPTER);
 
       const lecs = lectureList.length;
@@ -362,161 +340,58 @@ export function generateRoadmap(plan: BacklogPlan): RoadmapDay[] {
     if (subTasks.length > 0) {
       subjectQueues.push({
         subject: sub.name,
-        tasks: subTasks
+        tasks: completed ? subTasks.filter(task => !completed.has(getTaskSignature({
+          ...task, backlogChapterId: task.chapterId
+        }))) : subTasks
       });
     }
   });
 
-  const roadmap: RoadmapDay[] = [];
-  let currentDayIndex = 1;
-  const startDateStr = settings.startDate || getLocalDateString();
-  let subjectRotationIndex = 0;
-
-  // Distribute tasks across days with round-robin subject rotation
-  while (subjectQueues.some(q => q.tasks.length > 0)) {
-    const dayDate = addDaysToDate(startDateStr, currentDayIndex - 1);
-    const dayTasks: RoadmapTask[] = [];
-
-    // Weekday vs Weekend capacity
-    const [y, m, d] = dayDate.split('-').map(Number);
-    const dayOfWeek = new Date(y, m - 1, d).getDay(); // 0 = Sun, 6 = Sat
-    const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
-
-    const baseDayCapacity = isWeekend
-      ? (settings.weekendDailyMinutes || targetDailyMinutes)
-      : (settings.weekdayDailyMinutes || targetDailyMinutes);
-
-    // Enforce anti-burnout surge cap: max 15% surge or max 60 mins extra per day
-    const surgeLimit = settings.maxDailySurgeMinutes || Math.min(60, Math.round(baseDayCapacity * 0.15));
-    let dayCapacity = baseDayCapacity;
-
-    if (settings.recoveryStrategy === 'WEEKEND_CATCHUP') {
-      dayCapacity = isWeekend ? baseDayCapacity + surgeLimit : baseDayCapacity;
-    } else {
-      dayCapacity = baseDayCapacity + Math.round(surgeLimit * 0.6);
-    }
-
-    let dayRemainingMins = dayCapacity;
-
-    // Check if we should make this day a lighter test/revision day
-    let hasTest = false;
-
-    let safetyLoop = 0;
-    while (dayRemainingMins > 20 && subjectQueues.some(q => q.tasks.length > 0) && safetyLoop < 20) {
-      safetyLoop++;
-
-      const numTotalQueues = subjectQueues.length;
-      let chosenQueue: typeof subjectQueues[0] | null = null;
-      let chosenTaskIndex = -1;
-
-      // Subject Rotation: Attempt round-robin selection starting at subjectRotationIndex
-      const overflowAllowance = Math.min(30, Math.round(dayCapacity * 0.15));
-      for (let offset = 0; offset < numTotalQueues; offset++) {
-        const qIdx = (subjectRotationIndex + offset) % numTotalQueues;
-        const q = subjectQueues[qIdx];
-        if (!q || q.tasks.length === 0) continue;
-
-        const headTask = q.tasks[0];
-        if (headTask.durationMinutes <= dayRemainingMins + overflowAllowance) {
-          chosenQueue = q;
-          chosenTaskIndex = 0;
-          subjectRotationIndex = (qIdx + 1) % numTotalQueues;
-          break;
-        }
-      }
-
-      // If head task didn't fit, check if any subject in rotation has a smaller task (e.g. revision or practice)
-      // BUT strictly enforce that prerequisite tasks from the same chapter are not skipped!
-      if (!chosenQueue) {
-        for (let offset = 0; offset < numTotalQueues; offset++) {
-          const qIdx = (subjectRotationIndex + offset) % numTotalQueues;
-          const q = subjectQueues[qIdx];
-          if (!q || q.tasks.length === 0) continue;
-
-          const smallerIdx = q.tasks.findIndex((t, idx) => {
-            if (t.durationMinutes > dayRemainingMins) return false;
-            // Prerequisite check: ensure no prior tasks belonging to the same chapter remain unscheduled
-            const hasUnscheduledPrereqsInChapter = q.tasks.slice(0, idx).some(prev => prev.chapterId === t.chapterId);
-            if (hasUnscheduledPrereqsInChapter) return false;
-            return true;
-          });
-
-          if (smallerIdx !== -1) {
-            chosenQueue = q;
-            chosenTaskIndex = smallerIdx;
-            subjectRotationIndex = (qIdx + 1) % numTotalQueues;
-            break;
-          }
-        }
-      }
-
-      if (chosenQueue && chosenTaskIndex !== -1) {
-        const popped = chosenQueue.tasks.splice(chosenTaskIndex, 1)[0];
-        dayTasks.push({
-          ...popped,
-          plannedDate: dayDate,
-          dayIndex: currentDayIndex
-        });
-        dayRemainingMins -= popped.durationMinutes;
-
-        if (popped.type === 'test') {
-          hasTest = true;
-          // Don't overload test days with heavy work
-          dayRemainingMins = Math.min(dayRemainingMins, 30);
-        }
-      } else {
-        // If the day is completely empty and no task fits within dayRemainingMins,
-        // force-schedule the head task from the current rotation queue to avoid an infinite 365 empty-day loop.
-        if (dayTasks.length === 0) {
-          for (let offset = 0; offset < numTotalQueues; offset++) {
-            const qIdx = (subjectRotationIndex + offset) % numTotalQueues;
-            const q = subjectQueues[qIdx];
-            if (q && q.tasks.length > 0) {
-              const popped = q.tasks.shift()!;
-              dayTasks.push({
-                ...popped,
-                plannedDate: dayDate,
-                dayIndex: currentDayIndex
-              });
-              dayRemainingMins = 0;
-              subjectRotationIndex = (qIdx + 1) % numTotalQueues;
-              if (popped.type === 'test') {
-                hasTest = true;
-              }
-              break;
-            }
-          }
-        }
-        // Day complete
+  const days: RoadmapDay[] = [];
+  const windowMinutes = blockMinutes(settings);
+  const hasWork = () => subjectQueues.some(queue => queue.tasks.length > 0);
+  let rotation = 0;
+  let emptyDays = 0;
+  let spareMinutes = 0;
+  for (let dayIndex = 1; dayIndex <= MAX_PLAN_HORIZON_DAYS && hasWork(); dayIndex++) {
+    const date = addDaysToDate(settings.startDate, dayIndex - 1);
+    const tasks: RoadmapTask[] = [];
+    const capacity = dayCapacity(settings, date);
+    let remaining = capacity;
+    let freeWindow = windowMinutes;
+    // Each selection consumes an item. Never skip a prerequisite or force an oversized task.
+    while (remaining >= 15 && freeWindow >= 15) {
+      let selected = false;
+      for (let offset = 0; offset < subjectQueues.length; offset++) {
+        const index = (rotation + offset) % subjectQueues.length;
+        const queue = subjectQueues[index].tasks;
+        const candidate = queue[0];
+        if (!candidate || candidate.durationMinutes > Math.min(remaining, freeWindow)) continue;
+        queue.shift();
+        tasks.push({ ...candidate, plannedDate: date, dayIndex });
+        rotation = (index + 1) % subjectQueues.length;
+        remaining -= candidate.durationMinutes;
+        freeWindow -= candidate.durationMinutes + 15;
+        if (candidate.type === 'test') remaining = Math.min(remaining, 30);
+        selected = true;
         break;
       }
+      if (!selected) break;
     }
-
-    const dayTotalMinutes = dayTasks.reduce((sum, t) => sum + t.durationMinutes, 0);
-    let dayType: RoadmapDay['dayType'] = 'LEARNING';
-    if (hasTest) {
-      dayType = 'TEST';
-    } else if (dayTasks.some(t => t.type === 'revision')) {
-      dayType = 'REVISION';
-    } else if (dayTotalMinutes < targetDailyMinutes * 0.6) {
-      dayType = 'LIGHT';
-    }
-
-    const todayDateStr = getLocalDateString();
-    roadmap.push({
-      dayIndex: currentDayIndex,
-      date: dayDate,
-      dayType,
-      tasks: dayTasks,
-      totalMinutes: dayTotalMinutes,
-      isToday: dayDate === todayDateStr
-    });
-
-    currentDayIndex++;
-    if (currentDayIndex > MAX_PLAN_HORIZON_DAYS) break; // Hard safety cap (FORT-013)
+    emptyDays = tasks.length ? 0 : emptyDays + 1;
+    if (emptyDays === 7) break; // No head item fits any configured weekday.
+    const totalMinutes = tasks.reduce((sum, task) => sum + task.durationMinutes, 0);
+    spareMinutes += Math.max(0, Math.min(capacity - totalMinutes, freeWindow));
+    const dayType = !tasks.length ? 'BUFFER' : tasks.some(t => t.type === 'test') ? 'TEST'
+      : tasks.some(t => t.type === 'revision') ? 'REVISION'
+      : totalMinutes < targetDailyMinutes * 0.6 ? 'LIGHT' : 'LEARNING';
+    days.push({ dayIndex, date, dayType, tasks, totalMinutes });
   }
-
-  return roadmap;
+  while (days.length && !days.at(-1)!.tasks.length) days.pop();
+  const unscheduled = subjectQueues.flatMap(queue => queue.tasks);
+  const reason: BacklogPlanMetrics['unscheduledReason'] = overInputLimit ? 'INPUT_LIMIT'
+    : unscheduled.length ? (emptyDays === 7 ? 'CAPACITY' : 'HORIZON') : undefined;
+  return { days, unscheduled, reason, spareMinutes };
 }
 
 export function generateTodosFromRoadmap(
@@ -617,7 +492,10 @@ export function simulatePlan(
 }
 
 export function reconstructPlanFromTodos(todos: Todo[]): BacklogPlan | null {
-  const backlogTasks = todos.filter(t => t.isBacklogTask && !t.isDeleted);
+  const candidates = todos.filter(t => t.isBacklogTask && !t.isDeleted);
+  const owners = new Set(candidates.map(t => t.backlogPlanId).filter(Boolean));
+  if (owners.size > 1) return null;
+  const backlogTasks = owners.size ? candidates.filter(t => t.backlogPlanId) : candidates;
   if (backlogTasks.length === 0) return null;
 
   const planId = backlogTasks.find(t => t.backlogPlanId)?.backlogPlanId || `plan_${Date.now()}`;
@@ -641,7 +519,7 @@ export function reconstructPlanFromTodos(todos: Todo[]): BacklogPlan | null {
     hasRevision: boolean;
     hasTest: boolean;
     order: number;
-  }>> = {};
+  }>> = Object.create(null);
 
   backlogTasks.forEach((t) => {
     const subName = t.subject || 'General';
@@ -654,8 +532,8 @@ export function reconstructPlanFromTodos(todos: Todo[]): BacklogPlan | null {
       `chap_${subName.toLowerCase().replace(/\s+/g, '_')}_${chapName.toLowerCase().replace(/\s+/g, '_')}`;
 
     const map = subjectsMap[subName];
-    if (!map.has(chapName)) {
-      map.set(chapName, {
+    if (!map.has(chapId)) {
+      map.set(chapId, {
         id: chapId,
         name: chapName,
         lectures: [],
@@ -667,8 +545,8 @@ export function reconstructPlanFromTodos(todos: Todo[]): BacklogPlan | null {
       });
     }
 
-    const chapEntry = map.get(chapName)!;
-    if (t.backlogTaskType === 'lecture') {
+    const chapEntry = map.get(chapId)!;
+    if ((t.backlogTaskType || t.type?.toLowerCase()) === 'lecture') {
       const lecNum = t.lectureNumber || (chapEntry.lectures.length + 1);
       if (!chapEntry.lectures.includes(lecNum)) {
         chapEntry.lectures.push(lecNum);
@@ -702,7 +580,7 @@ export function reconstructPlanFromTodos(todos: Todo[]): BacklogPlan | null {
     const color = defaultSubjectColors[subName] || colorPalette[sIdx % colorPalette.length];
     const chapterMap = subjectsMap[subName] || new Map();
     const chapters: BacklogChapterInput[] = Array.from(chapterMap.values()).map(c => {
-      const lecs = c.lectures.length > 0 ? c.lectures.sort((a, b) => a - b) : [1];
+      const lecs = c.lectures.sort((a, b) => a - b);
       const avgDur = c.lectureDurations.length > 0
         ? Math.round(c.lectureDurations.reduce((a, b) => a + b, 0) / c.lectureDurations.length)
         : 105;

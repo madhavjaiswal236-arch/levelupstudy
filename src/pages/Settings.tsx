@@ -358,6 +358,7 @@ const Settings = React.memo(function Settings() {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
+    reader.onerror = () => setCloudStatusMsg({ type: "error", text: "Could not read this backup file." });
     reader.onload = (evt) => {
       const content = evt.target?.result as string;
       if (content) {
@@ -428,8 +429,7 @@ const Settings = React.memo(function Settings() {
 
   useEffect(() => {
     const saved =
-      localStorage.getItem(getActiveExtendedSettingsKey()) ||
-      localStorage.getItem("app_settings_extended");
+      localStorage.getItem(getActiveExtendedSettingsKey());
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
@@ -1184,22 +1184,22 @@ const Settings = React.memo(function Settings() {
                     </span>
                   </div>
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-500/30">
-                    100% Comprehensive
+                    Current profile
                   </span>
                 </div>
 
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Exports complete state: Tracker 360 roadmap, enrolled lectures, day-wise tasks, syllabus masteries, sleep/study schedule profile, XP &amp; level, streak, arcade passes, and custom calendar dates. Ideal for creating an exact second copy on any new device or phone.
+                  Exports study records, profile settings, roadmap and rewards for this account. Keys, chats and other profiles stay out of the file.
                 </p>
 
                 <div className="grid grid-cols-2 gap-2 pt-1">
                   <button
                     onClick={exportLocalBackup}
                     className="flex items-center justify-center gap-1.5 bg-purple-600 hover:bg-purple-500 text-white font-bold py-2.5 px-3 rounded-lg text-xs font-mono transition-all shadow-sm cursor-pointer active:scale-95"
-                    title="Download 100% complete data bundle as JSON"
+                    title="Download this profile as JSON"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>Export All Data (.json)</span>
+                    <span>Export Profile (.json)</span>
                   </button>
 
                   <label className="flex items-center justify-center gap-1.5 bg-purple-500/10 hover:bg-purple-500/20 text-purple-700 dark:text-purple-300 font-bold py-2.5 px-3 rounded-lg text-xs font-mono transition-all border border-purple-500/30 cursor-pointer active:scale-95">

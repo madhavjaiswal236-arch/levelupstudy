@@ -103,7 +103,7 @@ export function AiMentorSettingsCard() {
     setShowKey(false);
     setFeedback({
       type: 'info',
-      text: 'Gemini API key saved locally on this device. Click Save & Test Key to verify live access.',
+      text: 'Key kept in memory for this session. Click Save & Test Key to verify live access.',
     });
   };
 
@@ -163,7 +163,7 @@ export function AiMentorSettingsCard() {
               </p>
               <div className="flex items-center flex-wrap gap-x-2 gap-y-1 mt-1.5 text-xs text-slate-500 dark:text-slate-400">
                 <span className={hasSavedKey && enabled ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-slate-600 dark:text-slate-300 font-medium'}>
-                  {hasSavedKey ? (enabled ? 'AI Mentor Connected' : 'AI Mode Paused') : 'Offline Mentor Active'}
+                  {hasSavedKey ? (enabled ? 'AI Mentor enabled' : 'AI Mode Paused') : 'Offline Mentor Active'}
                 </span>
                 {lastModelUsed && hasSavedKey && (
                   <>
@@ -262,7 +262,7 @@ export function AiMentorSettingsCard() {
                 onClick={handleSaveWithoutTest}
                 className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-400 transition-colors whitespace-nowrap cursor-pointer"
               >
-                Save Offline
+                Use for this session
               </button>
               {hasSavedKey && (
                 <>
@@ -317,7 +317,7 @@ export function AiMentorSettingsCard() {
         <div className="pt-3 border-t border-slate-100 dark:border-slate-900 flex items-start gap-2.5 text-xs text-slate-500 dark:text-slate-400">
           <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
           <p className="leading-relaxed">
-            Private on-device storage: your Gemini API key and all AI Mentor chat threads stay strictly on this device. They are never synced to Firebase Firestore, never included in exported JSON backups, and never stored on the server. When offline or unconfigured, the deterministic Offline Mentor automatically takes over.
+            Your key stays in memory until reload or sign-out. Testing sends it through our server to Google Gemini. AI requests also send your study context and chat messages. Local chat history is excluded from cloud sync and backups. Use Offline Mentor to keep study context on this device.
           </p>
         </div>
       </Card>

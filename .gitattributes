@@ -1,0 +1,3 @@
+# Keep Vite's transformed HTML stable on Windows.
+/index.html text eol=lf
+/android/app/src/main/assets/public/index.html text eol=lf

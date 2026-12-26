@@ -1,5 +1,5 @@
-import { Capacitor } from '@capacitor/core';
 import { getActiveStorageNamespace } from '../utils';
+export { getApiBaseUrl } from '../apiBase';
 
 export const GEMINI_KEY_STORAGE = 'levelup_gemini_api_key';
 export const AI_CONFIG_STORAGE = 'levelup_ai_mentor_config_v1';
@@ -26,7 +26,7 @@ function readScopedItem(baseKey: string): string | null {
 }
 
 function writeScopedItem(baseKey: string, value: string): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
+  if (typeof window === 'undefined' || !window.localStorage) throw new Error('Storage unavailable');
   window.localStorage.setItem(getScopedAiStorageKey(baseKey), value);
 }
 
@@ -36,24 +36,16 @@ function removeScopedItem(baseKey: string, uid?: string | null): void {
 }
 
 export function clearUserAiStorage(uid?: string | null): void {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    removeScopedItem(GEMINI_KEY_STORAGE, uid);
-    removeScopedItem(AI_BRIEFING_CACHE_STORAGE, uid);
-    removeScopedItem(AI_CONFIG_STORAGE, uid);
-    removeScopedItem(AI_FAB_POSITION_STORAGE, uid);
-    // Also remove unscoped legacy briefing/key caches when signing out cleanly
-    if (!uid || uid === 'local') {
-      window.localStorage.removeItem(GEMINI_KEY_STORAGE);
-      window.localStorage.removeItem(AI_BRIEFING_CACHE_STORAGE);
-      window.localStorage.removeItem(AI_CONFIG_STORAGE);
-      window.localStorage.removeItem(AI_FAB_POSITION_STORAGE);
+  const owner = uid ?? getActiveStorageNamespace();
+  if (!/^[A-Za-z0-9_-]{3,128}$/.test(owner)) return;
+  for (const key of [GEMINI_KEY_STORAGE, AI_BRIEFING_CACHE_STORAGE, AI_CONFIG_STORAGE, AI_FAB_POSITION_STORAGE]) {
+    try {
+      removeScopedItem(key, owner);
+    } catch {
+      // A blocked storage entry must not prevent revoking the in-memory key.
     }
-  } catch {
-    // ignore
   }
-  briefingResetVersion += 1;
-  dispatchConfigChanged();
+  if (owner === sessionOwner || owner === getActiveStorageNamespace()) resetAiMentorSession();
 }
 
 export interface AiMentorConfig {
@@ -84,28 +76,56 @@ const DEFAULT_CONFIG: AiMentorConfig = {
 };
 
 let briefingResetVersion = 0;
+let sessionVersion = 0;
+let sessionOwner: string | undefined;
+let sessionKey = '';
+let sessionConfig: AiMentorConfig | undefined;
+let requestController: AbortController | undefined;
 
-function fnv1aHash(value: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < value.length; i++) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
+function invalidateRequests() {
+  requestController?.abort();
+  requestController = undefined;
+  briefingResetVersion++;
+}
+
+// Only one account can hold a key. Returning to a previous account requires a new opt-in.
+function startSession(owner?: string) {
+  sessionOwner = owner;
+  sessionKey = '';
+  sessionConfig = undefined;
+  sessionVersion++;
+  invalidateRequests();
+  if (!owner) return;
+  try {
+    // Never import the old credential, even when a previous version saved one.
+    removeScopedItem(GEMINI_KEY_STORAGE, owner);
+    if (owner === 'guest') removeScopedItem(GEMINI_KEY_STORAGE, 'local');
+  } catch {
+    // Storage can be unavailable. The active key only lives in memory.
   }
-  return (hash >>> 0).toString(36);
+}
+
+export function resetAiMentorSession(): void {
+  startSession();
+  dispatchConfigChanged();
+}
+
+export function getAiSessionId(): number {
+  const owner = getActiveStorageNamespace();
+  if (sessionOwner !== owner) startSession(owner);
+  return sessionVersion;
+}
+
+export function getAiRequestSignal(): AbortSignal {
+  getAiSessionId();
+  requestController ??= new AbortController();
+  return requestController.signal;
 }
 
 function dispatchConfigChanged() {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(AI_CONFIG_CHANGED_EVENT));
   }
-}
-
-export function getApiBaseUrl(): string {
-  if (typeof window === 'undefined') return '';
-  if (Capacitor.isNativePlatform()) {
-    return 'https://levelupstudy.vercel.app';
-  }
-  return '';
 }
 
 export function cleanClientApiKey(rawKey: string): string {
@@ -117,50 +137,31 @@ export function cleanClientApiKey(rawKey: string): string {
 }
 
 export function getStoredGeminiApiKey(): string {
-  try {
-    return cleanClientApiKey(readScopedItem(GEMINI_KEY_STORAGE) || '');
-  } catch {
-    return '';
-  }
+  getAiSessionId();
+  return sessionKey;
 }
 
 export function saveGeminiApiKey(rawKey: string): string {
-  const cleaned = cleanClientApiKey(rawKey);
+  getAiSessionId();
+  sessionKey = cleanClientApiKey(rawKey);
+  invalidateRequests();
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      if (cleaned) {
-        writeScopedItem(GEMINI_KEY_STORAGE, cleaned);
-      } else {
-        removeScopedItem(GEMINI_KEY_STORAGE);
-      }
-      // Clear cached daily briefing whenever key changes so fresh AI evaluation can run
-      removeScopedItem(AI_BRIEFING_CACHE_STORAGE);
-    }
+    removeScopedItem(GEMINI_KEY_STORAGE);
+    removeScopedItem(AI_BRIEFING_CACHE_STORAGE);
   } catch {
-    // ignore storage quota errors
+    // Key changes still take effect when disk storage is blocked.
   }
-  dispatchConfigChanged();
-  return cleaned;
+  updateAiMentorConfig({ lastVerifiedAt: null, lastModelUsed: null });
+  return getStoredGeminiApiKey();
 }
 
 export function clearGeminiApiKey(): void {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      removeScopedItem(GEMINI_KEY_STORAGE);
-      removeScopedItem(AI_BRIEFING_CACHE_STORAGE);
-      const cfg = getAiMentorConfig();
-      writeScopedItem(
-        AI_CONFIG_STORAGE,
-        JSON.stringify({ ...cfg, lastVerifiedAt: null, lastModelUsed: null }),
-      );
-    }
-  } catch {
-    // ignore
-  }
-  dispatchConfigChanged();
+  saveGeminiApiKey('');
 }
 
 export function getAiMentorConfig(): AiMentorConfig {
+  getAiSessionId();
+  if (sessionConfig) return sessionConfig;
   try {
     const raw = readScopedItem(AI_CONFIG_STORAGE);
     if (!raw) return DEFAULT_CONFIG;
@@ -176,11 +177,15 @@ export function getAiMentorConfig(): AiMentorConfig {
 }
 
 export function updateAiMentorConfig(patch: Partial<AiMentorConfig>): AiMentorConfig {
-  const next: AiMentorConfig = { ...getAiMentorConfig(), ...patch };
+  const previous = getAiMentorConfig();
+  const next: AiMentorConfig = { ...previous, ...patch };
+  if (previous.enabled !== next.enabled) invalidateRequests();
   try {
     writeScopedItem(AI_CONFIG_STORAGE, JSON.stringify(next));
+    sessionConfig = undefined;
   } catch {
-    // ignore
+    // Keep pause effective even when the browser rejects the write.
+    sessionConfig = next;
   }
   dispatchConfigChanged();
   return next;
@@ -198,9 +203,8 @@ export function isAiMentorConfiguredAndEnabled(): boolean {
  * briefing or chat turn does not trigger an unintended daily auto-fetch.
  */
 export function getAiConfigTriggerSignature(): string {
-  const key = getStoredGeminiApiKey();
   const cfg = getAiMentorConfig();
-  return `${cfg.enabled ? 1 : 0}:${key.length >= 20 ? fnv1aHash(key) : 'none'}:${briefingResetVersion}`;
+  return `${sessionVersion}:${cfg.enabled ? 1 : 0}:${briefingResetVersion}`;
 }
 
 export function getCachedDailyBriefing(dateKey: string, sleepTier?: string): DailyAiBriefing | null {
@@ -242,7 +246,7 @@ export function saveCachedDailyBriefing(briefing: DailyAiBriefing): void {
 }
 
 export function clearCachedDailyBriefing(): void {
-  briefingResetVersion += 1;
+  invalidateRequests();
   try {
     removeScopedItem(AI_BRIEFING_CACHE_STORAGE);
   } catch {

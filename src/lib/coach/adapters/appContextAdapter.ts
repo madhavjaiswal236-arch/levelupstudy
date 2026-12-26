@@ -49,6 +49,7 @@ export interface AppContextDataPayload {
     timed?: boolean;
   }>;
   scheduleProfile?: Record<string, DayType>;
+  usualWakeTime?: string;
   distressSignalLogged?: boolean;
 }
 
@@ -167,6 +168,7 @@ export function adaptAppContextToCoachInput(
     dailyHistory,
     practiceSessions,
     scheduleProfile: payload.scheduleProfile,
+    usualWakeTime: payload.usualWakeTime,
     distressSignalLogged: payload.distressSignalLogged,
   };
 }

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   buildTodosFromRoadmapPreservingProgress,
+  filterCompletedBacklogDuplicates,
   syncScheduleWithRoadmap,
   normalizeCalendarTitle,
   mergeSyncedTodosWithLatest,
@@ -151,7 +152,7 @@ const makePlan = (roadmap: RoadmapDay[]): BacklogPlan => ({
 });
 
 describe('syncRoadmap', () => {
-  it('rebuilds Day 15 with all 4 roadmap tasks for Today Mission and tombstones stray tasks inside the roadmap window', () => {
+  it('rebuilds Day 15 and preserves personal tasks in the roadmap window', () => {
     const roadmap = makeRoadmap();
     const existingTodos: Todo[] = [
       // Completed Chemistry task matching Day 15 #2
@@ -228,7 +229,7 @@ describe('syncRoadmap', () => {
     expect(result.activeRoadmapTodos).toHaveLength(6);
 
     // Filter Day 15 tasks using the exact Dashboard Today's Mission filter
-    const todaysTasks = filterTodayTasks(result.syncedTodos, '2026-11-15');
+    const todaysTasks = filterTodayTasks(result.activeRoadmapTodos, '2026-11-15');
     expect(todaysTasks.map((t) => t.text)).toEqual([
       'friction — Lecture 2',
       'Classification of Elements and Periodicity — Lecture 4',
@@ -251,16 +252,11 @@ describe('syncRoadmap', () => {
     expect(todaysTasks[1].homeworkDone).toBe(true);
     expect(todaysTasks[1].xpReward).toBe(270);
 
-    // Tombstones created for 202, 203, 204
-    const deletedIds = result.deletedTodos.map((t) => t.id).sort();
-    expect(deletedIds).toEqual([202, 203, 204]);
-    expect(result.deletedTodos.every((t) => t.isDeleted && t.deletedAt === 1700050000000)).toBe(true);
-
-    // Outside task 301 preserved cleanly
-    expect(result.preservedOutsideTodos.map((t) => t.id)).toEqual([301]);
+    expect(result.deletedTodos).toHaveLength(0);
+    expect(result.preservedOutsideTodos.map(t => t.id)).toEqual([202, 203, 204, 301]);
   });
 
-  it('syncs Google Calendar by reusing exact matches, deleting all non-roadmap events in range, and creating missing events', async () => {
+  it('keeps a verified roadmap link and never removes unowned events or tasks', async () => {
     const roadmap = makeRoadmap();
     const plan = makePlan(roadmap);
 
@@ -272,6 +268,7 @@ describe('syncRoadmap', () => {
       // Exact match for Day 15 task 2 (even with [Done] prefix) -> SHOULD BE KEPT
       {
         id: 'gcal_keep_1',
+        extendedProperties: { private: { levelupManaged: 'true', levelupTaskId: '100', levelupPlanId: plan.id } },
         summary: '[Done] Classification of Elements and Periodicity — Lecture 4',
         start: { dateTime: d15Task2Start },
         end: { dateTime: d15Task2End },
@@ -328,6 +325,9 @@ describe('syncRoadmap', () => {
     const res = await syncScheduleWithRoadmap({
       backlogPlan: plan,
       todos: [
+        { id: 100, text: "Classification of Elements and Periodicity — Lecture 4", subject: "Chemistry",
+          chapter: "Classification of Elements and Periodicity", backlogChapterId: "ch_class", lectureNumber: 4,
+          type: "Lecture", isBacklogTask: true, backlogPlanId: plan.id, backlogTaskType: "lecture", completed: true, xpReward: 270 },
         {
           id: 900,
           text: 'Old deleted local task',
@@ -349,20 +349,10 @@ describe('syncRoadmap', () => {
 
     expect(res.keptGoogleCount).toBe(1);
     expect(res.createdGoogleCount).toBe(5);
-    expect(res.deletedGoogleCount).toBe(4);
-    expect(batchDeleteSpy).toHaveBeenCalledTimes(1);
-
-    const deletedIds = new Set(batchDeleteSpy.mock.calls[0][0]);
-    expect(deletedIds).toEqual(
-      new Set([
-        'gcal_wrong_time',
-        'gcal_stray_in_window',
-        'gcal_allday_in_window',
-        'gcal_stray_from_todo',
-      ])
-    );
-
-    const activeSynced = res.finalTodos.filter((t) => !t.isDeleted);
+    expect(res.deletedGoogleCount).toBe(0);
+    expect(batchDeleteSpy).not.toHaveBeenCalled();
+    expect(res.finalTodos.find(t => t.id === 900)?.isDeleted).toBeFalsy();
+    const activeSynced = res.finalTodos.filter(t => !t.isDeleted && t.backlogPlanId === plan.id);
     expect(activeSynced).toHaveLength(6);
     expect(activeSynced.every((t) => t.calendarSynced && Boolean(t.calendarEventId))).toBe(true);
   });
@@ -1145,6 +1135,129 @@ describe('syncRoadmap', () => {
         backlogTaskSubtype: 'mid',
       }),
     ).toBe('mid');
+  });
+
+  it('deduplicates rebuilt plan todos against completed tasks without cross-subject or subtype collisions', () => {
+    const completed: Todo[] = [
+      {
+        id: 'old_phy_l1',
+        text: 'Thermodynamics — Lecture 1',
+        completed: true,
+        xpReward: 90,
+        type: 'Lecture',
+        subject: 'Physics',
+        chapter: 'Thermodynamics',
+        backlogChapterId: 'old_ch_phy_thermo',
+        backlogTaskType: 'lecture',
+        lectureNumber: 1,
+        isBacklogTask: true,
+        backlogPlanId: 'plan_old',
+      },
+      {
+        id: 'old_phy_mid',
+        text: 'Thermodynamics Practice (15 Questions)',
+        completed: true,
+        xpReward: 100,
+        type: 'Practice',
+        subject: 'Physics',
+        chapter: 'Thermodynamics',
+        backlogChapterId: 'old_ch_phy_thermo',
+        backlogTaskType: 'practice',
+        backlogTaskSubtype: 'mid',
+        isBacklogTask: true,
+        backlogPlanId: 'plan_old',
+      },
+      {
+        id: 'old_deleted',
+        text: 'Thermodynamics — Lecture 2',
+        completed: true,
+        isDeleted: true,
+        xpReward: 90,
+        type: 'Lecture',
+        subject: 'Physics',
+        chapter: 'Thermodynamics',
+        backlogChapterId: 'old_ch_phy_thermo',
+        backlogTaskType: 'lecture',
+        lectureNumber: 2,
+        isBacklogTask: true,
+        backlogPlanId: 'plan_old',
+      },
+    ];
+    const incoming: Todo[] = [
+      {
+        id: 'new_phy_l1',
+        text: 'Thermodynamics — Lecture 1',
+        completed: false,
+        xpReward: 90,
+        type: 'Lecture',
+        subject: 'Physics',
+        chapter: 'Thermodynamics',
+        backlogChapterId: 'new_ch_phy_thermo',
+        backlogTaskType: 'lecture',
+        lectureNumber: 1,
+        isBacklogTask: true,
+        backlogPlanId: 'plan_new',
+      },
+      {
+        id: 'new_phy_l2',
+        text: 'Thermodynamics — Lecture 2',
+        completed: false,
+        xpReward: 90,
+        type: 'Lecture',
+        subject: 'Physics',
+        chapter: 'Thermodynamics',
+        backlogChapterId: 'new_ch_phy_thermo',
+        backlogTaskType: 'lecture',
+        lectureNumber: 2,
+        isBacklogTask: true,
+        backlogPlanId: 'plan_new',
+      },
+      {
+        id: 'new_chem_l1',
+        text: 'Thermodynamics — Lecture 1',
+        completed: false,
+        xpReward: 90,
+        type: 'Lecture',
+        subject: 'Chemistry',
+        chapter: 'Thermodynamics',
+        backlogChapterId: 'new_ch_chem_thermo',
+        backlogTaskType: 'lecture',
+        lectureNumber: 1,
+        isBacklogTask: true,
+        backlogPlanId: 'plan_new',
+      },
+      {
+        id: 'new_phy_mid',
+        text: 'Thermodynamics Practice (15 Questions)',
+        completed: false,
+        xpReward: 100,
+        type: 'Practice',
+        subject: 'Physics',
+        chapter: 'Thermodynamics',
+        backlogChapterId: 'new_ch_phy_thermo',
+        backlogTaskType: 'practice',
+        backlogTaskSubtype: 'mid',
+        isBacklogTask: true,
+        backlogPlanId: 'plan_new',
+      },
+      {
+        id: 'new_phy_final',
+        text: 'Thermodynamics Mastery Practice (30 Questions)',
+        completed: false,
+        xpReward: 150,
+        type: 'Practice',
+        subject: 'Physics',
+        chapter: 'Thermodynamics',
+        backlogChapterId: 'new_ch_phy_thermo',
+        backlogTaskType: 'practice',
+        backlogTaskSubtype: 'final',
+        isBacklogTask: true,
+        backlogPlanId: 'plan_new',
+      },
+    ];
+
+    const kept = filterCompletedBacklogDuplicates(incoming, completed);
+    expect(kept.map((t) => t.id)).toEqual(['new_phy_l2', 'new_chem_l1', 'new_phy_final']);
   });
 });
 

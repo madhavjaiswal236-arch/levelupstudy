@@ -46,7 +46,7 @@ export interface BacklogPlanSettings {
   studyBlockEnd?: string;   // e.g. "22:00"
 }
 
-export type FeasibilityStatus = "COMFORTABLE" | "ON_TRACK" | "TIGHT" | "AT_RISK" | "IMPOSSIBLE";
+export type FeasibilityStatus = "EMPTY" | "INCOMPLETE" | "COMFORTABLE" | "ON_TRACK" | "TIGHT" | "AT_RISK" | "IMPOSSIBLE";
 
 export interface BacklogPlanMetrics {
   totalLectures: number;
@@ -66,6 +66,10 @@ export interface BacklogPlanMetrics {
   projectedCompletionDate: string;
   bufferDaysRemaining: number;
   healthScore: number;
+  taskCount?: number;
+  unscheduledTaskIds?: string[];
+  unscheduledReason?: "CAPACITY" | "HORIZON" | "INPUT_LIMIT";
+  spareMinutes?: number;
 }
 
 export interface RoadmapTask {

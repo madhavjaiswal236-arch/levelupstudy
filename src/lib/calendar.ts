@@ -1,3 +1,19 @@
+import { profileSessionKey } from "./utils";
+type EventOwner = { id: string | number; backlogPlanId?: string };
+export function isOwnedCalendarEvent(event: any, owner?: EventOwner) {
+  const meta = event?.extendedProperties?.private;
+  return Boolean(owner && owner.id != null && event?.id && event.status !== "cancelled" &&
+    event.eventType !== "birthday" && isLevelUpManagedEvent(event) &&
+    meta?.levelupTaskId === String(owner.id) && (meta.levelupPlanId || "") === (owner.backlogPlanId || ""));
+}
+
+async function verifyEvent(calendarId: string, eventId: string, owner?: EventOwner) {
+  if (!owner || !eventId || eventId.startsWith("local-")) return false;
+  const res = await fetchGoogleApi(buildStudyCalendarEventsUrl(calendarId, "/" + encodeURIComponent(eventId)), "GET");
+  if (!res.ok) return false;
+  const event = await res.json();
+  return event.id === eventId && isOwnedCalendarEvent(event, owner);
+}
 import { getAccessToken, refreshGoogleToken, invalidateOAuthToken } from './firebase';
 import { getActiveStudyBlock, calculateNextAvailableStudySlot, formatLocalISO } from './studyBlock';
 
@@ -212,15 +228,21 @@ export async function getOrCreateStudyCalendarId(): Promise<string> {
 
       const listData = await listRes.json();
       const items: any[] = Array.isArray(listData?.items) ? listData.items : [];
-      const existing = items.find(
-        (cal) =>
-          cal &&
-          !cal.deleted &&
-          !cal.primary &&
-          typeof cal.id === 'string' &&
-          typeof cal.summary === 'string' &&
-          cal.summary.trim().toLowerCase() === LEVELUP_CALENDAR_SUMMARY.toLowerCase()
-      );
+      const key = profileSessionKey("calendar");
+      const savedId = localStorage.getItem(key);
+      const writable = items.filter(cal => cal?.id && !cal.deleted && !cal.primary && cal.accessRole === "owner");
+      let existing = writable.find(cal => cal.id === savedId);
+      if (!existing && savedId) throw new Error("Saved study calendar is unavailable. Check the connected Google account.");
+      if (!existing) {
+        const legacy = writable.filter(cal => cal.summary === LEVELUP_CALENDAR_SUMMARY && cal.description === LEVELUP_CALENDAR_DESCRIPTION);
+        for (const cal of legacy) {
+          if (typeof window !== "undefined" && window.confirm?.("Reconnect the existing LevelUp Study calendar (" + cal.id + ")? Cancel to skip this calendar.")) {
+            existing = cal;
+            localStorage.setItem(key, cal.id);
+            break;
+          }
+        }
+      }
 
       if (existing?.id) {
         cachedStudyCalendarId = existing.id;
@@ -249,6 +271,7 @@ export async function getOrCreateStudyCalendarId(): Promise<string> {
         throw new Error(`Google Calendar did not return an ID for "${LEVELUP_CALENDAR_SUMMARY}".`);
       }
 
+      localStorage.setItem(key, created.id);
       cachedStudyCalendarId = created.id;
       cachedStudyCalendarTokenPrefix = tokenPrefix;
       return created.id as string;
@@ -272,7 +295,7 @@ export async function createCalendarEvent(
   todos: any[] = [],
   specificStartTime?: Date,
   specificEndTime?: Date,
-  taskId?: string | number
+  taskId?: string | number, planId?: string
 ) {
   const token = await getValidToken();
 
@@ -302,6 +325,7 @@ export async function createCalendarEvent(
       block.start,
       block.end
     );
+    if (!slot) return null;
     startTime = new Date(slot.startTime);
     endTime = new Date(slot.endTime);
   }
@@ -348,6 +372,7 @@ export async function createCalendarEvent(
     extendedProperties: {
       private: {
         levelupManaged: 'true',
+        ...(planId ? { levelupPlanId: planId } : {}),
         ...(taskId !== undefined ? { levelupTaskId: String(taskId) } : {}),
       },
     },
@@ -373,7 +398,7 @@ export async function createCalendarEvent(
       const existingEvents = await fetchGoogleCalendarEvents(windowStart, windowEnd);
       const normTitle = title.trim().toLowerCase().replace(/^\[done\]\s*/i, "");
       const duplicate = existingEvents.find((e: any) => {
-        if (!e.start?.dateTime) return false;
+        if (taskId == null || !isOwnedCalendarEvent(e, { id: taskId, backlogPlanId: planId }) || !e.start?.dateTime) return false;
         const eSummaryNorm = (e.summary || "").trim().toLowerCase().replace(/^\[done\]\s*/i, "");
         const eStart = new Date(e.start.dateTime).getTime();
         const diffMs = Math.abs(eStart - safeStart.getTime());
@@ -383,7 +408,7 @@ export async function createCalendarEvent(
         );
       });
       if (duplicate && duplicate.id) {
-        await updateCalendarEventTime(duplicate.id, safeStart, safeEnd, title, colorId);
+        if (!await updateCalendarEventTime(duplicate.id, safeStart, safeEnd, title, colorId, { id: taskId!, backlogPlanId: planId })) return null;
         return { ...duplicate, hasConflict, startTime: formatLocalISO(safeStart), endTime: formatLocalISO(safeEnd) };
       }
     } catch (checkErr) {
@@ -400,7 +425,7 @@ export async function createCalendarEvent(
       }
       if (res.status === 404 && !isRetry) {
         resetStudyCalendarCache();
-        return createCalendarEvent(title, durationMinutes, type, true, todos, safeStart, safeEnd, taskId);
+        return createCalendarEvent(title, durationMinutes, type, true, todos, safeStart, safeEnd, taskId, planId);
       }
       throw new Error(`Google Calendar API error: ${res.status} ${errorText}`);
     }
@@ -418,7 +443,7 @@ export async function createCalendarEventDirect(
   endTime: Date,
   type: string = 'Lecture',
   isCompleted: boolean = false,
-  taskId?: string | number
+  taskId?: string | number, planId?: string
 ): Promise<{ id: string; startTime: string; endTime: string } | null> {
   const token = await getValidToken();
   if (!token) return null;
@@ -463,6 +488,7 @@ export async function createCalendarEventDirect(
     extendedProperties: {
       private: {
         levelupManaged: 'true',
+        ...(planId ? { levelupPlanId: planId } : {}),
         ...(taskId !== undefined ? { levelupTaskId: String(taskId) } : {}),
       },
     },
@@ -528,13 +554,14 @@ export async function checkCalendarConflicts(startTime: Date, endTime: Date): Pr
   }
 }
 
-export async function markCalendarEventCompleted(eventId: string, isCompleted: boolean, title: string): Promise<boolean> {
+export async function markCalendarEventCompleted(eventId: string, isCompleted: boolean, title: string, owner?: EventOwner): Promise<boolean> {
   if (!eventId || eventId.startsWith('local-')) return false;
   const token = await getValidToken();
   if (!token) return false;
 
   try {
     const calendarId = await getOrCreateStudyCalendarId();
+    if (!await verifyEvent(calendarId, eventId, owner)) return false;
     const updatedTitle = isCompleted ? `[Done] ${title}` : title.replace(/^\[Done\]\s*/, '');
     const res = await fetchGoogleApi(
       buildStudyCalendarEventsUrl(calendarId, `/${encodeURIComponent(eventId)}`),
@@ -549,13 +576,14 @@ export async function markCalendarEventCompleted(eventId: string, isCompleted: b
   }
 }
 
-export async function deleteCalendarEvent(eventId: string): Promise<boolean> {
+export async function deleteCalendarEvent(eventId: string, owner?: EventOwner): Promise<boolean> {
   if (!eventId || eventId.startsWith('local-')) return false;
   const token = await getValidToken();
   if (!token) return false;
 
   try {
     const calendarId = await getOrCreateStudyCalendarId();
+    if (!await verifyEvent(calendarId, eventId, owner)) return false;
     const res = await fetchGoogleApi(
       buildStudyCalendarEventsUrl(calendarId, `/${encodeURIComponent(eventId)}`),
       'DELETE'
@@ -576,50 +604,16 @@ export async function deleteCalendarEvent(eventId: string): Promise<boolean> {
   }
 }
 
-export async function batchDeleteCalendarEvents(eventIds: (string | undefined | null)[]): Promise<number> {
-  const validIds = Array.from(new Set(eventIds.filter((id): id is string => Boolean(id && !id.startsWith('local-')))));
-  if (validIds.length === 0) return 0;
-
-  const token = await getValidToken();
-  if (!token) return 0;
-
-  // Ensure secondary calendar ID is resolved once before concurrent deletes
-  await getOrCreateStudyCalendarId();
-
-  let deletedCount = 0;
-  const failedIds: string[] = [];
-  const concurrency = 2;
-
-  for (let i = 0; i < validIds.length; i += concurrency) {
-    const chunk = validIds.slice(i, i + concurrency);
-    const results = await Promise.allSettled(chunk.map((id) => deleteCalendarEvent(id)));
-    results.forEach((r, idx) => {
-      if (r.status === 'fulfilled' && r.value) {
-        deletedCount++;
-      } else {
-        failedIds.push(chunk[idx]);
-      }
-    });
-    if (i + concurrency < validIds.length) {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
+export async function batchDeleteCalendarEvents(ids: (string | undefined | null)[], owners: (EventOwner & {calendarEventId?: string})[] = []) {
+  let removed = 0;
+  for (const id of new Set(ids)) {
+    if (id && await deleteCalendarEvent(id, owners.find(t => t.calendarEventId === id))) removed++;
   }
-
-  // Sequential retry pass for any rate-limited deletes
-  if (failedIds.length > 0) {
-    await new Promise((resolve) => setTimeout(resolve, 900));
-    for (const id of failedIds) {
-      const ok = await deleteCalendarEvent(id);
-      if (ok) deletedCount++;
-      await new Promise((resolve) => setTimeout(resolve, 220));
-    }
-  }
-
-  return deletedCount;
+  return removed;
 }
 
 export async function rescheduleCalendarEvents(
-  eventsToReschedule: { eventId: string; startTime: Date; endTime: Date }[]
+  eventsToReschedule: { eventId: string; startTime: Date; endTime: Date; owner?: EventOwner }[]
 ) {
   const token = await getValidToken();
   if (!token) return false;
@@ -634,6 +628,7 @@ export async function rescheduleCalendarEvents(
         continue;
       }
 
+      if (!await verifyEvent(calendarId, evt.eventId, evt.owner)) { allOk = false; continue; }
       const patchBody = {
         start: {
           dateTime: evt.startTime.toISOString(),
@@ -740,7 +735,7 @@ export async function updateCalendarEventTime(
   startTime?: Date,
   endTime?: Date,
   summary?: string,
-  colorId?: string
+  colorId?: string, owner?: EventOwner
 ): Promise<boolean> {
   if (!eventId || eventId.startsWith('local-')) return false;
   const token = await getValidToken();
@@ -754,6 +749,7 @@ export async function updateCalendarEventTime(
 
   try {
     const calendarId = await getOrCreateStudyCalendarId();
+    if (!await verifyEvent(calendarId, eventId, owner)) return false;
     const res = await fetchGoogleApi(
       buildStudyCalendarEventsUrl(calendarId, `/${encodeURIComponent(eventId)}`),
       'PATCH',

@@ -152,31 +152,32 @@ describe("Study Block Scheduling Math", () => {
   });
 
   it("handles NaN durationMinutes cleanly in calculateNextAvailableStudySlot", () => {
-    const slot = calculateNextAvailableStudySlot("2026-12-10", NaN, [], "08:00", "20:00");
-    expect(slot.startTime).toMatch(/^2026-12-10T\d{2}:\d{2}:00$/);
-    expect(slot.endTime).toMatch(/^2026-12-10T\d{2}:\d{2}:00$/);
+    const slot = calculateNextAvailableStudySlot("2099-12-10", NaN, [], "08:00", "20:00");
+    expect(slot.startTime).toMatch(/^2099-12-10T\d{2}:\d{2}:00$/);
+    expect(slot.endTime).toMatch(/^2099-12-10T\d{2}:\d{2}:00$/);
     expect(new Date(slot.endTime).getTime()).toBeGreaterThan(new Date(slot.startTime).getTime());
   });
 
   it("never schedules before studyBlockStart and avoids overlapping sequential tasks in realignTasksToStudyBlock", () => {
     const tasks: Todo[] = [
-      { id: "1", text: "A", completed: false, xpReward: 100, type: "Lecture", durationMinutes: 120, dateScheduled: "2026-12-10" },
-      { id: "2", text: "B", completed: false, xpReward: 100, type: "Lecture", durationMinutes: 90, dateScheduled: "2026-12-10" },
+      { id: "1", text: "A", completed: false, xpReward: 100, type: "Lecture", durationMinutes: 120, dateScheduled: "2099-12-10" },
+      { id: "2", text: "B", completed: false, xpReward: 100, type: "Lecture", durationMinutes: 90, dateScheduled: "2099-12-10" },
     ];
     const aligned = realignTasksToStudyBlock(tasks, "09:00", "17:00");
     const t1Start = new Date(aligned[0].startTime!).getTime();
     const t1End = new Date(aligned[0].endTime!).getTime();
     const t2Start = new Date(aligned[1].startTime!).getTime();
-    expect(aligned[0].startTime).toBe("2026-12-10T09:00:00");
+    expect(aligned[0].startTime).toBe("2099-12-10T09:00:00");
     expect(t2Start).toBeGreaterThanOrEqual(t1End);
     expect(t1End - t1Start).toBe(120 * 60_000);
 
     // Oversized single task in narrow 1h block must NOT go earlier than block start
     const oversized: Todo[] = [
-      { id: "3", text: "Big", completed: false, xpReward: 100, type: "Lecture", durationMinutes: 180, dateScheduled: "2026-12-10" },
+      { id: "3", text: "Big", completed: false, xpReward: 100, type: "Lecture", durationMinutes: 180, dateScheduled: "2099-12-10" },
     ];
     const alignedOversized = realignTasksToStudyBlock(oversized, "09:00", "10:00");
-    expect(alignedOversized[0].startTime).toBe("2026-12-10T09:00:00");
+    expect(alignedOversized[0].startTime).toBeUndefined();
+    expect(alignedOversized[0].durationMinutes).toBe(180);
   });
 });
 
@@ -199,7 +200,7 @@ describe("Backlog Engine Conservation & Edge Cases", () => {
       bufferDays: 2,
     });
     expect(metrics.totalWorkloadMinutes).toBe(0);
-    expect(metrics.feasibilityStatus).toBe("COMFORTABLE");
+    expect(metrics.feasibilityStatus).toBe("EMPTY");
     expect(metrics.feasibilityRatio).toBe(0);
     expect(metrics.projectedCompletionDate).toBe("2026-12-01");
   });
@@ -417,11 +418,11 @@ describe("Tracker 360 Full Roadmap Sync Integrity", () => {
       syncOptions: { batchSize: 1, batchDelayMs: 0, retryDelayMs: 0 },
     });
 
-    expect(res.deletedPendingCount).toBe(2);
-    expect(deletedGoogleIds).toContain("gcal_old_pending");
+    expect(res.deletedPendingCount).toBe(0);
+    expect(deletedGoogleIds).toEqual([]);
 
     const activePending = res.finalPendingTasks.filter((t) => !t.isDeleted);
-    expect(activePending.map((t) => t.id)).toEqual(["pend_future_outside"]);
+    expect(activePending).toEqual(pendingTasks);
   });
 
   it("keeps Mid-Chapter Practice and Mastery Practice completion states distinct and preserves concurrent sync edits", () => {

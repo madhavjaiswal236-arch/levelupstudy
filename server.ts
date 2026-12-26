@@ -114,11 +114,6 @@ for (const key of jsonCandidateEnvKeys) {
     registerOAuthJson(val);
   }
 }
-for (const val of Object.values(process.env)) {
-  if (typeof val === 'string' && val.trim().startsWith('{') && val.includes('client_secret')) {
-    registerOAuthJson(val);
-  }
-}
 
 // 3. Load plain secret / client ID environment variables (preferring TARGET_CLIENT_ID)
 const envClientId = (process.env.GOOGLE_CLIENT_ID || process.env.VITE_GOOGLE_CLIENT_ID || '').trim();
@@ -227,7 +222,11 @@ googleAuthRouter.get('/config', (req: express.Request, res: express.Response) =>
 });
 
 function getCookieSecretMaterial(activeClient: OAuthClientRecord): string {
-  return (process.env.SESSION_SECRET || activeClient.clientSecret).trim();
+  const secret = process.env.SESSION_SECRET?.trim();
+  if (process.env.NODE_ENV === 'production' && (!secret || secret.length < 32 || secret === activeClient.clientSecret)) {
+    throw new Error("Configure an independent SESSION_SECRET (at least 32 characters).");
+  }
+  return secret || activeClient.clientSecret.trim();
 }
 
 function getIsSecureRequest(req: express.Request): boolean {
@@ -399,7 +398,7 @@ app.use('/api', (req, res, next) => {
   }
   return next();
 });
-app.use(express.json({ limit: '512kb' }));
+app.use(express.json({ limit: '512kb', type: ['application/json', 'application/*+json'] }));
 app.use('/api', (req, res, next) => {
   if (
     req.method === 'POST' &&
@@ -640,6 +639,12 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 
 async function startServer() {
   // Vite development middleware vs Static file server
+  for (const page of ["home", "privacy", "terms"]) {
+    app.get("/" + page, (_req, res) => {
+      const base = process.env.NODE_ENV === "production" ? "dist" : "public";
+      res.sendFile(path.join(process.cwd(), base, page + ".html"));
+    });
+  }
   if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

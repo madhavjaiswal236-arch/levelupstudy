@@ -39,7 +39,7 @@ const safeFormatDate = (val: any, formatStr: string, fallback: string = 'Not sch
 const Profile = React.memo(function Profile() {
   const { 
     playerName = "Player", setPlayerName, xp = 0, level = 1, streakDays = 0, syllabus = {}, todos = [], setTodos, 
-    pendingTasks = [], setPendingTasks, firebaseUser, setFirebaseUser, hasToken, setHasToken, 
+    pendingTasks = [], setPendingTasks, firebaseUser, hasToken, setHasToken,
     resetApp, logoutUser, equippedTitle = "", setEquippedTitle, equippedAura = "", setEquippedAura, history = [], questionsSolved = 0,
     notificationSettings, setNotificationSettings, forceFetchAndRestoreFromCloud, saveStateToCloudNow, backlogPlan,
     totalXpGoal = 800000, targetExam
@@ -67,10 +67,10 @@ const Profile = React.memo(function Profile() {
   const stats = useMemo(() => {
     const safeTodos = Array.isArray(todos) ? todos : [];
     const safeHistory = Array.isArray(history) ? history : [];
-    
+
     const totalCompleted = safeTodos.filter(t => Boolean(t?.completed)).length + 
       safeHistory.reduce((sum, entry) => sum + (Array.isArray(entry?.completedTasks) ? entry.completedTasks.length : 0), 0);
-    
+
     const currentH = new Date().getHours();
     const isNowEarly = currentH >= 4 && currentH < 9;
 
@@ -175,18 +175,19 @@ const Profile = React.memo(function Profile() {
  const startResetTimer = () => {
  if (!canTriggerReset || resetIntervalRef.current) return;
  setResetProgress(0);
+ const startedAt = Date.now();
  resetIntervalRef.current = setInterval(() => {
- setResetProgress(prev => {
- if (prev >= 100) {
- if (resetIntervalRef.current) {
- clearInterval(resetIntervalRef.current);
- resetIntervalRef.current = null;
- }
- resetApp();
- return 100;
- }
- return prev + 0.5; // 20s total -> 200 ticks * 100ms
- });
+   const progress = Math.min(100, (Date.now() - startedAt) / 200);
+   setResetProgress(progress);
+   if (progress < 100) return;
+   clearInterval(resetIntervalRef.current!);
+   resetIntervalRef.current = null;
+   void resetApp().then(ok => {
+     if (!ok) {
+       setResetProgress(0);
+       showToast("Reset incomplete. Reconnect and retry deletion from this profile.", "error");
+     }
+   });
  }, 100);
  };
 
@@ -209,7 +210,7 @@ const Profile = React.memo(function Profile() {
 
  useEffect(() => {
  const timer = setInterval(() => setCurrentTimeDate(new Date()), 60000);
- 
+
  const handleCalendarScroll = () => {
  const tryScroll = (attempts = 0) => {
  const el = document.getElementById('profile-calendar-integration');
@@ -226,7 +227,7 @@ const Profile = React.memo(function Profile() {
  };
  tryScroll();
  };
- 
+
  window.addEventListener('shortcut:calendar-profile', handleCalendarScroll);
  return () => {
  clearInterval(timer);
@@ -239,7 +240,6 @@ const Profile = React.memo(function Profile() {
  try {
  const result = await googleSignIn();
  if (result) {
- setFirebaseUser(result.user);
  const activeToken = result.accessToken || (await getAccessToken());
  setHasToken(Boolean(activeToken));
  showToast("Signed in with Google!", "success");
@@ -258,7 +258,7 @@ const Profile = React.memo(function Profile() {
  };
 
   const [syncedTasks, setSyncedTasks] = useState<(Todo & { previewStart?: Date, previewEnd?: Date })[]>([]);
-  
+
   useEffect(() => {
     const tasks = Array.isArray(todos) ? todos.filter((t) => !t.isDeleted) : [];
     setSyncedTasks(tasks.map(t => ({
@@ -373,6 +373,7 @@ const Profile = React.memo(function Profile() {
           pendingTasks: pendingTasksRef.current,
           hasGoogleAuth: Boolean(token),
         });
+        if (result.abortedDueToFetchError) throw new Error(result.fetchError);
         const mergedFinalTodos = mergeSyncedTodosWithLatest(
           todosRef.current,
           result.finalTodos,
@@ -393,11 +394,6 @@ const Profile = React.memo(function Profile() {
 
         if (!token) {
           showToast("Schedule synced strictly to your roadmap locally!", "success");
-        } else if (result.abortedDueToFetchError) {
-          showToast(
-            result.fetchError || "Synced locally, but Google Calendar could not be reached. Please reconnect or retry.",
-            "error"
-          );
         } else if (result.failedGoogleCount > 0) {
           showToast(`Synced ${result.createdGoogleCount + result.keptGoogleCount}/${result.roadmapTaskCount} events (${result.failedGoogleCount} rate-limited — click Sync again to finish).`, "error");
         } else {
@@ -441,6 +437,7 @@ const Profile = React.memo(function Profile() {
       const eventsToUpdate = syncedTasks
         .filter((t) => !t.isDeleted && t.calendarEventId && !t.calendarEventId.startsWith('local-') && t.previewStart && t.previewEnd)
         .map((t) => ({
+              owner: t,
           eventId: t.calendarEventId!,
           startTime: t.previewStart!,
           endTime: t.previewEnd!,
@@ -464,7 +461,7 @@ const Profile = React.memo(function Profile() {
               t.previewEnd!,
               t.type || 'Lecture',
               Boolean(t.completed),
-              t.id,
+              t.id, t.backlogPlanId,
             );
             if (result?.id && !result.id.startsWith('local-')) {
               const index = newTodos.findIndex((td) => td.id === t.id);
@@ -499,7 +496,7 @@ const Profile = React.memo(function Profile() {
                 t.previewEnd!,
                 t.type || 'Lecture',
                 Boolean(t.completed),
-                t.id,
+                t.id, t.backlogPlanId,
               );
               if (result?.id && !result.id.startsWith('local-')) {
                 const index = newTodos.findIndex((td) => td.id === t.id);
@@ -536,72 +533,7 @@ const Profile = React.memo(function Profile() {
         return;
       }
 
-      // Clear conflicting tasks during scheduled lectures with tombstones so cloud sync preserves deletions
-      const isLecture = (t: any) => {
-        const text = (t.text || "").toLowerCase();
-        const type = (t.type || "").toLowerCase();
-        const backlogType = (t.backlogTaskType || "").toLowerCase();
-        return (
-          type === "lecture" ||
-          backlogType === "lecture" ||
-          t.lectureNumber !== undefined ||
-          /lecture|lec\s*\d+|class|session/i.test(text)
-        );
-      };
-
-      const scheduledLectures = newTodos.filter((t) => !t.isDeleted && t.startTime && t.endTime && isLecture(t));
-      const conflictingIdsToDelete = new Set<string | number>();
-      const gcalIdsToDelete: string[] = [];
-      for (const l of scheduledLectures) {
-        if (conflictingIdsToDelete.has(l.id)) continue;
-        const lStart = new Date(l.startTime!).getTime();
-        const lEnd = new Date(l.endTime!).getTime();
-        newTodos.forEach((t) => {
-          if (t.id === l.id || t.isDeleted || conflictingIdsToDelete.has(t.id) || !t.startTime || !t.endTime) return;
-          const tStart = new Date(t.startTime).getTime();
-          const tEnd = new Date(t.endTime).getTime();
-          if (tStart < lEnd && tEnd > lStart) {
-            if (isLecture(t) && (Math.abs(tStart - lStart) > 60_000 || Math.abs(tEnd - lEnd) > 60_000)) {
-              return;
-            }
-            conflictingIdsToDelete.add(t.id);
-            if (t.calendarEventId && !t.calendarEventId.startsWith("local-")) {
-              gcalIdsToDelete.push(t.calendarEventId);
-            }
-          }
-        });
-      }
-
-      if (gcalIdsToDelete.length > 0 && token) {
-        batchDeleteCalendarEvents(gcalIdsToDelete).catch(console.error);
-      }
-
-      const nowMs = Date.now();
-      const seenIds = new Set<string | number>();
-      const seenSlots = new Set<string>();
-      const tombstonedTodos: Todo[] = [];
-
-      newTodos.forEach((t) => {
-        if (t.isDeleted) {
-          tombstonedTodos.push(t);
-          return;
-        }
-        if (conflictingIdsToDelete.has(t.id) || seenIds.has(t.id)) {
-          tombstonedTodos.push({ ...t, isDeleted: true, deletedAt: nowMs, updatedAt: nowMs });
-          return;
-        }
-        seenIds.add(t.id);
-        if (t.startTime && t.text) {
-          const slotKey = `${(t.subject || "").toLowerCase()}_${t.text.trim().toLowerCase()}_${Math.round(new Date(t.startTime).getTime() / (15 * 60 * 1000))}`;
-          if (seenSlots.has(slotKey)) {
-            tombstonedTodos.push({ ...t, isDeleted: true, deletedAt: nowMs, updatedAt: nowMs });
-            return;
-          }
-          seenSlots.add(slotKey);
-        }
-        tombstonedTodos.push(t);
-      });
-
+        const tombstonedTodos = newTodos;
       const mergedFallbackTodos = mergeSyncedTodosWithLatest(
         todosRef.current,
         tombstonedTodos,
@@ -649,9 +581,9 @@ const Profile = React.memo(function Profile() {
     activeSubjects.forEach(sub => {
       const chapters = (syllabus as any)[sub];
       if (!Array.isArray(chapters)) return;
-      
+
       const activeChapters = chapters.filter(c => c && (Number(c.pyq || 0) > 0 || Number(c.accuracy || 0) > 0 || Number(c.lectures || 0) > 0));
-      
+
       activeChapters.forEach(chap => {
         const pyq = Number(chap?.pyq || 0);
         const acc = Number(chap?.accuracy || 0);
@@ -665,12 +597,12 @@ const Profile = React.memo(function Profile() {
         });
       });
     });
-    
+
     // If no data, provide some empty state or placeholders
     if (data.length === 0) {
       return activeSubjects.map((sub) => ({ subject: sub, chapter: 'No Data Yet', score: 0 }));
     }
-    
+
     // Sort by score descending and take top 10 to avoid overcrowding
     return data.sort((a, b) => b.score - a.score).slice(0, 10);
   }, [syllabus, activeSubjects]);
@@ -1089,7 +1021,7 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
  {badges.map((b) => {
  const isEquipped = equippedTitle === b.rewardTitle;
  const isAuraEquipped = b.auraId ? equippedAura === b.auraId : false;
- 
+
  return (
  <motion.div 
  key={b.id}
@@ -1105,7 +1037,7 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
  <LockIcon className="w-3 h-3 text-slate-500" />
  </div>
  )}
- 
+
  <div>
  {/* Badge Icon Header */}
  <div className="flex items-center gap-3 mb-3">
@@ -1117,7 +1049,7 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
  <span className="text-[10px] dark:text-slate-400 text-slate-600 font-mono block leading-none mt-0.5">{b.requirementTxt}</span>
  </div>
  </div>
- 
+
  <p className="text-xs dark:text-slate-300 text-slate-600 mb-4 font-normal leading-relaxed">{b.description}</p>
  </div>
 
@@ -1134,7 +1066,7 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
  </div>
  </div>
  )}
- 
+
  {b.unlocked ? (
  <div className="flex flex-col gap-1.5">
  {b.rewardTitle && (
@@ -1157,7 +1089,7 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
  {isEquipped ? '✓ Equipped' : 'Equip Title'}
  </Button>
  )}
- 
+
  {b.auraId && (
  <Button 
  size="sm"
@@ -1205,7 +1137,7 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
  <div className="flex flex-col md:flex-row items-start md:items-center justify-between p-4 bg-rose-500/10 dark:bg-rose-950/20 rounded-xl border border-rose-500/30 dark:border-rose-900/50 gap-4">
  <div className="space-y-2 flex-1">
  <h3 className="dark:text-rose-100 text-rose-800 font-bold tracking-wide">Factory Reset Profile</h3>
- <p className="text-sm dark:text-rose-400 text-rose-700">Purges all local state, history, syllabus progress, and starts completely fresh as a Level 1 user. Type DELETE below, then press and hold for 20 seconds.</p>
+ <p className="text-sm dark:text-rose-400 text-rose-700">Deletes this profile’s data and, when signed in, the account and its cloud record. Other profiles and Google Calendar events stay intact. Type DELETE below, then press and hold for 20 seconds.</p>
  <Input
    value={resetConfirmText}
    onChange={(e) => setResetConfirmText(e.target.value)}

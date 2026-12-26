@@ -1,3 +1,4 @@
+import { profileSessionKey } from "@/lib/utils";
 import { useEffect, useRef } from 'react';
 import { NotificationSettings, Todo } from '../context/AppContext';
 import {
@@ -45,7 +46,7 @@ export function useNotificationScheduler({
       const currentHour = currentDate.getHours();
 
       // 1. Motivational Notifications
-      if (settings.motivationalAlerts) {
+      if (settings.motivationalAlerts && currentHour >= 7 && currentHour < 22 && localStorage.getItem("focusModeActive") !== "true") {
         let minIntervalMs = 25 * 60 * 1000; // default 'high' (25 mins)
         if (settings.frequency === 'balanced') {
           minIntervalMs = 50 * 60 * 1000;
@@ -55,22 +56,22 @@ export function useNotificationScheduler({
 
         if (now - lastMotivationRef.current >= minIntervalMs) {
           lastMotivationRef.current = now;
-          triggerMotivationNotification();
+          triggerMotivationNotification(settings.soundEnabled);
         }
       }
 
       // 2. Task Reminders - strictly for today's active tasks
-      if (settings.taskReminders) {
+      if (settings.taskReminders && currentHour >= 7 && currentHour < 22) {
         const todayStr = getLocalDateString();
         const pending = currentTodos.filter(
-          t => !t.completed && !t.isDeleted && isCurrentDayTask(t, todayStr)
+          t => !(settings.studyBlockReminders && t.startTime) && !t.completed && !t.isDeleted && isCurrentDayTask(t, todayStr)
         );
         const taskReminderIntervalMs = settings.frequency === 'high' ? 20 * 60 * 1000 : 45 * 60 * 1000;
 
         if (pending.length > 0 && now - lastTaskReminderRef.current >= taskReminderIntervalMs) {
           const urgentTask = pending.find(t => t.priority === 'High') || pending[0];
           lastTaskReminderRef.current = now;
-          triggerTaskReminder(urgentTask.text, pending.length);
+          triggerTaskReminder(urgentTask.text, pending.length, settings.soundEnabled);
         }
       }
 
@@ -105,7 +106,7 @@ export function useNotificationScheduler({
           if (now >= startMs - 5 * 60 * 1000 && now <= startMs + 2 * 60 * 1000) {
             if (!notifiedBlocksRef.current.has(`${blockId}_start`)) {
               notifiedBlocksRef.current.add(`${blockId}_start`);
-              triggerStudyBlockNotification(task.subject || task.text, 'start');
+              triggerStudyBlockNotification(task.subject || task.text, 'start', settings.soundEnabled);
             }
           }
 
@@ -113,7 +114,7 @@ export function useNotificationScheduler({
           if (now >= endMs - 5 * 60 * 1000 && now <= endMs + 2 * 60 * 1000) {
             if (!notifiedBlocksRef.current.has(`${blockId}_end`)) {
               notifiedBlocksRef.current.add(`${blockId}_end`);
-              triggerStudyBlockNotification(task.subject || task.text, 'end');
+              triggerStudyBlockNotification(task.subject || task.text, 'end', settings.soundEnabled);
             }
           }
         });
@@ -121,12 +122,12 @@ export function useNotificationScheduler({
 
       // 4. Streak Protection Alerts at crucial times (2 PM, 6 PM, 9 PM, 11 PM)
       if (settings.streakProtectionAlerts) {
-        const streakAlertHours = [14, 18, 21, 23];
+        const streakAlertHours = [14, 18, 21];
         if (streakAlertHours.includes(currentHour) && hours < 0.5) {
-          const alertKey = `streak_alert_${currentDate.toDateString()}_${currentHour}`;
+          const alertKey = profileSessionKey(`streak_alert_${currentDate.toDateString()}_${currentHour}`);
           if (!notifiedBlocksRef.current.has(alertKey)) {
             notifiedBlocksRef.current.add(alertKey);
-            triggerStreakProtectionAlert(streak, hours);
+            triggerStreakProtectionAlert(streak, hours, settings.soundEnabled);
           }
         }
       }

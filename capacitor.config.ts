@@ -5,6 +5,9 @@ const config: CapacitorConfig = {
   appName: 'LevelUp Study',
   webDir: 'dist',
   plugins: {
+    FirebaseAuthentication: {
+      providers: ["google.com"],
+    },
     SplashScreen: {
       launchShowDuration: 3000,
       launchAutoHide: true,

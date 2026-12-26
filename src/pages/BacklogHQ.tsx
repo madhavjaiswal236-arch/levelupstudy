@@ -1,3 +1,4 @@
+import { canApplyRoadmap } from "@/lib/backlog/engine";
 import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -167,8 +168,8 @@ export default function BacklogHQ() {
             roadmap: rebuiltRoadmap,
             updatedAt: new Date().toISOString(),
           };
+          if (!canApplyRoadmap(activePlan)) throw new Error("Adjust the study block or workload before syncing.");
           planWasUpdated = true;
-          setBacklogPlan(activePlan);
         }
       }
 
@@ -181,7 +182,8 @@ export default function BacklogHQ() {
           hasGoogleAuth: Boolean(token),
           todayStr: currentTodayStr,
         });
-
+        if (result.abortedDueToFetchError) throw new Error(result.fetchError);
+        if (planWasUpdated && activePlan) setBacklogPlan(activePlan);
         const mergedTodos = mergeSyncedTodosWithLatest(
           todosRef.current,
           result.finalTodos,
@@ -203,13 +205,7 @@ export default function BacklogHQ() {
         });
 
         if (token) {
-          if (result.abortedDueToFetchError) {
-            showSyncStatus(
-              `Synced ${result.roadmapTaskCount} roadmap tasks across the app (${result.deletedLocalCount} extra tasks cleared), but Google Calendar sync paused: ${result.fetchError || "Unable to reach Google Calendar"}. Reconnect Google Calendar or try again.`,
-              "error",
-              9000
-            );
-          } else if (result.failedGoogleCount > 0) {
+          if (result.failedGoogleCount > 0) {
             showSyncStatus(
               `Synced ${result.roadmapTaskCount} roadmap tasks across the app (${result.createdGoogleCount} created, ${result.keptGoogleCount} matched on Google Calendar; ${result.failedGoogleCount} rate-limited — click Sync Roadmap again to finish remaining).`,
               "warning",
@@ -217,14 +213,14 @@ export default function BacklogHQ() {
             );
           } else {
             showSyncStatus(
-              `Synced all ${result.roadmapTaskCount} roadmap tasks across the app & Google Calendar (${result.createdGoogleCount} created, ${result.keptGoogleCount} matched, ${result.deletedGoogleCount} stray calendar events & ${result.deletedLocalCount} extra tasks cleared)!`,
+              `Synced all ${result.roadmapTaskCount} roadmap tasks across the app & Google Calendar (${result.createdGoogleCount} created, ${result.keptGoogleCount} matched, ${result.deletedGoogleCount} stray calendar events & unrelated work kept)!`,
               "success",
               7000
             );
           }
         } else {
           showSyncStatus(
-            `Synced all ${result.roadmapTaskCount} roadmap tasks across the app (${result.deletedLocalCount} extra tasks cleared). Connect Google Calendar to also sync online.`,
+            `Synced all ${result.roadmapTaskCount} roadmap tasks across the app (unrelated work kept). Connect Google Calendar to also sync online.`,
             "success",
             7000
           );
@@ -300,7 +296,7 @@ export default function BacklogHQ() {
             tEnd,
             t.type || "Lecture",
             Boolean(t.completed),
-            t.id,
+            t.id, t.backlogPlanId,
           );
           if (res && res.id && !res.id.startsWith("local-")) {
             syncedCount++;
@@ -475,31 +471,20 @@ export default function BacklogHQ() {
 
     const roadmap = generateRoadmap(newPlan);
     newPlan.roadmap = roadmap;
+    if (!canApplyRoadmap(newPlan)) {
+      window.alert("Not all tasks fit. Increase the study block or adjust the workload before applying this plan.");
+      return;
+    }
 
     const newTodos = generateTodosFromRoadmap(roadmap, newPlan.id);
     if (newTodos.length === 0) {
       showSyncStatus('Add at least one chapter with lectures before launching a roadmap.', 'error');
       return;
     }
+    if (backlogPlan && !window.confirm("Replace this plan’s unfinished tasks? Completed work and existing Calendar events will be kept.")) return;
     setBacklogPlan(newPlan);
-
-    const planStartDate = roadmap[0]?.date || newSettings.startDate || getLocalDateString();
-    const planEndDate = roadmap[roadmap.length - 1]?.date || planStartDate;
-
-    // Only clear previous backlog tasks — NEVER delete personal/non-backlog tasks or their Google Calendar events
     const liveTodos = todosRef.current;
-    const tasksToClear = liveTodos.filter((t) => !t.isDeleted && Boolean(t.isBacklogTask));
-
-    const calendarEventIdsToDelete = tasksToClear
-      .filter((t) => t.calendarEventId && !t.calendarEventId.startsWith("local-"))
-      .map((t) => t.calendarEventId!);
-
-    if (calendarEventIdsToDelete.length > 0) {
-      batchDeleteCalendarEvents(calendarEventIdsToDelete).catch((err) =>
-        console.warn("Background calendar cleanup failed:", err),
-      );
-    }
-
+    const tasksToClear = liveTodos.filter(t => !t.isDeleted && !t.completed && t.isBacklogTask && backlogPlan?.id && t.backlogPlanId === backlogPlan.id);
     const nowMs = Date.now();
     const tombstonedIds = new Set(tasksToClear.map((t) => String(t.id)));
     const preserved = liveTodos.filter((t) => !t.isDeleted && !tombstonedIds.has(String(t.id)));
@@ -512,11 +497,7 @@ export default function BacklogHQ() {
     }));
     const updatedTodos = [...preserved, ...newTodos, ...existingTombstones, ...newTombstones];
     const { finalPendingTasks } = prunePendingTasksForRoadmap(
-      pendingTasksRef.current,
-      planStartDate,
-      planEndDate,
-      todayStr,
-      nowMs
+      pendingTasksRef.current, backlogPlan?.id || "", nowMs, true
     );
     setTodos(updatedTodos);
     setPendingTasks(finalPendingTasks);
@@ -609,24 +590,16 @@ export default function BacklogHQ() {
   };
 
   const handleDeletePlan = () => {
-    if (window.confirm("Are you sure you want to reset and delete your Backlog Plan? This will remove all scheduled backlog tasks from your daily study plan.")) {
+    if (window.confirm("Are you sure you want to reset and delete your Backlog Plan? Only unfinished tasks in this plan will be removed locally. Calendar events will stay in Google.")) {
       // Clean up remote Google Calendar events so no orphaned events linger
       const liveTodos = todosRef.current;
-      const oldCalendarEventIds = liveTodos
-        .filter(t => t.isBacklogTask && t.calendarEventId && !t.calendarEventId.startsWith("local-"))
-        .map(t => t.calendarEventId);
-
-      if (oldCalendarEventIds.length > 0) {
-        batchDeleteCalendarEvents(oldCalendarEventIds).catch(err => console.warn("Background calendar cleanup failed:", err));
-      }
-
       setBacklogPlan(null);
       const now = Date.now();
       const updatedTodos = liveTodos.map(t =>
-        t.isBacklogTask ? { ...t, isDeleted: true, deletedAt: now, updatedAt: now } : t
+        t.isBacklogTask && backlogPlan?.id && t.backlogPlanId === backlogPlan.id && !t.completed && !t.isDeleted ? { ...t, isDeleted: true, deletedAt: now, updatedAt: now } : t
       );
       const updatedPending = pendingTasksRef.current.map(t =>
-        t.isBacklogTask ? { ...t, isDeleted: true, deletedAt: now, updatedAt: now } : t
+        t.isBacklogTask && backlogPlan?.id && t.backlogPlanId === backlogPlan.id && !t.completed && !t.isDeleted ? { ...t, isDeleted: true, deletedAt: now, updatedAt: now } : t
       );
       setTodos(updatedTodos);
       setPendingTasks(updatedPending);
@@ -684,7 +657,12 @@ export default function BacklogHQ() {
 
     const newRoadmap = generateRoadmap(updatedPlan);
     updatedPlan.roadmap = newRoadmap;
+    if (!canApplyRoadmap(updatedPlan)) {
+      window.alert("Not all tasks fit. Increase the study block or adjust the workload before applying this plan.");
+      return;
+    }
 
+    if (!window.confirm("Update this plan and replace obsolete unfinished tasks?")) return;
     setBacklogPlan(updatedPlan);
 
     if (typeof window !== "undefined") {
@@ -699,25 +677,11 @@ export default function BacklogHQ() {
       newRoadmap,
       updatedPlan.id,
       todosRef.current,
-      { todayStr, nowMs }
+      { todayStr, nowMs, removeObsolete: true }
     );
     const { finalPendingTasks } = prunePendingTasksForRoadmap(
-      pendingTasksRef.current,
-      planStartDate,
-      planEndDate,
-      todayStr,
-      nowMs
+      pendingTasksRef.current, updatedPlan.id, nowMs, false
     );
-
-    const gcalToDelete = deletedTodos
-      .filter((t) => t.deletedAt === nowMs && t.calendarEventId && !t.calendarEventId.startsWith("local-"))
-      .map((t) => t.calendarEventId!);
-    if (gcalToDelete.length > 0) {
-      batchDeleteCalendarEvents(gcalToDelete).catch((err) =>
-        console.warn("Background calendar cleanup failed:", err)
-      );
-    }
-
     setTodos(syncedTodos);
     setPendingTasks(finalPendingTasks);
     saveStateToCloudNow({ backlogPlan: updatedPlan, todos: syncedTodos, pendingTasks: finalPendingTasks });
