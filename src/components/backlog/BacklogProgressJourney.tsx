@@ -20,7 +20,6 @@ import {
 import { BacklogPlan, BacklogSubject, BacklogChapterInput } from '@/lib/backlog/types';
 import { Todo, useAppContext } from '@/context/AppContext';
 import { getLocalDateString } from '@/lib/utils';
-import { exportRoadmapToPdf } from '@/lib/backlog/exportPdf';
 
 interface BacklogProgressJourneyProps {
   plan: BacklogPlan;
@@ -279,7 +278,11 @@ export const BacklogProgressJourney: React.FC<BacklogProgressJourneyProps> = ({
           <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap self-start lg:self-auto">
             <button
               type="button"
-              onClick={() => exportRoadmapToPdf(plan, playerName || "Student", todos)}
+              onClick={() => {
+                void import('@/lib/backlog/exportPdf')
+                  .then(({ exportRoadmapToPdf }) => exportRoadmapToPdf(plan, playerName || "Student", todos))
+                  .catch((err) => console.error('Failed to export roadmap PDF:', err));
+              }}
               className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] sm:text-xs font-black transition shadow-sm flex items-center gap-1.5 cursor-pointer"
               title="Download full day-wise roadmap with checkboxes in PDF format"
             >

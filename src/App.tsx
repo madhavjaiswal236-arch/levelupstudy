@@ -68,12 +68,20 @@ const Analytics = lazy(() => import("./pages/Analytics"));
 const Syllabus = lazy(() => import("./pages/Syllabus"));
 import { HAPTIC_PATTERNS, vibrate } from "./lib/haptics";
 import { sendNotification } from "./lib/notifications";
-import { runSyncSimulations } from "./lib/sync/syncTestRunner";
+import { canUseHistoryRouting, getPathForTab, getTabFromPathname } from "./lib/routes";
 import { useNotificationScheduler } from "./hooks/useNotificationScheduler";
 import { NotificationToastContainer } from "./components/NotificationToastContainer";
 import { OfflineIndicator } from "./components/OfflineIndicator";
-import { FloatingAIMentor } from "./components/ai/FloatingAIMentor";
-import { NewUserOnboardingWizard } from "./components/onboarding/NewUserOnboardingWizard";
+const FloatingAIMentor = lazy(() =>
+  import("./components/ai/FloatingAIMentor").then((m) => ({
+    default: m.FloatingAIMentor,
+  })),
+);
+const NewUserOnboardingWizard = lazy(() =>
+  import("./components/onboarding/NewUserOnboardingWizard").then((m) => ({
+    default: m.NewUserOnboardingWizard,
+  })),
+);
 import { computeDaysRemaining } from "./lib/goalPresets";
 import { googleSignIn, getAccessToken, formatAuthError } from "./lib/firebase";
 
@@ -111,9 +119,25 @@ import { App as CapApp } from "@capacitor/app";
 
 function AppContent() {
   useCapacitorSetup();
-  // Power Saver Mode for Mobile
+  // Power Saver Mode for Mobile & Reduced Motion preference
   const [isPowerSaver, setIsPowerSaver] = useState(false);
-  const [activeTab, setActiveTab] = useState("dashboard");
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return false;
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  });
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const handleChange = (e: MediaQueryListEvent) => setPrefersReducedMotion(e.matches);
+    mq.addEventListener?.("change", handleChange);
+    return () => mq.removeEventListener?.("change", handleChange);
+  }, []);
+  const [activeTab, setActiveTab] = useState<string>(() => {
+    if (canUseHistoryRouting()) {
+      return getTabFromPathname(window.location.pathname) ?? "dashboard";
+    }
+    return "dashboard";
+  });
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const showShortcutsModalRef = useRef(false);
   useEffect(() => {
@@ -298,16 +322,18 @@ function AppContent() {
       setForceLoaded(true);
     }, 1200);
 
-    // Run Forensic Data-Safety Simulations in dev mode or deferred idle
-    if (process.env.NODE_ENV !== "production") {
+    // Run Forensic Data-Safety Simulations in dev mode only (tree-shaken from prod)
+    if (import.meta.env.DEV) {
       if (typeof window !== "undefined" && "requestIdleCallback" in window) {
         (window as any).requestIdleCallback(() => {
-          const syncTest = runSyncSimulations();
-          if (!syncTest.passed) {
-            console.warn("[Data Safety Guard] Sync simulations failed:", syncTest.results);
-          } else {
-            console.log("[Data Safety Guard] 11 Synchronization Simulations Passed.");
-          }
+          void import("./lib/sync/syncTestRunner").then(({ runSyncSimulations }) => {
+            const syncTest = runSyncSimulations();
+            if (!syncTest.passed) {
+              console.warn("[Data Safety Guard] Sync simulations failed:", syncTest.results);
+            } else {
+              console.log("[Data Safety Guard] 11 Synchronization Simulations Passed.");
+            }
+          });
         });
       }
     }
@@ -1025,6 +1051,48 @@ function AppContent() {
     return () => window.removeEventListener("levelup-push-open", open);
   }, []);
 
+  // Keep browser URL in sync with activeTab (HTTP/HTTPS only; skipped on Capacitor file:// / capacitor://)
+  const isPopStateNavRef = useRef(false);
+  useEffect(() => {
+    if (!canUseHistoryRouting()) return;
+    const handlePopState = () => {
+      const target = getTabFromPathname(window.location.pathname) ?? "dashboard";
+      const targetMeta = tabs.find((t) => t.id === target);
+      if (targetMeta && levelRef.current < targetMeta.requiredLevel) {
+        isPopStateNavRef.current = false;
+        showToast(`${targetMeta.label} unlocks at Level ${targetMeta.requiredLevel}`);
+        window.history.replaceState(null, "", "/");
+        setActiveTab("dashboard");
+        return;
+      }
+      isPopStateNavRef.current = true;
+      setActiveTab(target);
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  useEffect(() => {
+    if (!isLoaded) return;
+    const activeMeta = tabs.find((t) => t.id === activeTab);
+    if (activeMeta && level < activeMeta.requiredLevel) {
+      if (canUseHistoryRouting()) {
+        window.history.replaceState(null, "", "/");
+      }
+      setActiveTab("dashboard");
+      return;
+    }
+    if (!canUseHistoryRouting()) return;
+    const nextPath = getPathForTab(activeTab);
+    if (isPopStateNavRef.current) {
+      isPopStateNavRef.current = false;
+      return;
+    }
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({ tab: activeTab }, "", nextPath);
+    }
+  }, [activeTab, isLoaded, level]);
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Ignore if user is typing in an input/textarea
@@ -1255,12 +1323,14 @@ function AppContent() {
   if (effectiveLoaded && (showWelcomeHero || morningStep === "welcome")) {
     return (
       <div className="relative min-h-screen w-full flex flex-col items-center justify-center overflow-hidden bg-black text-white font-sans select-none z-[10000]">
-        {/* Background WebGL Shader Animation */}
-        <div className="absolute inset-0 z-0 opacity-100 pointer-events-none overflow-hidden">
-          <Suspense fallback={null}>
-            <WebGLShader />
-          </Suspense>
-        </div>
+        {/* Background WebGL Shader Animation (skipped for power saver or reduced motion) */}
+        {!isPowerSaver && !prefersReducedMotion && (
+          <div className="absolute inset-0 z-0 opacity-100 pointer-events-none overflow-hidden">
+            <Suspense fallback={null}>
+              <WebGLShader />
+            </Suspense>
+          </div>
+        )}
 
         {/* Ambient Overlay to darken background edges slightly while leaving center glowing bright */}
         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/60 z-10 pointer-events-none" />
@@ -2857,29 +2927,35 @@ function AppContent() {
         document.body,
       )}
       {effectiveLoaded && !showWelcomeHero && (isNewUser || onboardingModalActive) && (
-        <NewUserOnboardingWizard
-          onCompleteWithTour={() => {
-            setOnboardingModalActive(false);
-            setMorningStep(null);
-            startFullTour();
-          }}
-          onCompleteSkipTour={() => {
-            setOnboardingModalActive(false);
-            setMorningStep(null);
-            skipFullTour();
-          }}
-        />
+        <Suspense fallback={<div role="status" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 text-sm text-slate-200">Loading setup…</div>}>
+          <NewUserOnboardingWizard
+            onCompleteWithTour={() => {
+              setOnboardingModalActive(false);
+              setMorningStep(null);
+              startFullTour();
+            }}
+            onCompleteSkipTour={() => {
+              setOnboardingModalActive(false);
+              setMorningStep(null);
+              skipFullTour();
+            }}
+          />
+        </Suspense>
       )}
-      <FloatingAIMentor
-        onOpenSettings={() => handleTabChange("settings")}
-        hidden={Boolean(
-          showWelcomeHero ||
-            morningStep !== null ||
-            isNewUser ||
-            onboardingModalActive ||
-            isGuidedTourActive
-        )}
-      />
+      {!(
+        showWelcomeHero ||
+        morningStep !== null ||
+        isNewUser ||
+        onboardingModalActive ||
+        isGuidedTourActive
+      ) && (
+        <Suspense fallback={null}>
+          <FloatingAIMentor
+            onOpenSettings={() => handleTabChange("settings")}
+            hidden={false}
+          />
+        </Suspense>
+      )}
       <OfflineIndicator />
     </div>
   );

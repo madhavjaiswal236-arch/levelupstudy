@@ -387,7 +387,7 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
   const activeHabits = (input.habits || []).slice(0, 10);
   const activeGoals = (input.monthlyGoals || []).slice(0, 10);
 
-  const rankInfo = getRankInfo(input.level || 1);
+  const rankInfo = getRankInfo(input.level || 1, input.targetExam);
   const exp = deterministicReport.explanation;
 
   // Build compact, high-signal structured telemetry dossier for Gemini

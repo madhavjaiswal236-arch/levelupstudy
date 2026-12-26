@@ -1,4 +1,5 @@
 import { getApiBaseUrl } from './apiBase';
+import { formatPayloadOverLimitMessage, measureFirestorePayload } from './sync/payloadBudget';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
@@ -227,8 +228,9 @@ async function drain(uid: string, queue: SaveQueue) {
     try {
       const payload = sanitizeForFirestore(data);
       delete payload.localStorageDump;
-      if (new TextEncoder().encode(JSON.stringify(payload)).length > 900 * 1024) {
-        reportSync(uid, 'Cloud save too large. Export a backup from Profile before changing devices.');
+      const budget = measureFirestorePayload(payload);
+      if (budget.isOverLimit) {
+        reportSync(uid, formatPayloadOverLimitMessage(budget));
       } else {
         await setDoc(doc(db, 'users', uid), { ...payload, updatedAt: serverTimestamp() }, { merge: true });
         ok = auth.currentUser?.uid === uid && queues.get(uid) === queue;

@@ -53,5 +53,17 @@ npm.cmd run cap:sync
 
 - Added `filterCompletedBacklogDuplicates` in `src/lib/backlog/syncRoadmap.ts` and wired it into `src/components/backlog/BacklogWizard.tsx` so replacing a plan with a new `planId` never appends fresh incomplete duplicates of completed tasks from the replaced plan (without cross-subject or mid/final subtype collisions). Regression coverage added in `src/lib/backlog/syncRoadmap.test.ts`.
 - Removed unused standalone helpers `src/lib/lifeMetrics.ts` and `src/lib/rivals.ts`; the two scenario suites now define local models matching `src/pages/Rivals.tsx` and `src/pages/Protocols.tsx`. Kept `src/lib/storePricing.ts` (imported by `src/pages/Store.tsx`).
-- Verified `public/assets/aistudio/` no longer ships any internal Markdown audit files (`docs/aistudio/` is excluded via `.vercelignore`); `image_82975a2b.png` remains in `public/assets/aistudio/`.
+- Verified `public/assets/aistudio/` no longer ships any internal Markdown audit files (`docs/aistudio/` is excluded via `.vercelignore`), and removed redundant `public/manifest.json` and orphaned `public/assets/aistudio/image_82975a2b.png`.
 - Note: `firebase.json` rewrites `/api/**` to `public/api-unavailable.json` (`{"configured":false,...}`), which returns HTTP `200` on static Firebase Hosting; callers must inspect `configured`/`error`.
+
+## Pass 2 — Performance, Routing, Strict CSP & CI (2026-12-26)
+
+| Check | Result |
+|---|---|
+| `npm.cmd run lint` (`tsc --noEmit` with `alwaysStrict`, `noImplicitThis`, `strictBindCallApply`, `strictFunctionTypes`) | Passed (`exit 0`). Enabling `noImplicitAny` or `strictNullChecks` currently reports `92` errors each (tracked for next pass). |
+| `npm.cmd exec --offline -- eslint firestore.rules` | Passed (`exit 0`) |
+| `npm.cmd test -- --maxWorkers=2` | **931 passed across 24 files**, zero failed or skipped (`13.39s`) |
+| `npm.cmd run build` & `npm.cmd run cap:sync` | Passed (`exit 0`). `index`: `910.38 kB` (`265.25 kB` gzip) → `782.73 kB` (`229.78 kB` gzip). `BacklogHQ`: `553.95 kB` → `68.34 kB`. PWA precache: `4,715.43 KiB` → `3,360.00 KiB` (`65` entries). `dist-server/server.cjs`: `52.3kb`. |
+| `node scripts/verify-web.mjs` (headless Chrome against `dist/` with `vercel.json` CSP) | Passed (`exit 0`): `cspStrict: true`, `0` CSP violations, `0` console/page errors, `0` overflow at `390×844` & `1440×900`, `/home`/`/privacy`/`/terms` `200`, `vendor-charts` removed from `modulepreload` (`totalJsKb`: `2,622` → `2,233`), `/syllabus` ↔ `/backlog` Back/Forward passed, SW registered & offline reload rendered. |
+| Firestore scaling note | Single `users/{uid}` document remains capped at `900 KB` (`src/lib/sync/payloadBudget.ts` now names the largest section in user alerts). No destructive subcollection migration was run; future `history_days/{yyyy-mm-dd}` / `practice_sessions/{id}` split requires verifying live deployed child collections first. |
+| Remaining external owner-only gates | Upload signing for `app-release.aab`, production `SESSION_SECRET`, live Google OAuth/Calendar/Gemini credentials, deployed Firestore rules check, and physical Android device testing remain unverified locally. |

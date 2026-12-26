@@ -50,10 +50,23 @@ export const getLevelProgress = (xp: number, level: number, totalXpGoal: number 
   return Math.min(100, Math.max(0, (xpInCurrentLevel / xpNeededForNextLevel) * 100));
 };
 
-export const getRankInfo = (level: number) => {
- if (level >= 100) return { rank: 'God Tier', title: 'IIT Legend 🏆', color: 'dark:text-emerald-400 text-emerald-700', bg: 'bg-emerald-500/20', border: 'border-emerald-500/50' };
+export const getRankInfo = (level: number, targetExam?: string) => {
+ const exam = String(targetExam || '').trim().toUpperCase();
+ const isNeet = exam.includes('NEET');
+ const isJee = exam.includes('JEE');
+ const legendTitle = isNeet
+  ? 'AIIMS Legend 🏆'
+  : isJee || !exam
+   ? 'IIT Legend 🏆'
+   : 'Apex Legend 🏆';
+ const contenderTitle = isNeet
+  ? 'AIIMS Contender'
+  : isJee || !exam
+   ? 'IIT Contender'
+   : 'Apex Contender';
+ if (level >= 100) return { rank: 'God Tier', title: legendTitle, color: 'dark:text-emerald-400 text-emerald-700', bg: 'bg-emerald-500/20', border: 'border-emerald-500/50' };
  if (level >= 91) return { rank: 'S+', title: 'AIR 1 Slayer', color: 'dark:text-green-400 text-green-700', bg: 'bg-green-500/20', border: 'border-green-500/50' };
- if (level >= 71) return { rank: 'S', title: 'IIT Contender', color: 'dark:text-yellow-400 text-yellow-700', bg: 'bg-yellow-500/20', border: 'border-yellow-500/50' };
+ if (level >= 71) return { rank: 'S', title: contenderTitle, color: 'dark:text-yellow-400 text-yellow-700', bg: 'bg-yellow-500/20', border: 'border-yellow-500/50' };
  if (level >= 51) return { rank: 'A', title: 'Advanced Challenger', color: 'dark:text-red-400 text-red-700', bg: 'bg-red-500/20', border: 'border-red-500/50' };
  if (level >= 36) return { rank: 'B', title: 'Aspirant Warrior', color: 'dark:text-purple-400 text-purple-700', bg: 'bg-purple-500/20', border: 'border-purple-500/50' };
  if (level >= 21) return { rank: 'C', title: 'Problem Solver', color: 'dark:text-blue-400 text-blue-700', bg: 'bg-blue-500/20', border: 'border-blue-500/50' };

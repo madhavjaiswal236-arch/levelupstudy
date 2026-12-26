@@ -1,0 +1,115 @@
+import type { BacklogSubject } from './types';
+
+export const DEFAULT_SUBJECTS: BacklogSubject[] = [
+  {
+    id: 'sub-phy',
+    name: 'Physics',
+    color: '#06b6d4',
+    chapters: [
+      {
+        id: 'phy-nlm',
+        name: "Newton's Laws of Motion",
+        subject: 'Physics',
+        order: 1,
+        selectedLectures: [],
+        lecturesRemaining: 0,
+        lectureDurationMinutes: 120,
+        totalLecturesInChapter: 15,
+        practice: {
+          enabled: false,
+          questionCount: 45,
+          estimatedMinutesPerQuestion: 2.5,
+        },
+      },
+      {
+        id: 'phy-wpe',
+        name: 'Work, Power & Energy',
+        subject: 'Physics',
+        order: 2,
+        selectedLectures: [],
+        lecturesRemaining: 0,
+        lectureDurationMinutes: 120,
+        totalLecturesInChapter: 12,
+        practice: {
+          enabled: false,
+          questionCount: 40,
+          estimatedMinutesPerQuestion: 2.5,
+        },
+      },
+    ],
+  },
+  {
+    id: 'sub-chem',
+    name: 'Chemistry',
+    color: '#a855f7',
+    chapters: [
+      {
+        id: 'chem-atomic',
+        name: 'Structure of Atom',
+        subject: 'Chemistry',
+        order: 1,
+        selectedLectures: [],
+        lecturesRemaining: 0,
+        lectureDurationMinutes: 120,
+        totalLecturesInChapter: 14,
+        practice: {
+          enabled: false,
+          questionCount: 40,
+          estimatedMinutesPerQuestion: 2,
+        },
+      },
+      {
+        id: 'chem-bond',
+        name: 'Chemical Bonding and Molecular Structure',
+        subject: 'Chemistry',
+        order: 2,
+        selectedLectures: [],
+        lecturesRemaining: 0,
+        lectureDurationMinutes: 120,
+        totalLecturesInChapter: 16,
+        practice: {
+          enabled: false,
+          questionCount: 50,
+          estimatedMinutesPerQuestion: 2,
+        },
+      },
+    ],
+  },
+  {
+    id: 'sub-math',
+    name: 'Mathematics',
+    color: '#f59e0b',
+    chapters: [
+      {
+        id: 'math-quad',
+        name: 'Quadratic Equations',
+        subject: 'Mathematics',
+        order: 1,
+        selectedLectures: [],
+        lecturesRemaining: 0,
+        lectureDurationMinutes: 120,
+        totalLecturesInChapter: 12,
+        practice: {
+          enabled: false,
+          questionCount: 45,
+          estimatedMinutesPerQuestion: 3,
+        },
+      },
+      {
+        id: 'math-seq',
+        name: 'Sequences and Series',
+        subject: 'Mathematics',
+        order: 2,
+        selectedLectures: [],
+        lecturesRemaining: 0,
+        lectureDurationMinutes: 120,
+        totalLecturesInChapter: 15,
+        practice: {
+          enabled: false,
+          questionCount: 40,
+          estimatedMinutesPerQuestion: 3,
+        },
+      },
+    ],
+  },
+];

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -15,6 +15,10 @@ import { formatLocalISO, parseDateKeySafely } from '@/lib/studyBlock';
 import { syncScheduleWithRoadmap, mergeSyncedTodosWithLatest } from '@/lib/backlog/syncRoadmap';
 import { Todo } from '@/context/AppContext';
 import { format } from 'date-fns';
+
+const Level100VaultModal = lazy(() =>
+  import('@/components/Level100VaultModal').then((m) => ({ default: m.Level100VaultModal }))
+);
 
 const safeParseDate = (val: any): Date | undefined => {
   if (!val) return undefined;
@@ -55,6 +59,7 @@ const Profile = React.memo(function Profile() {
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isRestoringData, setIsRestoringData] = useState(false);
   const [isPushingData, setIsPushingData] = useState(false);
+  const [showVaultModal, setShowVaultModal] = useState(false);
   const [currentTimeDate, setCurrentTimeDate] = useState(new Date());
 
   const auraStyles: Record<string, string> = {
@@ -565,7 +570,7 @@ const Profile = React.memo(function Profile() {
  setIsEditing(false);
  };
 
-  const rankInfo = getRankInfo(Number(level) || 1);
+  const rankInfo = getRankInfo(Number(level) || 1, targetExam);
 
   const activeSubjects = useMemo(
     () => (targetExam === 'NEET' ? ['Physics', 'Chemistry', 'Biology'] : ['Physics', 'Chemistry', 'Mathematics']),
@@ -719,6 +724,18 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
  </span>
  </div>
  </div>
+ <button
+   type="button"
+   onClick={() => setShowVaultModal(true)}
+   className={`w-full min-h-[44px] rounded-xl px-4 py-2 text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 border transition cursor-pointer ${
+     isMaxLevel
+       ? 'bg-amber-400/20 hover:bg-amber-400/30 border-amber-400/50 text-amber-700 dark:text-amber-300'
+       : 'bg-slate-500/10 hover:bg-slate-500/20 border-slate-500/25 text-slate-700 dark:text-slate-300'
+   }`}
+ >
+   <Trophy className="w-4 h-4" />
+   <span>{isMaxLevel ? 'Open Ascension Vault' : 'Day-1 Time Capsule'}</span>
+ </button>
  </CardContent>
  </Card>
 
@@ -1221,6 +1238,22 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
  </motion.div>
  )}
  </AnimatePresence>
+ {showVaultModal && (
+   <Suspense fallback={null}>
+     <Level100VaultModal
+       isOpen={showVaultModal}
+       onClose={() => setShowVaultModal(false)}
+       playerName={playerName || 'Aspirant'}
+       level={isMaxLevel ? 100 : level}
+       xp={xp}
+       streakDays={streakDays}
+       questionsSolved={questionsSolved}
+       targetExam={targetExam}
+       history={history as Array<{ date?: string; hoursStudied?: number; completedTasks?: unknown[] }>}
+       syllabus={syllabus as Record<string, Array<{ pyq?: number; accuracy?: number; lectures?: number }>>}
+     />
+   </Suspense>
+ )}
  </div>
  );
 });

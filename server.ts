@@ -1,5 +1,6 @@
 import rateLimit from 'express-rate-limit';
 import express from 'express';
+import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
 import { OAuth2Client } from 'google-auth-library';
@@ -7,6 +8,7 @@ import {
   REFRESH_COOKIE_NAME,
   PERMISSIONS_POLICY_HEADER,
   PRODUCTION_CSP_HEADER,
+  buildCspHeader,
   sealRefreshToken,
   openRefreshToken,
   parseCookies,
@@ -363,14 +365,17 @@ const googleAuthCallbackHandler = (req: express.Request, res: express.Response) 
   const authError = req.query.error ? String(req.query.error) : '';
   const authState = req.query.state ? String(req.query.state) : '';
   const callbackPath = `${req.baseUrl || ''}${req.path || ''}`.replace(/\/+$/, '');
+  const nonce = crypto.randomBytes(16).toString('base64');
 
   const html = buildOAuthCallbackHtml({
     authCode,
     authError,
     authState,
     callbackPath,
+    nonce,
   });
 
+  res.setHeader('Content-Security-Policy', buildCspHeader(nonce));
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
   res.send(html);

@@ -16,19 +16,26 @@ const REFRESH_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 180; // 180 days
 const PERMISSIONS_POLICY_HEADER =
   'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
 
-const PRODUCTION_CSP_HEADER = [
-  "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.googleapis.com",
-  "style-src 'self' 'unsafe-inline'",
-  "font-src 'self' data:",
-  "img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com https://lh3.googleusercontent.com",
-  "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://oauth2.googleapis.com https://accounts.google.com https://levelupstudy.vercel.app wss://*.firebaseio.com",
-  "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.google.com",
-  "worker-src 'self' blob:",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self' https://accounts.google.com",
-].join('; ');
+function buildCspHeader(scriptNonce?: string): string {
+  const scriptSrc = scriptNonce
+    ? `script-src 'nonce-${scriptNonce}'`
+    : "script-src 'self' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.googleapis.com";
+  return [
+    "default-src 'self'",
+    scriptSrc,
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self' data:",
+    "img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com https://lh3.googleusercontent.com",
+    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://oauth2.googleapis.com https://accounts.google.com https://levelupstudy.vercel.app wss://*.firebaseio.com",
+    "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.google.com",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self' https://accounts.google.com",
+  ].join('; ');
+}
+
+const PRODUCTION_CSP_HEADER = buildCspHeader();
 
 function escapeHtml(input: string): string {
   return String(input)
@@ -145,11 +152,13 @@ function buildOAuthCallbackHtml(params: {
   authError: string;
   authState: string;
   callbackPath: string;
+  nonce?: string;
 }): string {
-  const { authCode, authError, authState, callbackPath } = params;
+  const { authCode, authError, authState, callbackPath, nonce } = params;
   const safeErrorDisplay = authError
     ? `Authentication error: ${escapeHtml(authError)}`
     : 'Authentication successful! Closing window...';
+  const scriptTag = nonce ? `<script nonce="${escapeHtml(nonce)}">` : '<script>';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -162,7 +171,7 @@ function buildOAuthCallbackHtml(params: {
     <h3 style="margin-bottom: 8px;">LevelUp Study</h3>
     <p style="color: #a1a1aa; font-size: 14px;">${safeErrorDisplay}</p>
   </div>
-  <script>
+  ${scriptTag}
     (function() {
       var callbackRedirectUri = window.location.origin + ${safeJsonForScript(callbackPath)};
       var authCode = ${safeJsonForScript(authCode)};
@@ -1364,10 +1373,12 @@ export default async function handler(
       const authCode = parsedUrl.searchParams.get('code') || '';
       const authError = parsedUrl.searchParams.get('error') || '';
       const authState = parsedUrl.searchParams.get('state') || '';
+      const nonce = crypto.randomBytes(16).toString('base64');
       res.statusCode = 200;
+      res.setHeader('Content-Security-Policy', buildCspHeader(nonce));
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      res.end(buildOAuthCallbackHtml({ authCode, authError, authState, callbackPath: pathname }));
+      res.end(buildOAuthCallbackHtml({ authCode, authError, authState, callbackPath: pathname, nonce }));
       return;
     }
 

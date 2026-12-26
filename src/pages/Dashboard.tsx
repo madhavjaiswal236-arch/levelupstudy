@@ -2169,7 +2169,7 @@ const Dashboard = React.memo(function Dashboard() {
           <div className="block md:hidden">
             <div className="flex items-center gap-2">
               <Shield
-                className={`w-4 h-4 ${getRankInfo(level).color} ${getGlowClass(getRankInfo(level).color)}`}
+                className={`w-4 h-4 ${getRankInfo(level, targetExam).color} ${getGlowClass(getRankInfo(level, targetExam).color)}`}
               />
               <span className="text-xs font-bold dark:text-white text-slate-900">
                 LVL {level}
@@ -2377,18 +2377,18 @@ const Dashboard = React.memo(function Dashboard() {
                 </div>
                 <div className="flex items-center gap-2 md:gap-4 ml-auto">
                   <div
-                    className={`px-2 py-1 md:px-3 md:py-1 rounded-xl md:rounded-md border ${getRankInfo(level).bg} ${getRankInfo(level).border} flex items-center gap-1 md:gap-2 group/rank cursor-default shadow-lg dark:bg-black bg-white `}
+                    className={`px-2 py-1 md:px-3 md:py-1 rounded-xl md:rounded-md border ${getRankInfo(level, targetExam).bg} ${getRankInfo(level, targetExam).border} flex items-center gap-1 md:gap-2 group/rank cursor-default shadow-lg dark:bg-black bg-white `}
                   >
                     <motion.div
                       whileHover={{ scale: 1.2, rotate: -15 }}
                       className="relative shrink-0"
                     >
                       <Shield
-                        className={`w-3.5 h-3.5 md:w-4 md:h-4 ${getRankInfo(level).color} group-hover/rank:drop-shadow-md transition-all`}
+                        className={`w-3.5 h-3.5 md:w-4 md:h-4 ${getRankInfo(level, targetExam).color} group-hover/rank:drop-shadow-md transition-all`}
                       />
                     </motion.div>
                     <span
-                      className={`text-[10px] md:text-sm font-bold ${getRankInfo(level).color} flex flex-col md:inline items-center leading-none`}
+                      className={`text-[10px] md:text-sm font-bold ${getRankInfo(level, targetExam).color} flex flex-col md:inline items-center leading-none`}
                     >
                       <span>Rank</span>
                       <span className="md:hidden">
@@ -2491,13 +2491,13 @@ const Dashboard = React.memo(function Dashboard() {
                           className="cursor-pointer relative z-20 shrink-0"
                         >
                           <Trophy
-                            className={`w-8 h-8 sm:w-7 sm:h-7 ${getRankInfo(level).color} ${getGlowClass(getRankInfo(level).color)}`}
+                            className={`w-8 h-8 sm:w-7 sm:h-7 ${getRankInfo(level, targetExam).color} ${getGlowClass(getRankInfo(level, targetExam).color)}`}
                           />
                         </motion.div>
                         <span
                           className={`text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-purple-400 leading-tight`}
                         >
-                          {getRankInfo(level).title}
+                          {getRankInfo(level, targetExam).title}
                         </span>
                       </h3>
                       <div className="bg-cyan-950/50 border dark:border-cyan-500/30 border-cyan-300/40 rounded-xl px-5 py-3 sm:px-4 sm:py-2 text-left sm:text-right shadow-md w-full sm:w-auto">

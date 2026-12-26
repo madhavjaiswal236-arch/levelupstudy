@@ -43,125 +43,15 @@ import { getLocalDateString, getActiveBacklogPlanKey } from '@/lib/utils';
 import { formatTime12h } from '@/lib/studyBlock';
 import { batchDeleteCalendarEvents } from '@/lib/calendar';
 
+import { DEFAULT_SUBJECTS } from '@/lib/backlog/defaults';
+
+export { DEFAULT_SUBJECTS };
+
 interface BacklogWizardProps {
   onComplete: () => void;
   onCancel?: () => void;
   initialPlan?: BacklogPlan | null;
 }
-
-export const DEFAULT_SUBJECTS: BacklogSubject[] = [
-  {
-    id: 'sub-phy',
-    name: 'Physics',
-    color: '#06b6d4', // cyan-500
-    chapters: [
-      {
-        id: 'phy-nlm',
-        name: "Newton's Laws of Motion",
-        subject: 'Physics',
-        order: 1,
-        selectedLectures: [],
-        lecturesRemaining: 0,
-        lectureDurationMinutes: 120, // 2 Hours default
-        totalLecturesInChapter: 15,
-        practice: {
-          enabled: false,
-          questionCount: 45,
-          estimatedMinutesPerQuestion: 2.5
-        }
-      },
-      {
-        id: 'phy-wpe',
-        name: 'Work, Power & Energy',
-        subject: 'Physics',
-        order: 2,
-        selectedLectures: [],
-        lecturesRemaining: 0,
-        lectureDurationMinutes: 120, // 2 Hours default
-        totalLecturesInChapter: 12,
-        practice: {
-          enabled: false,
-          questionCount: 40,
-          estimatedMinutesPerQuestion: 2.5
-        }
-      }
-    ]
-  },
-  {
-    id: 'sub-chem',
-    name: 'Chemistry',
-    color: '#a855f7', // purple-500
-    chapters: [
-      {
-        id: 'chem-atomic',
-        name: 'Structure of Atom',
-        subject: 'Chemistry',
-        order: 1,
-        selectedLectures: [],
-        lecturesRemaining: 0,
-        lectureDurationMinutes: 120, // 2 Hours default
-        totalLecturesInChapter: 14,
-        practice: {
-          enabled: false,
-          questionCount: 40,
-          estimatedMinutesPerQuestion: 2
-        }
-      },
-      {
-        id: 'chem-bond',
-        name: 'Chemical Bonding and Molecular Structure',
-        subject: 'Chemistry',
-        order: 2,
-        selectedLectures: [],
-        lecturesRemaining: 0,
-        lectureDurationMinutes: 120, // 2 Hours default
-        totalLecturesInChapter: 16,
-        practice: {
-          enabled: false,
-          questionCount: 50,
-          estimatedMinutesPerQuestion: 2
-        }
-      }
-    ]
-  },
-  {
-    id: 'sub-math',
-    name: 'Mathematics',
-    color: '#f59e0b', // amber-500
-    chapters: [
-      {
-        id: 'math-quad',
-        name: 'Quadratic Equations',
-        subject: 'Mathematics',
-        order: 1,
-        selectedLectures: [],
-        lecturesRemaining: 0,
-        lectureDurationMinutes: 120, // 2 Hours default
-        totalLecturesInChapter: 12,
-        practice: {
-          enabled: false,
-          questionCount: 45,
-          estimatedMinutesPerQuestion: 3
-        }
-      },
-      {
-        id: 'math-seq',
-        name: 'Sequences and Series',
-        subject: 'Mathematics',
-        order: 2,
-        selectedLectures: [],
-        lecturesRemaining: 0,
-        lectureDurationMinutes: 120, // 2 Hours default
-        totalLecturesInChapter: 15,
-        practice: {
-          enabled: false,
-          questionCount: 40,
-          estimatedMinutesPerQuestion: 3
-        }
-      }
-    ]
-  }
-];
 
 export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCancel, initialPlan }) => {
   const { backlogPlan } = useAppContext();

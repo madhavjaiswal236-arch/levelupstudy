@@ -1,5 +1,5 @@
 import { canApplyRoadmap } from "@/lib/backlog/engine";
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   ChevronDown,
@@ -32,12 +32,20 @@ import {
   Download,
   FileText,
 } from 'lucide-react';
-import { exportRoadmapToPdf } from '@/lib/backlog/exportPdf';
 import { useAppContext } from '@/context/AppContext';
-import { BacklogWizard, DEFAULT_SUBJECTS } from '@/components/backlog/BacklogWizard';
-import { BacklogSimulator } from '@/components/backlog/BacklogSimulator';
-import { BacklogMissedModal } from '@/components/backlog/BacklogMissedModal';
-import { ChapterLectureModal } from '@/components/backlog/ChapterLectureModal';
+import { DEFAULT_SUBJECTS } from '@/lib/backlog/defaults';
+const BacklogWizard = lazy(() =>
+  import('@/components/backlog/BacklogWizard').then((m) => ({ default: m.BacklogWizard }))
+);
+const BacklogSimulator = lazy(() =>
+  import('@/components/backlog/BacklogSimulator').then((m) => ({ default: m.BacklogSimulator }))
+);
+const BacklogMissedModal = lazy(() =>
+  import('@/components/backlog/BacklogMissedModal').then((m) => ({ default: m.BacklogMissedModal }))
+);
+const ChapterLectureModal = lazy(() =>
+  import('@/components/backlog/ChapterLectureModal').then((m) => ({ default: m.ChapterLectureModal }))
+);
 import { BacklogProgressJourney } from '@/components/backlog/BacklogProgressJourney';
 import { SpacedMemoryWidget } from '@/components/coach/SpacedMemoryWidget';
 import {
@@ -100,9 +108,15 @@ export default function BacklogHQ() {
 
   const todayStr = useMemo(() => getLocalDateString(), []);
 
-  const handleExportPdf = () => {
+  const handleExportPdf = async () => {
     if (!backlogPlan) return;
-    exportRoadmapToPdf(backlogPlan, playerName || "Student", todos);
+    try {
+      const { exportRoadmapToPdf } = await import('@/lib/backlog/exportPdf');
+      exportRoadmapToPdf(backlogPlan, playerName || "Student", todos);
+    } catch (err) {
+      console.error('Failed to export roadmap PDF:', err);
+      showSyncStatus('Could not generate PDF. Please try again.', 'error');
+    }
   };
 
   // Navigation / Modal States
@@ -871,11 +885,13 @@ export default function BacklogHQ() {
 
       {/* MODE 1: WIZARD ACTIVE */}
       {showWizard && (
-        <BacklogWizard
-          initialPlan={backlogPlan}
-          onComplete={() => setShowWizard(false)}
-          onCancel={() => setShowWizard(false)}
-        />
+        <Suspense fallback={<div role="status" className="p-8 text-center text-sm text-slate-400">Loading planner wizard…</div>}>
+          <BacklogWizard
+            initialPlan={backlogPlan}
+            onComplete={() => setShowWizard(false)}
+            onCancel={() => setShowWizard(false)}
+          />
+        </Suspense>
       )}
 
       {/* MODE 2: NO PLAN EXISTS - INTERACTIVE 3-STEP ARCHITECTURE & 1-CLICK STARTERS */}
@@ -1679,33 +1695,41 @@ export default function BacklogHQ() {
 
       {/* Chapter & Lecture Selection Modal */}
       {isChapterModalOpen && (
-        <ChapterLectureModal
-          isOpen={isChapterModalOpen}
-          onClose={() => {
-            setIsChapterModalOpen(false);
-            setEditingChapter(null);
-          }}
-          subjectName={modalSubjectName}
-          subjectColor={modalSubjectColor}
-          onSaveChapter={handleSaveChapterToPlan}
-          existingChapter={editingChapter}
-          existingChapterIds={
-            backlogPlan?.subjects
-              .find(s => s.name === modalSubjectName)
-              ?.chapters.map(c => c.name) || []
-          }
-        />
+        <Suspense fallback={<div role="status" className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 text-sm text-slate-200">Loading chapter picker…</div>}>
+          <ChapterLectureModal
+            isOpen={isChapterModalOpen}
+            onClose={() => {
+              setIsChapterModalOpen(false);
+              setEditingChapter(null);
+            }}
+            subjectName={modalSubjectName}
+            subjectColor={modalSubjectColor}
+            onSaveChapter={handleSaveChapterToPlan}
+            existingChapter={editingChapter}
+            existingChapterIds={
+              backlogPlan?.subjects
+                .find(s => s.name === modalSubjectName)
+                ?.chapters.map(c => c.name) || []
+            }
+          />
+        </Suspense>
       )}
 
       {/* Simulator Modal */}
-      {showSimulator && <BacklogSimulator onClose={() => setShowSimulator(false)} />}
+      {showSimulator && (
+        <Suspense fallback={<div role="status" className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 text-sm text-slate-200">Loading simulator…</div>}>
+          <BacklogSimulator onClose={() => setShowSimulator(false)} />
+        </Suspense>
+      )}
 
       {/* Missed Tasks Modal */}
       {showMissedModal && missedTasks.length > 0 && (
-        <BacklogMissedModal
-          missedTasks={missedTasks}
-          onClose={() => setShowMissedModal(false)}
-        />
+        <Suspense fallback={<div role="status" className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 text-sm text-slate-200">Loading missed tasks…</div>}>
+          <BacklogMissedModal
+            missedTasks={missedTasks}
+            onClose={() => setShowMissedModal(false)}
+          />
+        </Suspense>
       )}
     </div>
   );
