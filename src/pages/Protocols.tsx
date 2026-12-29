@@ -1,25 +1,83 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'motion/react';
-import { CheckSquare, Activity, Target, Plus, Trash2, Shield, Moon, Smartphone, Clock, Sparkles } from 'lucide-react';
+import { CheckSquare, Activity, Target, Plus, Trash2, Shield, Moon, Smartphone, Clock, Sparkles, Flame } from 'lucide-react';
 import { useAppContext, MonthlyGoal, Habit, getLogicalDate, getStandardDateKey, isSameLogicalDay } from '../context/AppContext';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { TourStep, useTour } from '@/components/TourGuide';
+import { useIsDesktopWorkspace } from '@/hooks/useIsDesktopWorkspace';
+import { buildLifeOsSyncPayload } from '@/lib/lifeos/mapper';
+import type { LifeOsAction } from '@/lib/lifeos/types';
+import { LifeOsPortalGate } from '@/components/lifeos/LifeOsPortalGate';
+import { LifeOsWorkspaceOverlay } from '@/components/lifeos/LifeOsWorkspaceOverlay';
+import { processCanonicalTaskToggle } from '@/lib/taskContract';
+import { getActiveStorageNamespace, profileSessionKey } from '@/lib/utils';
+import { useCallback, useRef } from 'react';
 
 const Protocols = React.memo(function Protocols() {
  const { 
  monthlyGoals: allGoals, setMonthlyGoals,
  habits: allHabits, setHabits,
  lifeMetrics, setLifeMetrics,
- setHistory,
+ history, setHistory,
  class11EndDate,
  backlogPlan,
  totalXpGoal,
  xp,
  xpGainedToday,
- isLoaded
+ isLoaded,
+ playerName,
+ todos,
+ setTodos,
+ loggedTasksToday,
+ setLoggedTasksToday,
+ pendingTasks,
+ setPendingTasks,
+ practiceSessions,
+ hoursStudiedToday,
+ streakDays,
+ lastStudyDate,
+ syllabus,
+ setSyllabus,
+ ongoingChapters,
+ scheduleProfile,
+ notificationSettings,
+ targetExam,
+ dailyGoalHours,
+ appStartDate,
+ addXp,
+ updateTask,
+ logFocusSession,
+ saveStateToCloudNow,
+ firebaseUser,
  } = useAppContext();
+
+ const isDesktopWorkspace = useIsDesktopWorkspace();
+ const [isLifeOsOpen, setIsLifeOsOpen] = useState(false);
+
+ useEffect(() => {
+   if (!isDesktopWorkspace && isLifeOsOpen) {
+     setIsLifeOsOpen(false);
+   }
+ }, [isDesktopWorkspace, isLifeOsOpen]);
+
+ const activeNamespace = useMemo(() => {
+   if (firebaseUser?.uid) return firebaseUser.uid;
+   return getActiveStorageNamespace() || 'guest';
+ }, [firebaseUser?.uid]);
+
+ const awardedFocusIdsRef = useRef<Set<string>>(new Set());
+ useEffect(() => {
+   try {
+     const key = profileSessionKey('lifeos_awarded_focus_ids', activeNamespace);
+     const raw = sessionStorage.getItem(key);
+     const parsed = raw ? JSON.parse(raw) : [];
+     awardedFocusIdsRef.current = new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+   } catch {
+     awardedFocusIdsRef.current = new Set();
+   }
+ }, [activeNamespace]);
 
  const { activeStep } = useTour();
  void activeStep;
@@ -228,20 +286,279 @@ const Protocols = React.memo(function Protocols() {
  });
  };
 
+ const lifeOsBundle = useMemo(() => {
+   return buildLifeOsSyncPayload(
+     {
+       playerName,
+       todos,
+       loggedTasksToday,
+       pendingTasks,
+       history,
+       habits: allHabits,
+       monthlyGoals: allGoals,
+       lifeMetrics,
+       practiceSessions,
+       hoursStudiedToday,
+       streakDays,
+       lastStudyDate,
+       syllabus,
+       ongoingChapters,
+       backlogPlan,
+       scheduleProfile,
+       notificationSettings,
+       class11EndDate,
+       targetExam,
+       dailyGoalHours,
+       appStartDate,
+     },
+     todayDateKey,
+   );
+ }, [
+   playerName,
+   todos,
+   loggedTasksToday,
+   pendingTasks,
+   history,
+   allHabits,
+   allGoals,
+   lifeMetrics,
+   practiceSessions,
+   hoursStudiedToday,
+   streakDays,
+   lastStudyDate,
+   syllabus,
+   ongoingChapters,
+   backlogPlan,
+   scheduleProfile,
+   notificationSettings,
+   class11EndDate,
+   targetExam,
+   dailyGoalHours,
+   appStartDate,
+   todayDateKey,
+ ]);
+
+ const handleLifeOsAction = useCallback(
+   (action: LifeOsAction) => {
+     if (action.kind === 'TOGGLE_TODO') {
+       const targetId = String(action.todoId);
+       const inTodos = todos.some((t) => String(t.id) === targetId);
+       if (inTodos) {
+         const result = processCanonicalTaskToggle(todos, syllabus, targetId, action.completed);
+         setTodos(result.updatedTodos);
+         setSyllabus(result.updatedSyllabus);
+         // Persist updated todos/syllabus synchronously into latestStateRef BEFORE addXp's microtask save runs
+         void saveStateToCloudNow({
+           todos: result.updatedTodos,
+           syllabus: result.updatedSyllabus,
+         });
+         if (result.xpToGrant > 0) {
+           addXp(result.xpToGrant);
+         }
+       }
+       setLoggedTasksToday((prev) =>
+         prev.some((t) => String(t.id) === targetId)
+           ? prev.map((t) =>
+               String(t.id) === targetId
+                 ? { ...t, completed: action.completed, updatedAt: Date.now() }
+                 : t,
+             )
+           : prev,
+       );
+       setPendingTasks((prev) =>
+         prev.some((t) => String(t.id) === targetId)
+           ? prev.map((t) =>
+               String(t.id) === targetId
+                 ? { ...t, completed: action.completed, updatedAt: Date.now() }
+                 : t,
+             )
+           : prev,
+       );
+       return;
+     }
+
+     if (action.kind === 'RESCHEDULE_TODO') {
+       const targetId = String(action.todoId);
+       const existing = todos.find((t) => String(t.id) === targetId);
+       if (!existing) return;
+       updateTask(existing.id, {
+         dateScheduled: action.dateScheduled ?? undefined,
+         startTime: action.startTime,
+         durationMinutes: action.durationMinutes,
+       });
+       return;
+     }
+
+     if (action.kind === 'TOGGLE_HABIT_DAY') {
+       const match = String(action.date || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+       if (!match) return;
+       if (action.date > todayDateKey) return;
+       const targetMonthKey = `${match[1]}-${match[2]}`;
+       const day = Number(match[3]);
+       setHabits((prev) =>
+         prev.map((h) => {
+           if (String(h.id) !== String(action.habitId)) return h;
+           const habitMonthKey = h.monthKey || currentMonthKey;
+           if (habitMonthKey !== targetMonthKey) return h;
+           const existingDays = Array.isArray(h.completedDays) ? h.completedDays : [];
+           const hasDay = existingDays.includes(day);
+           if (action.completed && !hasDay) {
+             return {
+               ...h,
+               completedDays: [...existingDays, day].sort((a, b) => a - b),
+               monthKey: habitMonthKey,
+               updatedAt: Date.now(),
+             };
+           }
+           if (!action.completed && hasDay) {
+             return {
+               ...h,
+               completedDays: existingDays.filter((d) => d !== day),
+               monthKey: habitMonthKey,
+               updatedAt: Date.now(),
+             };
+           }
+           return h;
+         }),
+       );
+       return;
+     }
+
+     if (action.kind === 'TOGGLE_GOAL') {
+       setMonthlyGoals((prev) =>
+         prev.map((g) =>
+           String(g.id) === String(action.goalId)
+             ? { ...g, completed: action.completed, updatedAt: Date.now() }
+             : g,
+         ),
+       );
+       return;
+     }
+
+     if (action.kind === 'LOG_FOCUS_SESSION') {
+       const sessionId = String(action.sessionId || '').trim();
+       if (!sessionId || awardedFocusIdsRef.current.has(sessionId)) return;
+       const mins = Math.round(Number(action.minutes) || 0);
+       if (!Number.isFinite(mins) || mins < 1) return;
+       awardedFocusIdsRef.current.add(sessionId);
+       try {
+         const key = profileSessionKey('lifeos_awarded_focus_ids', activeNamespace);
+         sessionStorage.setItem(key, JSON.stringify(Array.from(awardedFocusIdsRef.current)));
+       } catch {
+         // Ignore sessionStorage quota issues
+       }
+       logFocusSession(mins, mins >= 50);
+     }
+   },
+   [
+     todos,
+     syllabus,
+     setTodos,
+     setSyllabus,
+     setLoggedTasksToday,
+     setPendingTasks,
+     addXp,
+     updateTask,
+     saveStateToCloudNow,
+     todayDateKey,
+     currentMonthKey,
+     setHabits,
+     setMonthlyGoals,
+     activeNamespace,
+     logFocusSession,
+   ],
+ );
+
+ const currentMonthLabel = useMemo(() => {
+   return currentLogicalDate.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+ }, [currentLogicalDate]);
+ const completedGoalsCount = useMemo(
+   () => monthlyGoals.filter((g) => g.completed).length,
+   [monthlyGoals],
+ );
+ const goalCompletionPct = monthlyGoals.length > 0
+   ? Math.round((completedGoalsCount / monthlyGoals.length) * 100)
+   : 0;
+ const habitsDoneToday = useMemo(() => {
+   return habits.filter((h) => {
+     const activeDays = h.monthKey && h.monthKey !== currentMonthKey ? [] : h.completedDays || [];
+     return activeDays.includes(currentDay);
+   }).length;
+ }, [habits, currentMonthKey, currentDay]);
+ const targetSleepHours = Math.max(1, Math.min(16, Number(scheduleProfile?.targetSleepHours) || 7));
+
+ const getHabitStreak = useCallback(
+   (activeDays: number[]) => {
+     const set = new Set(activeDays);
+     let cursor = set.has(currentDay) ? currentDay : currentDay - 1;
+     let count = 0;
+     while (cursor >= 1 && set.has(cursor)) {
+       count += 1;
+       cursor -= 1;
+     }
+     return count;
+   },
+   [currentDay],
+ );
+
+ const addStarterHabit = (name: string) => {
+   const exists = habits.some((h) => h.name.trim().toLowerCase() === name.toLowerCase());
+   if (exists) return;
+   setHabits((prev) => [
+     ...prev,
+     {
+       id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+       name,
+       completedDays: [],
+       monthKey: currentMonthKey,
+     },
+   ]);
+ };
+
  return (
  <div className="space-y-8 pb-12">
- <header>
+ <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+ <div>
  <h1 className="text-4xl font-black tracking-tighter bg-clip-text text-transparent bg-gradient-to-r dark:from-white dark:to-slate-500 from-slate-900 to-slate-600 flex items-center gap-3">
  <Shield className="w-10 h-10 dark:text-cyan-400 text-cyan-700" />
- DISCIPLINE PROTOCOLS
+ DAILY HABITS
  </h1>
- <p className="dark:text-cyan-400 text-cyan-700 font-mono text-sm mt-1 flex items-center gap-2">
+ <p className="dark:text-cyan-400 text-cyan-700 font-mono text-xs sm:text-sm mt-1 flex items-center gap-2 tracking-wide">
  <span className="w-2 h-2 rounded-full bg-cyan-500 animate-pulse shadow-md" />
- LIFE OPERATING SYSTEM ONLINE
+ ROUTINES, GOALS &amp; RECOVERY TRACKER
  </p>
+ </div>
+ <div className="flex flex-wrap items-center gap-2 text-xs font-semibold tabular-nums">
+   <span className="inline-flex items-center gap-1.5 rounded-full border border-purple-500/25 bg-purple-500/10 px-3 py-1 dark:text-purple-300 text-purple-700">
+     <CheckSquare className="w-3.5 h-3.5" />
+     {habitsDoneToday}/{habits.length} habits today
+   </span>
+   <span className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/25 bg-cyan-500/10 px-3 py-1 dark:text-cyan-300 text-cyan-700">
+     <Target className="w-3.5 h-3.5" />
+     {completedGoalsCount}/{monthlyGoals.length} goals
+   </span>
+ </div>
  </header>
 
- {/* SECTION 1: Monthly Directives (Goals) */}
+ {/* Desktop-only Life OS 2027 Entrance Gate */}
+ {isDesktopWorkspace && (
+   <>
+     <LifeOsPortalGate
+       summary={lifeOsBundle.summary}
+       playerName={playerName}
+       onEnter={() => setIsLifeOsOpen(true)}
+     />
+     <LifeOsWorkspaceOverlay
+       isOpen={isLifeOsOpen}
+       namespace={activeNamespace}
+       payload={lifeOsBundle.payload}
+       onClose={() => setIsLifeOsOpen(false)}
+       onAction={handleLifeOsAction}
+     />
+   </>
+ )}
+
+ {/* SECTION 1: Monthly Goals */}
  <Card className="border-cyan-500/30 dark:bg-black bg-slate-50 relative overflow-hidden group">
  <div className="absolute inset-0 bg-gradient-to-r from-cyan-500/0 via-cyan-500/5 to-purple-500/0 opacity-0 group-hover:opacity-100 transition-all duration-1000 -translate-x-full group-hover:translate-x-full ease-in-out pointer-events-none z-20" />
  <CardHeader className="border-b dark:border-white/5 border-black/5 pb-4 relative z-10 group/header">
@@ -250,28 +567,41 @@ const Protocols = React.memo(function Protocols() {
      <motion.div whileHover={{ scale: 1.2, rotate: 15 }} className="relative">
        <Target className="w-5 h-5 group-hover/header:drop-shadow-md transition-all" />
      </motion.div>
-     Monthly Directives
+     Monthly Goals
    </CardTitle>
-   <div className="flex items-center gap-2">
-     <span className="text-xs font-mono dark:text-cyan-300 text-cyan-700 font-bold bg-cyan-500/10 border border-cyan-500/30 px-2.5 py-1 rounded-full flex items-center gap-1.5">
+   <div className="flex flex-wrap items-center gap-2">
+     {monthlyGoals.length > 0 && (
+       <span className="text-xs font-mono dark:text-emerald-300 text-emerald-700 font-bold bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-full tabular-nums">
+         {goalCompletionPct}% done
+       </span>
+     )}
+     <span className="text-xs font-mono dark:text-cyan-300 text-cyan-800 font-bold bg-cyan-500/10 border border-cyan-500/30 px-2.5 py-1 rounded-full flex items-center gap-1.5 tabular-nums">
        <Clock className="w-3.5 h-3.5" />
-       Optimal Target: <span className="text-emerald-400 font-black">{autoTargetDailyHours} hrs/day</span> ({daysLeft}d left)
+       Optimal Target: <span className="dark:text-emerald-400 text-emerald-700 font-black">{autoTargetDailyHours} hrs/day</span> ({daysLeft}d left)
      </span>
    </div>
  </div>
+ {monthlyGoals.length > 0 && (
+   <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+     <div
+       className="h-full rounded-full bg-gradient-to-r from-cyan-500 to-emerald-500 transition-all duration-500"
+       style={{ width: `${goalCompletionPct}%` }}
+     />
+   </div>
+ )}
  </CardHeader>
  <CardContent className="p-6 relative z-10">
- <div className="mb-6 p-4 rounded-xl border border-cyan-500/30 dark:bg-cyan-950/20 bg-cyan-50/50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+ <div className="mb-6 p-4 rounded-xl border border-cyan-500/30 dark:bg-cyan-950/20 bg-cyan-50/70 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
    <div className="flex items-center gap-3">
-     <div className="p-2.5 bg-cyan-500/20 rounded-lg text-cyan-400 shrink-0">
+     <div className="p-2.5 bg-cyan-500/20 rounded-lg dark:text-cyan-400 text-cyan-700 shrink-0">
        <Sparkles className="w-5 h-5" />
      </div>
      <div>
        <p className="text-xs font-bold font-mono uppercase tracking-wider dark:text-cyan-300 text-cyan-800">
-         Calibrated Study Protocol
+         Calibrated Study Goal
        </p>
        <p className="text-xs dark:text-slate-300 text-slate-700">
-         Based on {daysLeft} days remaining, your target is automatically set to <strong className="text-cyan-400">{autoTargetDailyHours} hours</strong> of daily focused study.
+         Based on {daysLeft} days remaining, your recommended pace is <strong className="dark:text-cyan-400 text-cyan-700">{autoTargetDailyHours} hours</strong> of daily focused study.
        </p>
      </div>
    </div>
@@ -291,9 +621,10 @@ const Protocols = React.memo(function Protocols() {
  value={newGoalText}
  onChange={(e) => setNewGoalText(e.target.value)}
  placeholder="Enter a new goal for this month..."
- className="flex-1 dark:bg-black bg-slate-50 border dark:border-slate-700 border-slate-300 rounded-lg px-4 py-3 dark:text-white text-slate-900 focus:border-cyan-500 outline-none transition-colors"
+ aria-label="New monthly goal"
+ className="flex-1 dark:bg-black bg-white border dark:border-slate-700 border-slate-300 rounded-lg px-4 py-3 dark:text-white text-slate-900 focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/25 outline-none transition-all"
  />
- <Button type="submit" variant="default" className="bg-cyan-600 hover:bg-cyan-500 text-white px-6 group/add">
+ <Button type="submit" variant="default" aria-label="Add monthly goal" className="bg-cyan-600 hover:bg-cyan-500 text-white px-6 group/add">
  <motion.div whileHover={{ scale: 1.2, rotate: 90 }} className="relative">
  <Plus className="w-5 h-5 group-hover/add:drop-shadow-md transition-all" />
  </motion.div>
@@ -302,31 +633,41 @@ const Protocols = React.memo(function Protocols() {
 
  <div className="space-y-3">
  {monthlyGoals.length === 0 ? (
- <p className="text-slate-500 text-center py-4 italic">No directives set. Define your mission.</p>
+ <p className="text-slate-500 text-center py-6 italic">No monthly goals yet. Set your first target above.</p>
  ) : (
  monthlyGoals.map(goal => (
- <motion.div 
+ <motion.div
  key={goal.id}
  initial={{ opacity: 0, y: 10 }}
  animate={{ opacity: 1, y: 0 }}
- className={`flex items-center justify-between p-4 rounded-lg border transition-all ${
- goal.completed 
- ? 'bg-emerald-500/10 border-emerald-500/30 dark:text-emerald-400 text-emerald-700/70' 
+ className={`flex items-center justify-between gap-3 p-4 rounded-xl border transition-all ${
+ goal.completed
+ ? 'bg-emerald-500/10 border-emerald-500/30 dark:text-emerald-300 text-emerald-800'
  : 'dark:bg-slate-900/50 bg-white dark:border-slate-700 border-slate-300 dark:text-slate-200 text-slate-900 hover:border-cyan-500/50'
  }`}
  >
- <div className="flex items-center gap-4 flex-1 cursor-pointer" onClick={() => toggleGoal(goal.id)}>
- <div className={`w-6 h-6 rounded flex items-center justify-center border ${
- goal.completed ? 'bg-emerald-500 border-emerald-500' : 'border-slate-500'
+ <button
+   type="button"
+   onClick={() => toggleGoal(goal.id)}
+   aria-pressed={goal.completed}
+   className="flex items-center gap-3.5 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 rounded-lg cursor-pointer"
+ >
+ <span className={`w-6 h-6 rounded-md flex items-center justify-center border shrink-0 transition-colors ${
+ goal.completed ? 'bg-emerald-500 border-emerald-500' : 'dark:border-slate-500 border-slate-400'
  }`}>
  {goal.completed && <CheckSquare className="w-4 h-4 text-black" />}
- </div>
- <span className={`text-lg font-medium ${goal.completed ? 'line-through' : ''}`}>
+ </span>
+ <span className={`text-base sm:text-lg font-medium ${goal.completed ? 'line-through opacity-80' : ''}`}>
  {goal.text}
  </span>
- </div>
- <button onClick={() => deleteGoal(goal.id)} className="text-slate-500 hover:dark:text-red-400 text-red-700 transition-colors p-2">
- <Trash2 className="w-5 h-5" />
+ </button>
+ <button
+   type="button"
+   onClick={() => deleteGoal(goal.id)}
+   aria-label={`Delete goal: ${goal.text}`}
+   className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-colors p-2 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 cursor-pointer"
+ >
+ <Trash2 className="w-4 h-4 sm:w-5 sm:h-5" />
  </button>
  </motion.div>
  ))
@@ -335,22 +676,32 @@ const Protocols = React.memo(function Protocols() {
  </CardContent>
  </Card>
 
- {/* SECTION 2: The Protocol Grid (Habit Tracker) */}
+ {/* SECTION 2: Habit Tracker */}
  <TourStep
  id="protocols-intro"
- title="The Protocol Grid"
- description="Establish daily habits to build relentless discipline. Track your streaks over a rolling 30-day period. Discipline equals freedom."
+ title="Habit Tracker"
+ description="Build daily habits to lock in consistent discipline. Track your streaks across the entire month — small reps every day win exams."
  position="top"
  >
  <Card className="border-purple-500/30 dark:bg-black bg-slate-50 relative overflow-hidden group">
  <div className="absolute inset-0 bg-gradient-to-r from-purple-500/0 via-purple-500/5 to-cyan-500/0 opacity-0 group-hover:opacity-100 transition-all duration-1000 -translate-x-full group-hover:translate-x-full ease-in-out pointer-events-none z-20" />
- <CardHeader className="border-b dark:border-white/5 border-black/5 pb-4 relative z-10 flex flex-row items-center justify-between group/header">
+ <CardHeader className="border-b dark:border-white/5 border-black/5 pb-4 relative z-10 flex flex-row flex-wrap items-center justify-between gap-2 group/header">
  <CardTitle className="text-xl font-bold flex items-center gap-2 dark:text-purple-400 text-purple-700 uppercase tracking-widest">
  <motion.div whileHover={{ scale: 1.2, rotate: -15 }} className="relative">
  <CheckSquare className="w-5 h-5 group-hover/header:drop-shadow-md transition-all" />
  </motion.div>
- Protocol Grid (30 Days)
+ Habit Tracker
  </CardTitle>
+ <div className="flex items-center gap-2 text-xs font-mono">
+   <span className="rounded-full border border-purple-500/25 bg-purple-500/10 px-2.5 py-1 dark:text-purple-300 text-purple-700 font-semibold">
+     {currentMonthLabel}
+   </span>
+   {habits.length > 0 && (
+     <span className="rounded-full border border-cyan-500/25 bg-cyan-500/10 px-2.5 py-1 dark:text-cyan-300 text-cyan-800 font-bold tabular-nums">
+       {habitsDoneToday}/{habits.length} today
+     </span>
+   )}
+ </div>
  </CardHeader>
  <CardContent className="p-6 relative z-10">
  <form onSubmit={handleAddHabit} className="flex gap-3 mb-6">
@@ -358,56 +709,113 @@ const Protocols = React.memo(function Protocols() {
  type="text"
  value={newHabitName}
  onChange={(e) => setNewHabitName(e.target.value)}
- placeholder="New Habit (e.g., Workout, Read)"
- className="flex-1 dark:bg-black bg-slate-50 border dark:border-slate-700 border-slate-300 rounded-lg px-4 py-2 dark:text-white text-slate-900 focus:border-purple-500 outline-none transition-colors"
+ placeholder="New Habit (e.g., Morning Revision, Workout)"
+ aria-label="New habit name"
+ className="flex-1 dark:bg-black bg-white border dark:border-slate-700 border-slate-300 rounded-lg px-4 py-2.5 dark:text-white text-slate-900 focus:border-purple-500 focus:ring-2 focus:ring-purple-500/25 outline-none transition-all"
  />
- <Button type="submit" variant="default" className="bg-purple-600 hover:bg-purple-500 text-white">
+ <Button type="submit" variant="default" className="bg-purple-600 hover:bg-purple-500 text-white px-5">
  Add Habit
  </Button>
  </form>
 
- <div className="pb-4 w-full">
+ <div className="pb-2 w-full overflow-x-auto">
  {habits.length === 0 ? (
- <p className="text-slate-500 text-center py-8 italic">No protocols established. Build your routine.</p>
- ) : (
- <div className="w-full">
- <div className="flex mb-2 w-full">
- <div className="w-24 sm:w-32 md:w-40 shrink-0"></div>
- <div className="flex flex-1 gap-0.5 sm:gap-1">
- {Array.from({ length: daysInMonth }, (_, i) => (
- <div key={`i-${i}`} className={`flex-1 text-center text-[8px] sm:text-[10px] font-mono ${i + 1 === currentDay ? 'dark:text-cyan-400 text-cyan-700 font-bold' : 'text-slate-500'}`}>
- {i + 1}
+ <div className="text-center py-8 space-y-4">
+   <p className="text-slate-500 italic">No habits yet. Start with one small daily win:</p>
+   <div className="flex flex-wrap items-center justify-center gap-2">
+     {['Morning Revision', 'Error Log Review', 'Formula Sheet', '30m Workout'].map((preset) => (
+       <button
+         key={preset}
+         type="button"
+         onClick={() => addStarterHabit(preset)}
+         className="rounded-full border border-purple-500/30 bg-purple-500/10 px-3 py-1.5 text-xs font-semibold dark:text-purple-300 text-purple-700 hover:bg-purple-500/20 transition-colors cursor-pointer"
+       >
+         + {preset}
+       </button>
+     ))}
+   </div>
  </div>
- ))}
+ ) : (
+ <div className="w-full min-w-[600px]">
+ <div className="flex mb-2 w-full">
+ <div className="w-48 sm:w-60 shrink-0"></div>
+ <div className="flex flex-1 gap-0.5 sm:gap-1">
+ {Array.from({ length: daysInMonth }, (_, i) => {
+   const dNum = i + 1;
+   const isToday = dNum === currentDay;
+   const isFuture = dNum > currentDay;
+   return (
+   <div
+     key={`i-${i}`}
+     className={`flex-1 text-center text-[9px] sm:text-[10px] font-mono tabular-nums ${
+       isToday
+         ? 'dark:text-cyan-300 text-cyan-700 font-black underline decoration-cyan-500 underline-offset-2'
+         : isFuture
+           ? 'text-slate-400/50 dark:text-slate-600'
+           : 'text-slate-500'
+     }`}
+   >
+     {dNum}
+   </div>
+   );
+ })}
  </div>
  </div>
 
- <div className="space-y-2 w-full">
+ <div className="space-y-1.5 w-full">
  {habits.map(habit => {
  const activeDays = (habit.monthKey && habit.monthKey !== currentMonthKey) ? [] : (habit.completedDays || []);
+ const streak = getHabitStreak(activeDays);
  return (
- <div key={habit.id} className="flex items-center hover:bg-white rounded-lg transition-colors p-1 w-full">
- <div className="w-24 sm:w-32 md:w-40 shrink-0 flex items-center justify-between pr-2 sm:pr-4">
- <span className="font-medium dark:text-slate-200 text-slate-900 text-xs sm:text-sm truncate pr-1 sm:pr-2" title={habit.name}>{habit.name}</span>
- <button onClick={() => deleteHabit(habit.id)} className="text-slate-600 hover:dark:text-red-400 text-red-700 shrink-0">
- <Trash2 className="w-3 h-3 sm:w-4 sm:h-4" />
- </button>
+ <div key={habit.id} className="flex items-center hover:bg-slate-100/80 dark:hover:bg-white/[0.04] rounded-lg transition-colors px-1.5 py-1 w-full">
+ <div className="w-48 sm:w-60 shrink-0 flex items-center justify-between gap-1.5 pr-2 sm:pr-3">
+ <span className="font-medium dark:text-slate-200 text-slate-900 text-xs sm:text-sm truncate" title={habit.name}>{habit.name}</span>
+ <div className="flex items-center gap-1 shrink-0">
+   {streak > 0 && (
+     <span
+       title={`${streak}-day streak`}
+       className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/12 border border-amber-500/25 px-1.5 py-0.5 text-[10px] font-bold dark:text-amber-300 text-amber-700 tabular-nums"
+     >
+       <Flame className="w-2.5 h-2.5" />
+       {streak}d
+     </span>
+   )}
+   <button
+     type="button"
+     onClick={() => deleteHabit(habit.id)}
+     aria-label={`Delete habit: ${habit.name}`}
+     className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-colors p-1 rounded cursor-pointer"
+   >
+     <Trash2 className="w-3.5 h-3.5" />
+   </button>
+ </div>
  </div>
  <div className="flex flex-1 gap-0.5 sm:gap-1">
  {Array.from({ length: daysInMonth }, (_, i) => {
  const day = i + 1;
  const isCompleted = activeDays.includes(day);
+ const isToday = day === currentDay;
+ const isFuture = day > currentDay;
  return (
  <button
+ type="button"
  key={day}
+ disabled={isFuture}
  onClick={() => toggleHabitDay(habit.id, day)}
- className={`flex-1 aspect-square rounded-[2px] sm:rounded flex items-center justify-center transition-all ${
- isCompleted 
- ? 'bg-cyan-500/20 border border-cyan-400 shadow-md' 
- : 'dark:bg-slate-900 bg-white border dark:border-slate-800 border-slate-200 hover:border-slate-600'
+ title={`${habit.name} — ${currentMonthLabel.split(' ')[0]} ${day}${isFuture ? ' (upcoming)' : isCompleted ? ' (done)' : ''}`}
+ aria-label={`${habit.name}, day ${day}, ${isCompleted ? 'completed' : isFuture ? 'upcoming' : 'not completed'}`}
+ aria-pressed={isCompleted}
+ className={`flex-1 aspect-square rounded-[3px] sm:rounded flex items-center justify-center transition-all ${
+ isCompleted
+ ? 'bg-cyan-500/25 border border-cyan-400 shadow-sm cursor-pointer'
+ : isFuture
+   ? 'dark:bg-slate-900/40 bg-slate-100/70 border dark:border-slate-800/60 border-slate-200/70 opacity-40 cursor-not-allowed'
+   : isToday
+     ? 'dark:bg-slate-900 bg-white border-2 border-cyan-500/60 hover:border-cyan-400 cursor-pointer'
+     : 'dark:bg-slate-900 bg-white border dark:border-slate-800 border-slate-200 hover:border-slate-500 cursor-pointer'
  }`}
  >
- {isCompleted && <div className="w-1 h-1 sm:w-1.5 sm:h-1.5 rounded-full bg-cyan-400" />}
+ {isCompleted && <div className="w-1.5 h-1.5 rounded-full bg-cyan-400" />}
  </button>
  );
  })}
@@ -423,30 +831,35 @@ const Protocols = React.memo(function Protocols() {
  </Card>
  </TourStep>
 
- {/* SECTION 3: Life Metrics */}
+ {/* SECTION 3: Sleep & Screen Time */}
  <Card className="border-blue-500/30 dark:bg-black bg-slate-50 relative overflow-hidden group">
  <div className="absolute inset-0 bg-gradient-to-r from-blue-500/0 via-blue-500/5 to-cyan-500/0 opacity-0 group-hover:opacity-100 transition-all duration-1000 -translate-x-full group-hover:translate-x-full ease-in-out pointer-events-none z-20" />
- <CardHeader className="border-b dark:border-white/5 border-black/5 pb-4 relative z-10 group/header">
+ <CardHeader className="border-b dark:border-white/5 border-black/5 pb-4 relative z-10 flex flex-row flex-wrap items-center justify-between gap-2 group/header">
  <CardTitle className="text-xl font-bold flex items-center gap-2 dark:text-blue-400 text-blue-700 uppercase tracking-widest">
  <motion.div whileHover={{ scale: 1.2, rotate: 15 }} className="relative">
  <Activity className="w-5 h-5 group-hover/header:drop-shadow-md transition-all" />
  </motion.div>
- Life Metrics Analytics
+ Sleep &amp; Screen Time
  </CardTitle>
+ <span className="text-xs font-mono rounded-full border border-purple-500/25 bg-purple-500/10 px-2.5 py-1 dark:text-purple-300 text-purple-700 font-semibold tabular-nums">
+   Sleep target: {targetSleepHours} hrs
+ </span>
  </CardHeader>
  <CardContent className="p-6 relative z-10">
 
  {/* Daily Input Area */}
- <div className="dark:bg-slate-900/50 bg-white border dark:border-slate-800 border-slate-200 rounded-xl p-4 mb-8 flex flex-col sm:flex-row items-center gap-6">
- <div className="dark:text-slate-300 text-slate-600 font-medium whitespace-nowrap">
+ <div className="dark:bg-slate-900/50 bg-white border dark:border-slate-800 border-slate-200 rounded-xl p-4 mb-8 flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-6">
+ <div className="dark:text-slate-300 text-slate-700 font-medium whitespace-nowrap text-sm">
  Log Today ({todayDateKey}):
  </div>
- <div className="flex items-center gap-3">
- <Moon className="w-5 h-5 dark:text-purple-400 text-purple-700" />
- <input 
- type="number" 
+ <label className="flex items-center gap-2.5">
+ <Moon className="w-5 h-5 dark:text-purple-400 text-purple-700 shrink-0" />
+ <span className="text-xs font-medium dark:text-slate-400 text-slate-600">Sleep</span>
+ <input
+ type="number"
  min="0" max="24" step="0.5"
- placeholder="Sleep (hrs)"
+ placeholder="hrs"
+ aria-label="Sleep hours today"
  value={sleepInputVal}
  onChange={(e) => {
    const val = e.target.value;
@@ -461,15 +874,17 @@ const Protocols = React.memo(function Protocols() {
      updateMetric(currentDay, 'sleep', clamped);
    }
  }}
- className="w-28 dark:bg-black bg-slate-50 border dark:border-slate-700 border-slate-300 rounded-lg px-3 py-2 dark:text-white text-slate-900 focus:border-purple-500 outline-none"
+ className="w-24 dark:bg-black bg-slate-50 border dark:border-slate-700 border-slate-300 rounded-lg px-3 py-2 dark:text-white text-slate-900 focus:border-purple-500 focus:ring-2 focus:ring-purple-500/25 outline-none tabular-nums"
  />
- </div>
- <div className="flex items-center gap-3">
- <Smartphone className="w-5 h-5 dark:text-orange-400 text-orange-600" />
- <input 
- type="number" 
+ </label>
+ <label className="flex items-center gap-2.5">
+ <Smartphone className="w-5 h-5 dark:text-orange-400 text-orange-600 shrink-0" />
+ <span className="text-xs font-medium dark:text-slate-400 text-slate-600">Screen</span>
+ <input
+ type="number"
  min="0" max="24" step="0.5"
- placeholder="Screen (hrs)"
+ placeholder="hrs"
+ aria-label="Screen time hours today"
  value={screenInputVal}
  onChange={(e) => {
    const val = e.target.value;
@@ -484,9 +899,9 @@ const Protocols = React.memo(function Protocols() {
      updateMetric(currentDay, 'screenTime', clamped);
    }
  }}
- className="w-28 dark:bg-black bg-slate-50 border dark:border-slate-700 border-slate-300 rounded-lg px-3 py-2 dark:text-white text-slate-900 focus:border-orange-500 outline-none"
+ className="w-24 dark:bg-black bg-slate-50 border dark:border-slate-700 border-slate-300 rounded-lg px-3 py-2 dark:text-white text-slate-900 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/25 outline-none tabular-nums"
  />
- </div>
+ </label>
  </div>
 
  {/* Chart */}

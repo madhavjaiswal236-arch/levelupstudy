@@ -9,13 +9,13 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist-server/server.cjs",
-    "build:android": "vite build && npx cap sync android",
+    "build:android": "vite build && npx cap sync android && node -e \"const fs = require('fs'); const p = 'android/app/src/main/assets/public/life-os'; if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });\"",
     "start": "node dist-server/server.cjs",
     "clean": "node -e \"const fs = require('fs'); ['dist', 'dist-server'].forEach(d => { if (fs.existsSync(d)) fs.rmSync(d, { recursive: true, force: true }); });\"",
     "lint": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "cap:sync": "npx cap sync android",
+    "cap:sync": "npx cap sync android && node -e \"const fs = require('fs'); const p = 'android/app/src/main/assets/public/life-os'; if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });\"",
     "cap:open": "npx cap open android"
   },
   "dependencies": {

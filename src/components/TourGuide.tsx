@@ -112,13 +112,13 @@ export const GUIDED_TOUR_STEPS: readonly GuidedTourStepDef[] = [
   },
   {
     id: "tour-locked-protocols",
-    tab: "protocols",
+    tab: "habits",
     targetStepId: "protocols-intro",
     unlockLevel: 4,
-    title: "Daily Protocols & Habits",
+    title: "Daily Habits & Goals",
     description:
       "Track core routines like sleep, screen limits, and revision habits so energy stays high through exam season.",
-    lockedTitle: "Protocols · Unlocks at Level 4",
+    lockedTitle: "Habits · Unlocks at Level 4",
     lockedDescription:
       "Reach Level 4 to unlock habit chains, sleep & screen-time guardrails, and daily discipline checklists.",
     position: "bottom",

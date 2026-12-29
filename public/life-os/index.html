@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0a0706">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>Life OS 2027</title>
+<link rel="stylesheet" href="./styles/life-os.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs id="defs"></defs></svg>
+<div class="scene" aria-hidden="true">
+  <div class="photo" id="photo"></div>
+  <div class="light"></div>
+  <canvas class="embers" id="embers"></canvas>
+  <div class="shade"></div>
+  <div class="grain"></div>
+</div>
+
+<div class="app" id="app" hidden>
+  <nav class="rail glass lens" id="rail" aria-label="Menus"></nav>
+  <main class="main" id="main">
+    <div class="notice" id="notice" hidden></div>
+    <div class="tabs" id="tabs" role="tablist" hidden></div>
+    <div class="view" id="view"></div>
+  </main>
+</div>
+<div class="welcome" id="welcome" hidden></div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<dialog class="sheet" id="sheet" aria-label="Details"></dialog>
+<noscript><p style="padding:2rem;color:#eef4fb;font-family:sans-serif">This planner needs JavaScript turned on to work.</p></noscript>
+
+<script src="./js/00_dates.js"></script>
+<script src="./js/01_slip.js"></script>
+<script src="./js/02_parse.js"></script>
+<script src="./js/03_change.js"></script>
+<script src="./js/04_ics.js"></script>
+<script src="./js/05_train.js"></script>
+<script src="./js/06_fuel.js"></script>
+<script src="./js/07_kit.js"></script>
+<script src="./js/08_store.js"></script>
+<script src="./js/09_glass.js"></script>
+<script src="./js/10_water.js"></script>
+<script src="./js/11_shell.js"></script>
+<script src="./js/12_body_paths.js"></script>
+<script src="./js/13_body_fig.js"></script>
+<script src="./js/14_sparks.js"></script>
+<script src="./js/15_edit.js"></script>
+<script src="./js/16_training_home.js"></script>
+<script src="./js/17_covers.js"></script>
+<script src="./js/18_life_home.js"></script>
+<script src="./js/19_supps.js"></script>
+<script src="./js/20_reading.js"></script>
+<script src="./js/21_streaks_people.js"></script>
+<script src="./js/22_today.js"></script>
+<script src="./js/23_workout.js"></script>
+<script src="./js/24_week.js"></script>
+<script src="./js/25_more.js"></script>
+<script src="./js/26_food_progress.js"></script>
+<script src="./js/27_bridge.js"></script>
+<script src="./js/28_boot.js"></script>
+</body>
+</html>

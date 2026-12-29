@@ -9,21 +9,26 @@ describe('URL routing helpers', () => {
     expect(getTabFromPathname('/backlog/')).toBe('backlog');
     expect(getTabFromPathname('/Analytics?foo=1')).toBe('analytics');
     expect(getTabFromPathname('/settings#ai')).toBe('settings');
-    expect(getTabFromPathname('/rivals')).toBe('rivals');
+    expect(getTabFromPathname('/habits')).toBe('habits');
+    expect(getTabFromPathname('/protocols')).toBe('habits');
   });
 
-  it('returns null for unknown or public static paths', () => {
+  it('returns null for unknown, removed, or public static paths', () => {
     expect(getTabFromPathname('/home')).toBeNull();
     expect(getTabFromPathname('/privacy')).toBeNull();
+    expect(getTabFromPathname('/rivals')).toBeNull();
     expect(getTabFromPathname('/unknown-tab')).toBeNull();
   });
 
   it('formats canonical paths and validates tab IDs', () => {
     expect(getPathForTab('dashboard')).toBe('/');
     expect(getPathForTab('syllabus')).toBe('/syllabus');
+    expect(getPathForTab('habits')).toBe('/habits');
     expect(getPathForTab('backlog')).toBe('/backlog');
     expect(getPathForTab('invalid')).toBe('/');
     expect(isValidAppTab('quests')).toBe(true);
+    expect(isValidAppTab('habits')).toBe(true);
+    expect(isValidAppTab('rivals')).toBe(false);
     expect(isValidAppTab('admin')).toBe(false);
   });
 });

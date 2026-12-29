@@ -1,0 +1,432 @@
+/* LevelUp Study <-> Life OS 2027 same-origin postMessage bridge.
+ * Performs idempotent, non-destructive merging of uid-tagged LevelUp records
+ * while preserving all personal Life OS entries (water, food, scale, workout,
+ * supplements, people, journal, and user-created items/habits/goals/focus).
+ */
+(function () {
+  'use strict';
+
+  var WP = (window.WP = window.WP || {});
+  var S = WP.store;
+  var D = WP.dates;
+
+  var LU_PREFIX = 'levelup:';
+  var isEmbedded = !!(window.parent && window.parent !== window);
+  var origin = window.location.origin;
+  var isApplyingSync = false;
+  var lastSyncedSnapshot = null;
+  var emittedFocusIds = {};
+  var syncCount = 0;
+  var rolloverMinutes = 0;
+
+  function isLuId(val) {
+    return typeof val === 'string' && val.indexOf(LU_PREFIX) === 0;
+  }
+
+  function postToParent(msg) {
+    if (!isEmbedded) return;
+    try {
+      window.parent.postMessage(msg, origin);
+    } catch (e) {
+      // Ignore cross-origin/detached parent errors
+    }
+  }
+
+  function snapshotTrackedState(state) {
+    var todos = {};
+    var habits = {};
+    var goals = {};
+    var focusIds = {};
+
+    (state.items || []).forEach(function (it) {
+      if (isLuId(it.uid) && it.uid.indexOf('levelup:todo:') === 0) {
+        todos[it.uid] = {
+          todoId: it.uid.slice('levelup:todo:'.length),
+          done: !!it.done,
+          date: it.date || null,
+          time: it.time == null ? null : it.time,
+          dur: it.dur == null ? null : it.dur,
+          title: it.title || '',
+        };
+      }
+    });
+
+    (state.habits || []).forEach(function (hb) {
+      if (isLuId(hb.id) && hb.id.indexOf('levelup:habit:') === 0) {
+        habits[hb.id] = {
+          habitId: hb.id.slice('levelup:habit:'.length),
+          log: Object.assign({}, hb.log || {}),
+        };
+      }
+    });
+
+    (state.goals || []).forEach(function (g) {
+      if (isLuId(g.id) && g.id.indexOf('levelup:goal:') === 0) {
+        goals[g.id] = {
+          goalId: g.id.slice('levelup:goal:'.length),
+          done: !!g.done,
+        };
+      }
+    });
+
+    ((state.focus && state.focus.sessions) || []).forEach(function (f) {
+      if (f && f.id) focusIds[f.id] = true;
+    });
+
+    return { todos: todos, habits: habits, goals: goals, focusIds: focusIds };
+  }
+
+  function minutesToHHMM(mins) {
+    if (mins == null || !isFinite(mins)) return undefined;
+    var clamped = Math.max(0, Math.min(1439, Math.round(mins)));
+    var hh = String(Math.floor(clamped / 60)).padStart(2, '0');
+    var mm = String(clamped % 60).padStart(2, '0');
+    return hh + ':' + mm;
+  }
+
+  function applySyncPayload(payload) {
+    if (!payload || typeof payload !== 'object' || !S) return;
+    isApplyingSync = true;
+    try {
+      S.change(
+        function (s) {
+          // 1. Profile hydration (skip onboarding & align sleepGoal / name)
+          var p = payload.profile || {};
+          if (typeof p.name === 'string' && p.name.trim()) {
+            s.profile.name = p.name.trim().slice(0, 60);
+          }
+          s.profile.setup = true;
+          if (typeof p.sleepGoal === 'number' && p.sleepGoal >= 60 && p.sleepGoal <= 960) {
+            s.profile.sleepGoal = Math.round(p.sleepGoal);
+          }
+          if (Array.isArray(p.lengths) && p.lengths.length === 3) {
+            s.profile.lengths = p.lengths.map(function (v) {
+              return Math.max(5, Math.min(300, Math.round(v)));
+            });
+          }
+          if (p.weekStart === 0 || p.weekStart === 1 || p.weekStart === 6) {
+            s.profile.weekStart = p.weekStart;
+          }
+          if (typeof p.rolloverMinutes === 'number' && isFinite(p.rolloverMinutes) && p.rolloverMinutes >= 0 && p.rolloverMinutes <= 720) {
+            rolloverMinutes = Math.round(p.rolloverMinutes);
+          }
+
+          // 2. Non-destructive merge for calendar/plan items (keep all non-levelup items)
+          if (Array.isArray(payload.items)) {
+            var personalItems = (s.items || []).filter(function (it) {
+              return !isLuId(it.uid);
+            });
+            var existingByUid = {};
+            (s.items || []).forEach(function (it) {
+              if (isLuId(it.uid)) existingByUid[it.uid] = it;
+            });
+            var mergedItems = payload.items.map(function (incoming) {
+              var prev = existingByUid[incoming.uid];
+              var merged = Object.assign({}, incoming, {
+                id: prev ? prev.id : incoming.id,
+              });
+              // Preserve user-added notes/steps if incoming has none
+              if (!merged.note && prev && prev.note) merged.note = prev.note;
+              if ((!merged.checks || !merged.checks.length) && prev && prev.checks && prev.checks.length) {
+                merged.checks = prev.checks;
+              }
+              return merged;
+            });
+            s.items = personalItems.concat(mergedItems);
+          }
+
+          // 3. Non-destructive merge for habits (keep personal habits)
+          if (Array.isArray(payload.habits)) {
+            var personalHabits = (s.habits || []).filter(function (hb) {
+              return !isLuId(hb.id);
+            });
+            var existingHabitById = {};
+            (s.habits || []).forEach(function (hb) {
+              if (isLuId(hb.id)) existingHabitById[hb.id] = hb;
+            });
+            var mergedHabits = payload.habits.map(function (incoming) {
+              var prev = existingHabitById[incoming.id];
+              var nextLog = {};
+              // Preserve prior months from existing log so past history isn't wiped on month rollover
+              if (prev && prev.log && incoming.activeMonthKey) {
+                Object.keys(prev.log).forEach(function (dk) {
+                  if (dk.slice(0, 7) !== incoming.activeMonthKey) {
+                    nextLog[dk] = prev.log[dk];
+                  }
+                });
+              }
+              Object.keys(incoming.log || {}).forEach(function (dk) {
+                if (incoming.log[dk]) nextLog[dk] = 1;
+              });
+              return {
+                id: incoming.id,
+                name: incoming.name,
+                area: (prev && prev.area) || incoming.area || 'work',
+                days: Array.isArray(incoming.days) ? incoming.days : [0, 1, 2, 3, 4, 5, 6],
+                created: (prev && prev.created) || incoming.created || D.fromDate(new Date()),
+                log: nextLog,
+              };
+            });
+            s.habits = personalHabits.concat(mergedHabits);
+          }
+
+          // 4. Non-destructive merge for goals (keep personal goals)
+          if (Array.isArray(payload.goals)) {
+            var personalGoals = (s.goals || []).filter(function (g) {
+              return !isLuId(g.id);
+            });
+            var existingGoalById = {};
+            (s.goals || []).forEach(function (g) {
+              if (isLuId(g.id)) existingGoalById[g.id] = g;
+            });
+            var mergedGoals = payload.goals.map(function (incoming) {
+              var prev = existingGoalById[incoming.id];
+              return Object.assign({}, incoming, {
+                why: incoming.why || (prev && prev.why) || '',
+                marks: (prev && prev.marks) || incoming.marks || {},
+              });
+            });
+            s.goals = personalGoals.concat(mergedGoals);
+          }
+
+          // 5. Non-destructive merge for streaks (keep personal streaks)
+          if (Array.isArray(payload.streaks)) {
+            var personalStreaks = (s.streaks || []).filter(function (st) {
+              return !isLuId(st.id);
+            });
+            s.streaks = personalStreaks.concat(payload.streaks);
+          }
+
+          // 6. Non-destructive merge for focus sessions (keep personal timer sessions!)
+          if (payload.focus && Array.isArray(payload.focus.sessions)) {
+            var personalSessions = ((s.focus && s.focus.sessions) || []).filter(function (f) {
+              return !isLuId(f.id);
+            });
+            s.focus.sessions = personalSessions.concat(payload.focus.sessions);
+          }
+
+          // 7. Non-destructive merge for Reading shelf active subject chapters
+          if (Array.isArray(payload.books)) {
+            var personalBooks = (s.books || []).filter(function (bk) {
+              return !isLuId(bk.id);
+            });
+            var existingBookById = {};
+            (s.books || []).forEach(function (bk) {
+              if (isLuId(bk.id)) existingBookById[bk.id] = bk;
+            });
+            var mergedBooks = payload.books.map(function (incoming) {
+              var prev = existingBookById[incoming.id];
+              return Object.assign({}, incoming, {
+                notes: (prev && prev.notes) || incoming.notes || [],
+                look: prev && prev.look != null ? prev.look : incoming.look,
+              });
+            });
+            s.books = personalBooks.concat(mergedBooks);
+          }
+
+          // 8. Non-destructive merge for sleep records (LevelUp fills dates it tracks; personal entries survive)
+          if (payload.sleep && typeof payload.sleep === 'object') {
+            s.sleep = s.sleep || {};
+            Object.keys(payload.sleep).forEach(function (dk) {
+              var rec = payload.sleep[dk];
+              if (D && D.isDateStr(dk) && rec && rec.min > 0 && rec.min <= 1440) {
+                s.sleep[dk] = { min: Math.round(rec.min) };
+              }
+            });
+          }
+
+          // Normalize once so all screens can trust every invariant
+          var normalized = S.normalize(s);
+          Object.keys(normalized).forEach(function (k) {
+            s[k] = normalized[k];
+          });
+        },
+        { why: 'levelup-sync' },
+      );
+
+      syncCount += 1;
+      lastSyncedSnapshot = snapshotTrackedState(S.get());
+      // Seed emittedFocusIds so synced/historical focus sessions are never echoed back
+      Object.keys(lastSyncedSnapshot.focusIds).forEach(function (id) {
+        emittedFocusIds[id] = true;
+      });
+    } finally {
+      isApplyingSync = false;
+    }
+
+    if (WP.app && WP.app.newDay && WP.app.newDay()) {
+      // Logical day shifted to match LevelUp rolloverTime; newDay already redrew views
+    } else if (WP.app && WP.app.redraw) {
+      WP.app.redraw();
+    }
+    postToParent({
+      type: 'LIFEOS_SYNC_ACK',
+      syncCount: syncCount,
+      namespace: S.ns || 'guest',
+    });
+  }
+
+  function handleLocalChange(why) {
+    if (isApplyingSync || why === 'levelup-sync' || why === 'status' || why === 'remote') {
+      if (why === 'remote') {
+        lastSyncedSnapshot = snapshotTrackedState(S.get());
+      }
+      return;
+    }
+    if (!lastSyncedSnapshot || !isEmbedded) return;
+
+    var next = snapshotTrackedState(S.get());
+    var prev = lastSyncedSnapshot;
+    lastSyncedSnapshot = next;
+
+    // 1. Todo completion & reschedule diffs
+    Object.keys(next.todos).forEach(function (uid) {
+      var cur = next.todos[uid];
+      var old = prev.todos[uid];
+      if (!old) return;
+
+      if (cur.done !== old.done) {
+        postToParent({
+          type: 'LIFEOS_ACTION',
+          action: {
+            kind: 'TOGGLE_TODO',
+            todoId: cur.todoId,
+            completed: cur.done,
+          },
+        });
+      }
+
+      if (cur.date !== old.date || cur.time !== old.time || cur.dur !== old.dur) {
+        postToParent({
+          type: 'LIFEOS_ACTION',
+          action: {
+            kind: 'RESCHEDULE_TODO',
+            todoId: cur.todoId,
+            dateScheduled: cur.date,
+            startTime: cur.date && cur.time != null ? cur.date + 'T' + minutesToHHMM(cur.time) + ':00' : undefined,
+            durationMinutes: cur.dur != null ? cur.dur : undefined,
+          },
+        });
+      }
+    });
+
+    // 2. Habit day toggles
+    Object.keys(next.habits).forEach(function (hid) {
+      var cur = next.habits[hid];
+      var old = prev.habits[hid];
+      if (!old) return;
+      var allDays = {};
+      Object.keys(cur.log).forEach(function (k) { allDays[k] = true; });
+      Object.keys(old.log).forEach(function (k) { allDays[k] = true; });
+      Object.keys(allDays).forEach(function (dateStr) {
+        var wasOn = !!old.log[dateStr];
+        var isOn = !!cur.log[dateStr];
+        if (wasOn !== isOn) {
+          postToParent({
+            type: 'LIFEOS_ACTION',
+            action: {
+              kind: 'TOGGLE_HABIT_DAY',
+              habitId: cur.habitId,
+              date: dateStr,
+              completed: isOn,
+            },
+          });
+        }
+      });
+    });
+
+    // 3. Goal completion toggles
+    Object.keys(next.goals).forEach(function (gid) {
+      var cur = next.goals[gid];
+      var old = prev.goals[gid];
+      if (!old) return;
+      if (cur.done !== old.done) {
+        postToParent({
+          type: 'LIFEOS_ACTION',
+          action: {
+            kind: 'TOGGLE_GOAL',
+            goalId: cur.goalId,
+            completed: cur.done,
+          },
+        });
+      }
+    });
+
+    // 4. Newly logged personal focus timer sessions -> grant LevelUp focus credit
+    var sessions = (S.get().focus && S.get().focus.sessions) || [];
+    sessions.forEach(function (sess) {
+      if (!sess || !sess.id || isLuId(sess.id)) return;
+      if (prev.focusIds[sess.id] || emittedFocusIds[sess.id]) return;
+      emittedFocusIds[sess.id] = true;
+      postToParent({
+        type: 'LIFEOS_ACTION',
+        action: {
+          kind: 'LOG_FOCUS_SESSION',
+          sessionId: String(sess.id),
+          minutes: Math.max(1, Math.round(Number(sess.minutes) || 0)),
+          date: sess.date,
+          label: sess.label || '',
+        },
+      });
+    });
+  }
+
+  function onMessage(event) {
+    if (event.origin !== origin) return;
+    if (isEmbedded && event.source !== window.parent) return;
+    var data = event.data;
+    if (!data || typeof data !== 'object') return;
+
+    if (data.type === 'LEVELUP_SYNC_SNAPSHOT' && data.payload) {
+      applySyncPayload(data.payload);
+    } else if (data.type === 'LEVELUP_NAVIGATE' && typeof data.view === 'string') {
+      if (WP.app && WP.app.views && WP.app.views[data.view]) {
+        WP.app.go(data.view, { quiet: true });
+      }
+    }
+  }
+
+  WP.bridge = {
+    initBeforeStart: function () {
+      if (S) {
+        lastSyncedSnapshot = snapshotTrackedState(S.get());
+        Object.keys(lastSyncedSnapshot.focusIds).forEach(function (id) {
+          emittedFocusIds[id] = true;
+        });
+        S.on(handleLocalChange);
+      }
+      window.addEventListener('message', onMessage);
+    },
+    afterStart: function () {
+      postToParent({
+        type: 'LIFEOS_READY',
+        namespace: (S && S.ns) || 'guest',
+      });
+    },
+    close: function () {
+      postToParent({ type: 'LIFEOS_CLOSE' });
+    },
+    getToday: function () {
+      if (!D) return '';
+      return D.fromDate(new Date(Date.now() - rolloverMinutes * 60000));
+    },
+    applySyncPayload: applySyncPayload,
+    getStats: function () {
+      var st = S ? S.get() : null;
+      return {
+        namespace: (S && S.ns) || 'guest',
+        syncCount: syncCount,
+        embedded: isEmbedded,
+        itemsCount: st ? st.items.length : 0,
+        levelupItemsCount: st ? st.items.filter(function (i) { return isLuId(i.uid); }).length : 0,
+        habitsCount: st ? st.habits.length : 0,
+        goalsCount: st ? st.goals.length : 0,
+        streaksCount: st ? st.streaks.length : 0,
+        focusSessionsCount: st ? st.focus.sessions.length : 0,
+        sleepDatesCount: st ? Object.keys(st.sleep || {}).length : 0,
+        booksCount: st ? st.books.length : 0,
+        view: (WP.app && WP.app.ui && WP.app.ui.view) || 'today',
+      };
+    },
+  };
+})();
