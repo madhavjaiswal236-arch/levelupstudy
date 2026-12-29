@@ -143,8 +143,18 @@ export default defineConfig(({ mode }) => {
             '**/exportPdf-*.js',
             '**/og-image.png',
             '**/logo.png',
+            '**/life-os/**',
           ],
           runtimeCaching: [
+            {
+              urlPattern: /\/life-os\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'levelup-life-os',
+                expiration: { maxEntries: 80, maxAgeSeconds: 30 * 24 * 60 * 60 },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
             {
               urlPattern: /\/assets\/.*\.(?:js|css)$/i,
               handler: 'CacheFirst',
@@ -170,6 +180,7 @@ export default defineConfig(({ mode }) => {
             /^\/__\//,
             /^\/(?:home|privacy|terms)\/?(?:\?|$)/,
             /^\/(?:sitemap\.xml|robots\.txt|llms\.txt)/,
+            /^\/life-os\//,
             /\.html(?:\?|$)/,
           ],
         },

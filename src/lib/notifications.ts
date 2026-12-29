@@ -283,8 +283,8 @@ export async function sendNotification(title: string, options: NotificationOptio
 // Extensive Motivational Quotes Pool
 export const MOTIVATIONAL_NOTIFICATIONS = [
   {
-    title: "⚡ Rival Activity Alert",
-    body: "Your competitors are solving PYQs right now. Don't leave your rank to chance!"
+    title: "⚡ Momentum Alert",
+    body: "Consistent study blocks compound into real mastery. Lock in for the next session!"
   },
   {
     title: "🔥 Discipline Equals Freedom",

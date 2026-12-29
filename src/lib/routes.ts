@@ -1,14 +1,13 @@
 export const APP_TAB_IDS = [
   'dashboard',
   'syllabus',
-  'protocols',
+  'habits',
   'quests',
   'store',
   'settings',
   'history',
   'analytics',
   'backlog',
-  'rivals',
   'profile',
 ] as const;
 
@@ -27,6 +26,8 @@ export function getTabFromPathname(pathname: string): AppTabId | null {
     .toLowerCase();
   if (!cleaned || cleaned === '/') return 'dashboard';
   const segment = cleaned.startsWith('/') ? cleaned.slice(1) : cleaned;
+  // Backward-compatible alias for legacy /protocols links
+  if (segment === 'protocols') return 'habits';
   if (isValidAppTab(segment)) return segment;
   return null;
 }

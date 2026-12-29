@@ -896,8 +896,8 @@ const Settings = React.memo(function Settings() {
                 <div className="flex items-center gap-2.5">
                   <Zap className="w-4 h-4 text-yellow-500 shrink-0" />
                   <div>
-                    <p className="font-bold text-xs text-slate-900 dark:text-white">Motivational & Rival Alerts</p>
-                    <p className="text-[11px] text-slate-500">Competitor check-ins & tough-love boosts</p>
+                    <p className="font-bold text-xs text-slate-900 dark:text-white">Motivational Alerts</p>
+                    <p className="text-[11px] text-slate-500">Focus check-ins &amp; study momentum boosts</p>
                   </div>
                 </div>
                 <div

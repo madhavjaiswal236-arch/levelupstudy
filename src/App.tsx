@@ -102,7 +102,6 @@ import { TextReveal } from "./components/ui/text-reveal";
 import { PageSkeleton } from "./components/PageSkeleton";
 
 const Protocols = lazy(() => import("./pages/Protocols"));
-const Rivals = lazy(() => import("./pages/Rivals"));
 const BacklogHQ = lazy(() => import("./pages/BacklogHQ"));
 const Profile = lazy(() => import("./pages/Profile"));
 const History = lazy(() => import("./pages/History"));
@@ -607,10 +606,10 @@ function AppContent() {
       message:
         "Track your command over topics. Focus on weaknesses before they become liabilities.",
     },
-    protocols: {
-      title: "Daily Rituals",
+    habits: {
+      title: "Daily Habits",
       message:
-        "Strict protocols ensure consistent performance. Follow them religiously.",
+        "Small daily reps compound into unbreakable momentum. Keep the chain alive.",
     },
     quests: {
       title: "Side Missions",
@@ -631,11 +630,6 @@ function AppContent() {
       title: "Metrics Hub",
       message:
         "Data doesn't lie. Use these charts to optimize your study grind.",
-    },
-    rivals: {
-      title: "Arena",
-      message:
-        "Compete against your peers. Let their progress be your motivation.",
     },
     profile: {
       title: "Identity",
@@ -1304,8 +1298,7 @@ function AppContent() {
           h: "history",
           a: "analytics",
           m: "quests",
-          p: "protocols",
-          r: "rivals",
+          p: "habits",
           b: "backlog",
           t: "backlog",
           i: "profile",
@@ -1380,9 +1373,8 @@ function AppContent() {
     { id: "analytics", label: "Analytics", icon: LineChart, requiredLevel: 1 },
     { id: "history", label: "History", icon: RefreshCw, requiredLevel: 1 },
     { id: "quests", label: "Missions", icon: Target, requiredLevel: 3 },
-    { id: "protocols", label: "Protocols", icon: Shield, requiredLevel: 4 },
+    { id: "habits", label: "Habits", icon: Shield, requiredLevel: 4 },
     { id: "store", label: "Store", icon: ShoppingBag, requiredLevel: 8 },
-    { id: "rivals", label: "Rivals (simulated)", icon: Target, requiredLevel: 1 },
     { id: "backlog", label: "Tracker 360", icon: Layers, requiredLevel: 1 },
     { id: "profile", label: "Profile", icon: User, requiredLevel: 1 },
     { id: "settings", label: "Settings", icon: SettingsIcon, requiredLevel: 1 },
@@ -1639,6 +1631,7 @@ function AppContent() {
         return <Dashboard />;
       case "syllabus":
         return <Syllabus />;
+      case "habits":
       case "protocols":
         return <Protocols />;
       case "quests":
@@ -1653,8 +1646,6 @@ function AppContent() {
         return <Analytics />;
       case "backlog":
         return <BacklogHQ />;
-      case "rivals":
-        return <Rivals onNavigate={handleTabChange} />;
       case "profile":
         return <Profile />;
       default:
@@ -2950,17 +2941,10 @@ function AppContent() {
                         },
                         {
                           key: "P",
-                          label: "Protocols",
-                          desc: "Daily habits & logs",
+                          label: "Habits",
+                          desc: "Daily habits, goals & Life OS",
                           icon: Shield,
                           req: 4,
-                        },
-                        {
-                          key: "R",
-                          label: "Peers",
-                          desc: "Social rankings",
-                          icon: Swords,
-                          req: 5,
                         },
                         {
                           key: "B",
