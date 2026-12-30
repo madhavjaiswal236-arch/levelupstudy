@@ -573,21 +573,45 @@ export function buildLifeOsSyncPayload(
   const sleepHoursToday = sleepTodayMins > 0 ? Math.round((sleepTodayMins / 60) * 10) / 10 : null;
   const sleepRatio = sleepTodayMins > 0 ? Math.min(1, sleepTodayMins / sleepGoalMins) : 0;
 
-  const activeDimensions: number[] = [];
-  if (tasksTotal > 0) activeDimensions.push(tasksRatio);
-  if (habitsTotal > 0) activeDimensions.push(habitsRatio);
-  if (focusMinutesToday > 0 || focusTargetMinutes > 0) activeDimensions.push(focusRatio);
-  if (sleepTodayMins > 0) activeDimensions.push(sleepRatio);
+  // Match Life OS 2027's exact dayScore math:
+  // Body = sleep (when logged), Work = tasks + habits + focus (when > 0),
+  // Mind / People activate from Life OS personal data via progress.ts.
+  const bodyLines: number[] = [];
+  if (sleepTodayMins > 0) bodyLines.push(sleepRatio);
+  const workLines: number[] = [];
+  for (const it of todayItems) workLines.push(it.done ? 1 : 0);
+  for (const hb of habits) workLines.push(hb.log[todayStr] ? 1 : 0);
+  if (focusMinutesToday > 0) workLines.push(1);
+
+  const avgPct = (vals: number[]) =>
+    vals.length > 0
+      ? Math.round((vals.reduce((s, v) => s + Math.min(1, Math.max(0, v)), 0) / vals.length) * 100)
+      : null;
+  const bodyPct = avgPct(bodyLines);
+  const workPct = avgPct(workLines);
+  const activeAreaPcts = [bodyPct, workPct].filter((p): p is number => p !== null);
   const overallPercent =
-    activeDimensions.length > 0
-      ? Math.round(
-          (activeDimensions.reduce((sum, v) => sum + v, 0) / activeDimensions.length) * 100,
-        )
+    activeAreaPcts.length > 0
+      ? Math.round(activeAreaPcts.reduce((s, v) => s + v, 0) / activeAreaPcts.length)
       : 0;
 
   const summary: LifeOsAlignmentSummary = {
     overallPercent,
     todayStr,
+    areas: {
+      body: {
+        percent: bodyPct,
+        done: bodyLines.filter((v) => v >= 0.999).length,
+        total: bodyLines.length,
+      },
+      mind: { percent: null, done: 0, total: 0 },
+      work: {
+        percent: workPct,
+        done: workLines.filter((v) => v >= 0.999).length,
+        total: workLines.length,
+      },
+      people: { percent: null, done: 0, total: 0 },
+    },
     tasksDone,
     tasksTotal,
     tasksRatio,
@@ -607,6 +631,7 @@ export function buildLifeOsSyncPayload(
     backlogChaptersRemaining: remainingChapters,
     daysToExam,
     examLabel,
+    hasLiveLifeOsData: false,
   };
 
   return { payload, summary };

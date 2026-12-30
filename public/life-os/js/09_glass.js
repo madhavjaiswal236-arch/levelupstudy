@@ -4,7 +4,7 @@
   'use strict';
   var WP = window.WP = window.WP || {};
   var calm = window.matchMedia('(prefers-reduced-motion: reduce)');
-  var canBend = !!(window.CSS && CSS.supports && CSS.supports('backdrop-filter', 'url(#a)')) && /Chrome\//.test(navigator.userAgent);
+  var canBend = false;
   var filters = {}, defs = null, queued = 0, n = 0;
 
   /* ---- glass edges that bend the photo behind them; rebuilt only when a size changes ---- */

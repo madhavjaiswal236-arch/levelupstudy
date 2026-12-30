@@ -2,12 +2,18 @@ import React, { useMemo } from 'react';
 import { motion } from 'motion/react';
 import {
   ArrowUpRight,
+  BookOpen,
   CalendarClock,
   CheckCircle2,
+  Droplets,
+  Dumbbell,
   Flame,
   Moon,
+  NotebookPen,
+  Pill,
   Sparkles,
   Timer,
+  Users,
   Layers,
 } from 'lucide-react';
 import type { LifeOsAlignmentSummary } from '@/lib/lifeos/types';
@@ -45,43 +51,47 @@ export const LifeOsPortalGate = React.memo(function LifeOsPortalGate({
   const segments = useMemo(
     () => [
       {
-        key: 'tasks',
-        label: 'Tasks',
-        ratio: Math.min(1, Math.max(0, summary.tasksRatio)),
+        key: 'body',
+        label: 'Body',
+        percent: summary.areas.body.percent,
+        ratio: summary.areas.body.percent != null ? summary.areas.body.percent / 100 : 0,
         color: '#ff7a2f',
         glow: 'rgba(255, 122, 47, 0.55)',
         start: 8,
         end: 82,
       },
       {
-        key: 'habits',
-        label: 'Habits',
-        ratio: Math.min(1, Math.max(0, summary.habitsRatio)),
-        color: '#ffd9a0',
-        glow: 'rgba(255, 217, 160, 0.45)',
+        key: 'mind',
+        label: 'Mind',
+        percent: summary.areas.mind.percent,
+        ratio: summary.areas.mind.percent != null ? summary.areas.mind.percent / 100 : 0,
+        color: '#5ac8fa',
+        glow: 'rgba(90, 200, 250, 0.48)',
         start: 98,
         end: 172,
       },
       {
-        key: 'focus',
-        label: 'Focus',
-        ratio: Math.min(1, Math.max(0, summary.focusRatio)),
-        color: '#5ac8fa',
-        glow: 'rgba(90, 200, 250, 0.48)',
+        key: 'work',
+        label: 'Work',
+        percent: summary.areas.work.percent,
+        ratio: summary.areas.work.percent != null ? summary.areas.work.percent / 100 : 0,
+        color: '#ffd9a0',
+        glow: 'rgba(255, 217, 160, 0.45)',
         start: 188,
         end: 262,
       },
       {
-        key: 'sleep',
-        label: 'Sleep',
-        ratio: Math.min(1, Math.max(0, summary.sleepRatio)),
+        key: 'people',
+        label: 'People',
+        percent: summary.areas.people.percent,
+        ratio: summary.areas.people.percent != null ? summary.areas.people.percent / 100 : 0,
         color: '#c084fc',
         glow: 'rgba(192, 132, 252, 0.45)',
         start: 278,
         end: 352,
       },
     ],
-    [summary.tasksRatio, summary.habitsRatio, summary.focusRatio, summary.sleepRatio],
+    [summary.areas],
   );
 
   const greetingName = (playerName || '').trim().split(/\s+/)[0] || '';
@@ -205,6 +215,42 @@ export const LifeOsPortalGate = React.memo(function LifeOsPortalGate({
                 {summary.backlogChaptersRemaining === 1 ? 'chapter' : 'chapters'}
               </span>
             )}
+            {summary.waterLabel && (
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-[#5ac8fa]/25 bg-[#0b1822]/65 px-3 py-2 text-xs font-medium text-[#d8f3ff] backdrop-blur-md tabular-nums">
+                <Droplets className="h-3.5 w-3.5 text-[#5ac8fa]" />
+                {summary.waterLabel}
+              </span>
+            )}
+            {summary.workoutLabel && (
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-[#ff7a2f]/25 bg-[#20110a]/65 px-3 py-2 text-xs font-medium text-[#ffe3cf] backdrop-blur-md tabular-nums">
+                <Dumbbell className="h-3.5 w-3.5 text-[#ff7a2f]" />
+                Workout {summary.workoutLabel}
+              </span>
+            )}
+            {summary.suppsLabel && (
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-[#ffd9a0]/25 bg-[#1e160a]/65 px-3 py-2 text-xs font-medium text-[#ffeed2] backdrop-blur-md tabular-nums">
+                <Pill className="h-3.5 w-3.5 text-[#ffd9a0]" />
+                {summary.suppsLabel}
+              </span>
+            )}
+            {summary.readingLabel && (
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-black/50 px-3 py-2 text-xs font-medium text-[#fff4ec] backdrop-blur-md tabular-nums">
+                <BookOpen className="h-3.5 w-3.5 text-[#ffd9a0]" />
+                {summary.readingLabel}
+              </span>
+            )}
+            {summary.journalDone && (
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/25 bg-emerald-950/50 px-3 py-2 text-xs font-medium text-emerald-200 backdrop-blur-md">
+                <NotebookPen className="h-3.5 w-3.5 text-emerald-300" />
+                Journal written
+              </span>
+            )}
+            {summary.peopleLabel && (
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-[#c084fc]/25 bg-[#190e24]/65 px-3 py-2 text-xs font-medium text-purple-100 backdrop-blur-md tabular-nums">
+                <Users className="h-3.5 w-3.5 text-[#c084fc]" />
+                {summary.peopleLabel}
+              </span>
+            )}
           </div>
 
           {/* Primary Entrance Gate CTA */}
@@ -227,7 +273,9 @@ export const LifeOsPortalGate = React.memo(function LifeOsPortalGate({
 
             <div className="flex flex-col text-xs leading-snug text-[#fff2e8]/65">
               <span className="font-medium text-[#fff2e8]/85 tabular-nums">
-                {summary.syncedRecordsTotal} LevelUp entries ready to sync
+                {summary.hasLiveLifeOsData
+                  ? `${summary.syncedRecordsTotal} LevelUp + ${summary.personalEntriesCount || 0} personal Life OS entries live`
+                  : `${summary.syncedRecordsTotal} LevelUp entries ready to sync`}
               </span>
               <span>Two-way sync · Personal Life OS entries stay isolated per account</span>
             </div>
@@ -288,20 +336,26 @@ export const LifeOsPortalGate = React.memo(function LifeOsPortalGate({
                 <span className="text-2xl font-medium text-[#ffd9a0]/90">%</span>
               </span>
               <span className="mt-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-[#fff2e8]/65">
-                Daily Alignment
+                Of Today Done
               </span>
             </div>
           </div>
 
-          {/* 4-pillar ring legend */}
-          <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3.5 gap-y-1 text-[11px] font-medium text-[#fff2e8]/72">
+          {/* 4-pillar Life OS ring legend */}
+          <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] font-medium tabular-nums">
             {segments.map((seg) => (
-              <span key={seg.key} className="inline-flex items-center gap-1.5">
+              <span
+                key={seg.key}
+                className={`inline-flex items-center gap-1.5 ${
+                  seg.percent != null ? 'text-[#fff2e8]/88' : 'text-[#fff2e8]/42'
+                }`}
+              >
                 <span
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: seg.color }}
+                  className="h-2 w-2 rounded-full shrink-0"
+                  style={{ backgroundColor: seg.percent != null ? seg.color : 'rgba(255,242,232,0.22)' }}
                 />
                 {seg.label}
+                {seg.percent != null && <span className="text-[#fff2e8]/65">{seg.percent}%</span>}
               </span>
             ))}
           </div>

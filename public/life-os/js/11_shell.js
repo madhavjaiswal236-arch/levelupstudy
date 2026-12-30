@@ -933,8 +933,10 @@
       h('div.rail-main', null, menusOn().map(function (m, i) {
         return h('button' + (i >= FEW ? '.extra' : ''), { type: 'button', 'data-view': m[0], title: m[1] + ' (' + (i + 1) + ')', onclick: function () { go(firstOf(m[0])); } }, icon(m[0]), h('span', { text: m[1] }));
       }), h('button.rail-more', { type: 'button', 'aria-label': 'More menus', onclick: moreMenus }, icon('more'), h('span', { text: 'More' }))),
-      h('button.rail-settings', { type: 'button', 'data-view': 'settings', title: 'Settings', onclick: function () { go('settings'); } }, icon('settings'), h('span', { text: 'Settings' })),
-      (window.parent && window.parent !== window) ? h('button.rail-back', { type: 'button', title: 'Back to LevelUp Habits', 'aria-label': 'Back to LevelUp Habits', 'data-fk': 'lu-back', onclick: function () { if (WP.bridge && WP.bridge.close) WP.bridge.close(); } }, icon('left'), h('span', { text: 'LevelUp' })) : null);
+      h('button.rail-settings', { type: 'button', 'data-view': 'settings', title: 'Settings', onclick: function () { go('settings'); } }, icon('settings'), h('span', { text: 'Settings' })));
+    if (window.parent && window.parent !== window) {
+      rail.appendChild(h('button.rail-back', { type: 'button', title: 'Back to LevelUp Habits', 'aria-label': 'Back to LevelUp Habits', 'data-fk': 'lu-back', onclick: function () { if (WP.bridge && WP.bridge.close) WP.bridge.close(); } }, icon('left'), h('span', { text: 'LevelUp' })));
+    }
   }
   function fit() {
     var w = window.innerWidth, hh = window.innerHeight, phone = w <= 760;

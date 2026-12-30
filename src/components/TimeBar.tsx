@@ -64,30 +64,6 @@ export const TimeBar: React.FC<TimeBarProps> = React.memo(({ endDateStr, require
         <div className="relative w-10 md:w-14 min-h-[160px] md:min-h-[200px] bg-[#071813] dark:bg-[#02140d] border border-emerald-500/40 dark:border-emerald-500/50 rounded-lg md:rounded-xl overflow-hidden shrink-0 shadow-[0_0_12px_rgba(16,185,129,0.2),inset_0_0_10px_rgba(16,185,129,0.12)] ring-1 ring-emerald-500/25 flex flex-col justify-end">
           {/* Pure CSS Drops falling effect - EXACTLY 1 drop per second */}
           <div className="absolute inset-0 z-0 rounded-lg md:rounded-xl overflow-hidden pointer-events-none">
-            <style>
-              {`
-              @keyframes exactOneDropPerSecond {
-                0% {
-                  transform: translate3d(-50%, -20px, 0) scaleY(1.3);
-                  opacity: 0;
-                }
-                12% {
-                  opacity: 1;
-                }
-                85% {
-                  opacity: 0.95;
-                }
-                100% {
-                  transform: translate3d(-50%, 215px, 0) scaleY(0.75);
-                  opacity: 0;
-                }
-              }
-              .timebar-drop-single {
-                animation: exactOneDropPerSecond 1.0s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
-                will-change: transform, opacity;
-              }
-              `}
-            </style>
             {/* Strictly ONE dark crimson-red drop falling per second */}
             <div className="timebar-drop-single absolute top-0 left-1/2 w-1.5 md:w-2 h-4 md:h-5 bg-[#dc2626] rounded-full shadow-[0_0_8px_rgba(220,38,38,0.85)]" />
           </div>
