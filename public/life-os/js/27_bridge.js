@@ -18,6 +18,8 @@
   var emittedFocusIds = {};
   var syncCount = 0;
   var rolloverMinutes = 0;
+  var lastPayloadSig = '';
+  var progressTimer = null;
 
   function isLuId(val) {
     return typeof val === 'string' && val.indexOf(LU_PREFIX) === 0;
@@ -84,8 +86,31 @@
     return hh + ':' + mm;
   }
 
+  function computePayloadSig(payload) {
+    try {
+      return JSON.stringify({
+        p: payload.profile,
+        t: payload.todayStr,
+        i: payload.items,
+        h: payload.habits,
+        g: payload.goals,
+        st: payload.streaks,
+        f: payload.focus,
+        b: payload.books,
+        sl: payload.sleep,
+      });
+    } catch (e) {
+      return '';
+    }
+  }
+
   function applySyncPayload(payload) {
     if (!payload || typeof payload !== 'object' || !S) return;
+    var nextSig = computePayloadSig(payload);
+    if (nextSig && nextSig === lastPayloadSig && syncCount > 0) {
+      return;
+    }
+    var isFirstSync = syncCount === 0;
     isApplyingSync = true;
     try {
       S.change(
@@ -235,16 +260,19 @@
             });
           }
 
-          // Normalize once so all screens can trust every invariant
-          var normalized = S.normalize(s);
-          Object.keys(normalized).forEach(function (k) {
-            s[k] = normalized[k];
-          });
+          // Normalize once on initial sync only so subsequent incremental syncs stay sub-millisecond
+          if (isFirstSync) {
+            var normalized = S.normalize(s);
+            Object.keys(normalized).forEach(function (k) {
+              s[k] = normalized[k];
+            });
+          }
         },
         { why: 'levelup-sync' },
       );
 
       syncCount += 1;
+      lastPayloadSig = nextSig;
       lastSyncedSnapshot = snapshotTrackedState(S.get());
       // Seed emittedFocusIds so synced/historical focus sessions are never echoed back
       Object.keys(lastSyncedSnapshot.focusIds).forEach(function (id) {
@@ -256,24 +284,168 @@
 
     if (WP.app && WP.app.newDay && WP.app.newDay()) {
       // Logical day shifted to match LevelUp rolloverTime; newDay already redrew views
-    } else if (WP.app && WP.app.redraw) {
-      WP.app.redraw();
     }
     postToParent({
       type: 'LIFEOS_SYNC_ACK',
       syncCount: syncCount,
       namespace: S.ns || 'guest',
     });
+    scheduleProgressSnapshot(false);
+  }
+
+  function computeProgressSnapshot() {
+    if (!S || !WP.app || !WP.app.today || !WP.app.dayScore) return null;
+    try {
+      var date = WP.app.today();
+      var st = S.get();
+      var p = st.profile || {};
+      var ds = WP.app.dayScore(date);
+      if (!ds || !ds.areas) return null;
+
+      function areaSummary(key) {
+        var entry = ds.areas[key] || { lines: [], v: null };
+        var lns = Array.isArray(entry.lines) ? entry.lines : [];
+        return {
+          percent: entry.v == null ? null : Math.max(0, Math.min(100, Math.round(entry.v * 100))),
+          done: lns.filter(function (l) { return l && l.v >= 0.999; }).length,
+          total: lns.length,
+        };
+      }
+
+      var occ = WP.app.occurrences ? WP.app.occurrences(date) : [];
+      var tasksTotal = 0, tasksDone = 0;
+      occ.forEach(function (o) {
+        if (o && o.item && !o.item.wk) {
+          tasksTotal += 1;
+          if (o.done) tasksDone += 1;
+        }
+      });
+
+      var habitsTotal = 0, habitsDone = 0;
+      (st.habits || []).forEach(function (hb) {
+        if (D && D.scheduled && D.scheduled(hb, date)) {
+          habitsTotal += 1;
+          if (hb.log && hb.log[date]) habitsDone += 1;
+        }
+      });
+
+      var focusMinutesToday = ((st.focus && st.focus.sessions) || []).reduce(function (acc, f) {
+        return acc + (f && f.date === date ? Math.max(0, Number(f.minutes) || 0) : 0);
+      }, 0);
+
+      var sleepMin = st.sleep && st.sleep[date] && st.sleep[date].min > 0 ? Math.round(st.sleep[date].min) : null;
+      var sleepGoalMin = p.sleepGoal >= 60 ? Math.round(p.sleepGoal) : 420;
+
+      var waterMl = WP.app.waterOn ? WP.app.waterOn(date) : 0;
+      var waterLabel = waterMl > 0 && WP.app.fmtWater ? (WP.app.fmtWater(waterMl, true) + ' water') : undefined;
+
+      var workoutLabel;
+      if (WP.train && WP.train.sessionOn) {
+        var wo = WP.train.sessionOn(st.workout, date);
+        if (wo && wo.sets && wo.sets.length) workoutLabel = wo.sets.length + ' sets';
+      }
+
+      var suppsDue = (st.supps || []).filter(function (q) { return WP.kit && WP.kit.suppDue && WP.kit.suppDue(q, date); });
+      var suppsDone = suppsDue.filter(function (q) { return q.log && q.log[date]; }).length;
+      var suppsLabel = suppsDue.length ? (suppsDone + '/' + suppsDue.length + ' supps') : undefined;
+
+      var pagesRead = WP.kit && WP.kit.readOn ? WP.kit.readOn(st.books || [], date) : 0;
+      var readingLabel = pagesRead > 0
+        ? (p.readGoal ? (pagesRead + '/' + p.readGoal + 'p read') : (pagesRead + 'p read'))
+        : undefined;
+
+      var jr = st.journal && st.journal[date];
+      var journalDone = !!(jr && (jr.text || jr.mood));
+
+      var talkedCount = (st.people || []).filter(function (q) { return q.log && q.log[date]; }).length;
+      var peopleLabel = talkedCount > 0 ? (talkedCount + ' connected') : undefined;
+
+      var personalEntriesCount =
+        (st.items || []).filter(function (x) { return !isLuId(x.uid); }).length +
+        (st.habits || []).filter(function (x) { return !isLuId(x.id); }).length +
+        (st.goals || []).filter(function (x) { return !isLuId(x.id); }).length +
+        (st.books || []).filter(function (x) { return !isLuId(x.id); }).length +
+        suppsDue.length +
+        ((st.workout && st.workout.sessions) || []).length +
+        (st.people || []).length +
+        (waterMl > 0 ? 1 : 0) +
+        (journalDone ? 1 : 0);
+
+      var snap = {
+        date: date,
+        updatedAt: Date.now(),
+        overallPercent: ds.shown != null ? ds.shown : 0,
+        areas: {
+          body: areaSummary('body'),
+          mind: areaSummary('mind'),
+          work: areaSummary('work'),
+          people: areaSummary('people'),
+        },
+        tasksDone: tasksDone,
+        tasksTotal: tasksTotal,
+        habitsDone: habitsDone,
+        habitsTotal: habitsTotal,
+        focusMinutesToday: Math.round(focusMinutesToday),
+        sleepMinutesToday: sleepMin,
+        sleepGoalMinutes: sleepGoalMin,
+        waterLabel: waterLabel,
+        workoutLabel: workoutLabel,
+        suppsLabel: suppsLabel,
+        readingLabel: readingLabel,
+        journalDone: journalDone,
+        peopleLabel: peopleLabel,
+        personalEntriesCount: personalEntriesCount,
+      };
+
+      try {
+        localStorage.setItem(((S && S.baseKey) || 'lifeOS.v1') + '.summary', JSON.stringify(snap));
+      } catch (e) {}
+
+      return snap;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function emitProgressSnapshot() {
+    if (progressTimer) {
+      clearTimeout(progressTimer);
+      progressTimer = null;
+    }
+    var snap = computeProgressSnapshot();
+    if (snap) {
+      postToParent({
+        type: 'LIFEOS_PROGRESS_SNAPSHOT',
+        progress: snap,
+      });
+    }
+    return snap;
+  }
+
+  function scheduleProgressSnapshot(immediate) {
+    if (immediate) {
+      emitProgressSnapshot();
+      return;
+    }
+    if (progressTimer) clearTimeout(progressTimer);
+    progressTimer = setTimeout(function () {
+      progressTimer = null;
+      emitProgressSnapshot();
+    }, 100);
   }
 
   function handleLocalChange(why) {
     if (isApplyingSync || why === 'levelup-sync' || why === 'status' || why === 'remote') {
       if (why === 'remote') {
         lastSyncedSnapshot = snapshotTrackedState(S.get());
+        scheduleProgressSnapshot(false);
       }
       return;
     }
-    if (!lastSyncedSnapshot || !isEmbedded) return;
+    if (!lastSyncedSnapshot || !isEmbedded) {
+      scheduleProgressSnapshot(false);
+      return;
+    }
 
     var next = snapshotTrackedState(S.get());
     var prev = lastSyncedSnapshot;
@@ -369,6 +541,8 @@
         },
       });
     });
+
+    scheduleProgressSnapshot(false);
   }
 
   function onMessage(event) {
@@ -398,12 +572,15 @@
       window.addEventListener('message', onMessage);
     },
     afterStart: function () {
+      emitProgressSnapshot();
       postToParent({
         type: 'LIFEOS_READY',
         namespace: (S && S.ns) || 'guest',
       });
     },
+    getProgressSnapshot: computeProgressSnapshot,
     close: function () {
+      emitProgressSnapshot();
       postToParent({ type: 'LIFEOS_CLOSE' });
     },
     getToday: function () {

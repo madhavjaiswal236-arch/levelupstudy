@@ -8,7 +8,13 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContai
 import { TourStep, useTour } from '@/components/TourGuide';
 import { useIsDesktopWorkspace } from '@/hooks/useIsDesktopWorkspace';
 import { buildLifeOsSyncPayload } from '@/lib/lifeos/mapper';
-import type { LifeOsAction } from '@/lib/lifeos/types';
+import type { LifeOsAction, LifeOsProgressSnapshot } from '@/lib/lifeos/types';
+import {
+  getLifeOsStorageKey,
+  getLifeOsSummaryKey,
+  mergeLifeOsProgressIntoSummary,
+  readStoredLifeOsProgress,
+} from '@/lib/lifeos/progress';
 import { LifeOsPortalGate } from '@/components/lifeos/LifeOsPortalGate';
 import { LifeOsWorkspaceOverlay } from '@/components/lifeos/LifeOsWorkspaceOverlay';
 import { processCanonicalTaskToggle } from '@/lib/taskContract';
@@ -338,6 +344,49 @@ const Protocols = React.memo(function Protocols() {
    todayDateKey,
  ]);
 
+ const pendingProgressRef = useRef<LifeOsProgressSnapshot | null>(null);
+ const [lifeOsProgress, setLifeOsProgress] = useState<LifeOsProgressSnapshot | null>(() =>
+   readStoredLifeOsProgress(activeNamespace, todayDateKey),
+ );
+
+ useEffect(() => {
+   if (!isLifeOsOpen) {
+     const pending = pendingProgressRef.current;
+     pendingProgressRef.current = null;
+     setLifeOsProgress(pending ?? readStoredLifeOsProgress(activeNamespace, todayDateKey));
+   }
+ }, [activeNamespace, todayDateKey, isLifeOsOpen]);
+
+ const handleLiveLifeOsProgress = useCallback(
+   (snap: LifeOsProgressSnapshot) => {
+     // Avoid re-rendering the entire Habits grid & Recharts chart behind the opaque full-screen overlay
+     if (isLifeOsOpen) {
+       pendingProgressRef.current = snap;
+       return;
+     }
+     setLifeOsProgress(snap);
+   },
+   [isLifeOsOpen],
+ );
+
+ useEffect(() => {
+   if (typeof window === 'undefined') return;
+   const storageKey = getLifeOsStorageKey(activeNamespace);
+   const summaryKey = getLifeOsSummaryKey(activeNamespace);
+   const handleStorage = (e: StorageEvent) => {
+     if (e.key === storageKey || e.key === summaryKey || e.key === null) {
+       setLifeOsProgress(readStoredLifeOsProgress(activeNamespace, todayDateKey));
+     }
+   };
+   window.addEventListener('storage', handleStorage);
+   return () => window.removeEventListener('storage', handleStorage);
+ }, [activeNamespace, todayDateKey]);
+
+ const lifeOsGateSummary = useMemo(
+   () => mergeLifeOsProgressIntoSummary(lifeOsBundle.summary, lifeOsProgress),
+   [lifeOsBundle.summary, lifeOsProgress],
+ );
+
  const handleLifeOsAction = useCallback(
    (action: LifeOsAction) => {
      if (action.kind === 'TOGGLE_TODO') {
@@ -544,7 +593,7 @@ const Protocols = React.memo(function Protocols() {
  {isDesktopWorkspace && (
    <>
      <LifeOsPortalGate
-       summary={lifeOsBundle.summary}
+       summary={lifeOsGateSummary}
        playerName={playerName}
        onEnter={() => setIsLifeOsOpen(true)}
      />
@@ -552,8 +601,14 @@ const Protocols = React.memo(function Protocols() {
        isOpen={isLifeOsOpen}
        namespace={activeNamespace}
        payload={lifeOsBundle.payload}
-       onClose={() => setIsLifeOsOpen(false)}
+       onClose={() => {
+         setIsLifeOsOpen(false);
+         const pending = pendingProgressRef.current;
+         pendingProgressRef.current = null;
+         setLifeOsProgress(pending ?? readStoredLifeOsProgress(activeNamespace, todayDateKey));
+       }}
        onAction={handleLifeOsAction}
+       onProgress={handleLiveLifeOsProgress}
      />
    </>
  )}

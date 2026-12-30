@@ -1561,6 +1561,16 @@ i.now { background: var(--lamp); box-shadow: 0 0 .5rem rgba(var(--rgb), .9); }
 
 
 /* ---------- LevelUp Study integration ---------- */
+.embers {
+  position: fixed;
+  z-index: 1;
+  pointer-events: none;
+  will-change: transform;
+  transform: translateZ(0);
+}
+.glass {
+  contain: layout style;
+}
 .rail-back {
   color: var(--ac) !important;
   opacity: .92;

@@ -118,9 +118,47 @@ export interface LifeOsSyncPayload {
   sleep: Record<string, LifeOsSleepRecord>;
 }
 
+export interface LifeOsAreaScore {
+  percent: number | null;
+  done: number;
+  total: number;
+}
+
+export interface LifeOsProgressSnapshot {
+  date: string;
+  updatedAt: number;
+  overallPercent: number;
+  areas: {
+    body: LifeOsAreaScore;
+    mind: LifeOsAreaScore;
+    work: LifeOsAreaScore;
+    people: LifeOsAreaScore;
+  };
+  tasksDone: number;
+  tasksTotal: number;
+  habitsDone: number;
+  habitsTotal: number;
+  focusMinutesToday: number;
+  sleepMinutesToday: number | null;
+  sleepGoalMinutes: number;
+  waterLabel?: string;
+  workoutLabel?: string;
+  suppsLabel?: string;
+  readingLabel?: string;
+  journalDone?: boolean;
+  peopleLabel?: string;
+  personalEntriesCount: number;
+}
+
 export interface LifeOsAlignmentSummary {
   overallPercent: number;
   todayStr: string;
+  areas: {
+    body: LifeOsAreaScore;
+    mind: LifeOsAreaScore;
+    work: LifeOsAreaScore;
+    people: LifeOsAreaScore;
+  };
   tasksDone: number;
   tasksTotal: number;
   tasksRatio: number;
@@ -139,6 +177,14 @@ export interface LifeOsAlignmentSummary {
   backlogChaptersRemaining: number;
   daysToExam: number | null;
   examLabel: string;
+  waterLabel?: string;
+  workoutLabel?: string;
+  suppsLabel?: string;
+  readingLabel?: string;
+  journalDone?: boolean;
+  peopleLabel?: string;
+  personalEntriesCount?: number;
+  hasLiveLifeOsData?: boolean;
 }
 
 export interface LifeOsSourceState {
@@ -187,6 +233,7 @@ export type LifeOsAction =
 export type LifeOsMessageFromIframe =
   | { type: 'LIFEOS_READY'; namespace?: string }
   | { type: 'LIFEOS_SYNC_ACK'; syncCount?: number; namespace?: string }
+  | { type: 'LIFEOS_PROGRESS_SNAPSHOT'; progress: LifeOsProgressSnapshot }
   | { type: 'LIFEOS_CLOSE' }
   | { type: 'LIFEOS_ACTION'; action: LifeOsAction };
 

@@ -180,7 +180,7 @@
   }
   /* some browsers do not tell a tab what another one saved, so it also looks for itself */
   function look() { if (sync()) emit('remote'); }
-  window.addEventListener('focus', look); if (window.setInterval) window.setInterval(look, 2000);
+  window.addEventListener('focus', look); if (window.setInterval) window.setInterval(function () { if (!document.hidden) look(); }, 10000);
   window.addEventListener('storage', function (e) {
     if (e.key === KEY || e.key === REV || e.key === null) { if (e.key === null) { state = blank(); rev = 0; emit('remote'); } else if (sync()) emit('remote'); }
   });

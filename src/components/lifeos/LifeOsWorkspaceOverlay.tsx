@@ -6,6 +6,7 @@ import type {
   LifeOsSyncPayload,
   LifeOsMessageFromIframe,
   LifeOsAction,
+  LifeOsProgressSnapshot,
 } from '@/lib/lifeos/types';
 
 interface LifeOsWorkspaceOverlayProps {
@@ -14,6 +15,7 @@ interface LifeOsWorkspaceOverlayProps {
   payload: LifeOsSyncPayload;
   onClose: () => void;
   onAction: (action: LifeOsAction) => void;
+  onProgress?: (progress: LifeOsProgressSnapshot) => void;
 }
 
 export const LifeOsWorkspaceOverlay = React.memo(function LifeOsWorkspaceOverlay({
@@ -22,12 +24,15 @@ export const LifeOsWorkspaceOverlay = React.memo(function LifeOsWorkspaceOverlay
   payload,
   onClose,
   onAction,
+  onProgress,
 }: LifeOsWorkspaceOverlayProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const latestPayloadRef = useRef<LifeOsSyncPayload>(payload);
   const onActionRef = useRef(onAction);
   const onCloseRef = useRef(onClose);
+  const onProgressRef = useRef(onProgress);
   const isReadyRef = useRef(false);
+  const lastPostedSigRef = useRef<string>('');
 
   const [isReady, setIsReady] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -36,10 +41,29 @@ export const LifeOsWorkspaceOverlay = React.memo(function LifeOsWorkspaceOverlay
   latestPayloadRef.current = payload;
   onActionRef.current = onAction;
   onCloseRef.current = onClose;
+  onProgressRef.current = onProgress;
 
-  const postSnapshot = useCallback((targetPayload: LifeOsSyncPayload) => {
+  const postSnapshot = useCallback((targetPayload: LifeOsSyncPayload, force = false) => {
     const win = iframeRef.current?.contentWindow;
     if (!win || typeof window === 'undefined') return;
+    let sig = '';
+    try {
+      sig = JSON.stringify({
+        p: targetPayload.profile,
+        t: targetPayload.todayStr,
+        i: targetPayload.items,
+        h: targetPayload.habits,
+        g: targetPayload.goals,
+        st: targetPayload.streaks,
+        f: targetPayload.focus,
+        b: targetPayload.books,
+        sl: targetPayload.sleep,
+      });
+    } catch {
+      sig = '';
+    }
+    if (!force && sig && sig === lastPostedSigRef.current) return;
+    lastPostedSigRef.current = sig;
     try {
       win.postMessage(
         {
@@ -97,9 +121,12 @@ export const LifeOsWorkspaceOverlay = React.memo(function LifeOsWorkspaceOverlay
 
       if (data.type === 'LIFEOS_READY') {
         isReadyRef.current = true;
+        lastPostedSigRef.current = '';
         setIsReady(true);
         setLoadFailed(false);
-        postSnapshot(latestPayloadRef.current);
+        postSnapshot(latestPayloadRef.current, true);
+      } else if (data.type === 'LIFEOS_PROGRESS_SNAPSHOT' && data.progress) {
+        onProgressRef.current?.(data.progress);
       } else if (data.type === 'LIFEOS_CLOSE') {
         onCloseRef.current();
       } else if (data.type === 'LIFEOS_ACTION' && data.action) {
