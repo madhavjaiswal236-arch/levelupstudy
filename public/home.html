@@ -49,10 +49,12 @@
     .nav-container {
       max-width: 1100px;
       margin: 0 auto;
-      padding: 16px 24px;
+      padding: 14px 20px;
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
     }
     .brand {
       display: flex;
@@ -77,7 +79,8 @@
     .nav-links {
       display: flex;
       align-items: center;
-      gap: 20px;
+      gap: 16px;
+      flex-wrap: wrap;
     }
     .nav-link {
       color: var(--text-muted);
@@ -172,8 +175,8 @@
     }
     .features-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-      gap: 24px;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+      gap: 20px;
     }
     .feature-card {
       background: var(--card-bg);
@@ -244,12 +247,14 @@
       color: #22d3ee;
       margin-bottom: 8px;
       font-family: monospace;
+      overflow-wrap: anywhere;
     }
     .scope-card p {
       font-size: 0.9rem;
       color: #94a3b8;
       margin: 0;
       line-height: 1.5;
+      overflow-wrap: anywhere;
     }
     .compliance-notice {
       background: rgba(16, 185, 129, 0.1);
@@ -283,10 +288,17 @@
     .footer-links a:hover {
       color: var(--cyan);
     }
+    @media (max-width: 768px) {
+      .nav-container { flex-direction: column; align-items: stretch; }
+      .nav-links { justify-content: center; gap: 12px 16px; }
+      .cta-btn { width: 100%; text-align: center; }
+    }
     @media (max-width: 640px) {
-      .hero h1 { font-size: 2.2rem; }
-      .hero p { font-size: 1rem; }
-      .transparency-box { padding: 24px; }
+      .hero { padding: 48px 18px 36px; }
+      .hero h1 { font-size: 2rem; }
+      .hero p { font-size: 0.98rem; }
+      .section { padding: 36px 18px; }
+      .transparency-box { padding: 22px 18px; }
     }
   </style>
 </head>
@@ -301,8 +313,9 @@
       </a>
       <div class="nav-links">
         <a href="#features" class="nav-link">Features</a>
-        <a href="#transparency" class="nav-link">Google Data Usage</a>
-        <a href="/privacy.html" class="nav-link">Privacy Policy</a>
+        <a href="/pricing" class="nav-link">Pricing</a>
+        <a href="#transparency" class="nav-link">Data Usage</a>
+        <a href="/privacy.html" class="nav-link">Privacy</a>
         <a href="/terms.html" class="nav-link">Terms</a>
         <a href="/" class="cta-btn">Launch App</a>
       </div>
@@ -384,6 +397,31 @@
       </div>
     </section>
 
+    <!-- Transparent Pricing Preview (Supports Razorpay KYC) -->
+    <section id="pricing" class="section">
+      <div class="transparency-box" style="text-align: center;">
+        <h2>Simple One-Time UPI Passes · No Auto-Renew</h2>
+        <p style="margin: 10px auto 22px; max-width: 620px; color: #cbd5e1;">
+          Free local mode lets you track daily tasks, syllabus, habits, history, missions, and store offline.
+          Upgrade anytime with a one-time pass — zero recurring subscriptions:
+        </p>
+        <div class="scope-list" style="text-align: left;">
+          <div class="scope-card">
+            <h4>₹9 — 30-Day Trial Pass</h4>
+            <p>One-time payment, no auto-renew. Unlocks Cloud Sync, Desktop Life OS 2027, Analytics &amp; Study Coach, AI Mentor (BYOK), and Tracker 360 (capped at 30-day roadmaps) for 30 days.</p>
+          </div>
+          <div class="scope-card">
+            <h4>₹99 — Lifetime Founding Pass <span style="color:#64748b;text-decoration:line-through;font-weight:400;">₹499</span></h4>
+            <p>Pay once, unlocked forever. Includes everything above plus full unlimited Tracker 360 roadmaps (up to 2 years), multi-device Cloud Sync, and future updates.</p>
+          </div>
+        </div>
+        <div style="margin-top: 22px; display: flex; gap: 14px; justify-content: center; flex-wrap: wrap;">
+          <a href="/pricing" style="padding: 12px 24px; border-radius: 12px; background: linear-gradient(90deg, #fbbf24, #fb923c); color: #090d16; font-weight: 800; text-decoration: none;">View Full Pricing</a>
+          <a href="/refund" style="padding: 12px 24px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.2); color: #e2e8f0; font-weight: 600; text-decoration: none;">Refund Policy</a>
+        </div>
+      </div>
+    </section>
+
     <!-- Google Data Usage Transparency (Fulfills Google Requirement 3 & Sensitive Scope Justification) -->
     <section id="transparency" class="section">
       <div class="transparency-box">
@@ -436,15 +474,20 @@
   <!-- Footer with Links to Privacy Policy & Terms (Fulfills Google Requirement 5) -->
   <footer>
     <div class="footer-links">
-      <a href="/home.html">Home</a>
-      <a href="/privacy.html">Privacy Policy</a>
-      <a href="/terms.html">Terms of Service</a>
+      <a href="/home">Home</a>
+      <a href="/pricing">Pricing</a>
+      <a href="/refund">Refund Policy</a>
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/terms">Terms of Service</a>
       <a href="/">Launch App</a>
       <a href="mailto:madhavjaiswal236@gmail.com">Contact Developer</a>
     </div>
     <p>&copy; 2026 LevelUp Study (Tracker 360). All rights reserved.</p>
-    <p style="font-size: 0.8rem; margin-top: 8px; color: #64748b;">
+    <p style="font-size: 0.8rem; margin-top: 8px; color: #94a3b8;">
       Developer: Madhav Jaiswal &bull; Contact: madhavjaiswal236@gmail.com &bull; Hosted on verified domain levelupstudy.vercel.app
+    </p>
+    <p style="font-size: 0.82rem; margin-top: 8px; color: #cbd5e1; font-weight: 600;">
+      Built with ❤️ by Madhav
     </p>
   </footer>
 

@@ -50,6 +50,8 @@ import {
   Compass,
 } from "lucide-react";
 import { useAppContext } from "../context/AppContext";
+import { useEntitlement } from "../context/EntitlementContext";
+import { formatPassLabel, PASS_PLANS } from "../lib/billing/entitlement";
 import {
   getLevelFromXp,
   getXpForLevel,
@@ -86,6 +88,8 @@ import { useTour } from "../components/TourGuide";
 import type { StudentClassOption, TargetExamOption } from "../lib/sync/reconciliation";
 
 const Settings = React.memo(function Settings() {
+  const { canAccess, hasCloudSync, entitlement, openPassModal } = useEntitlement();
+  const hasAiMentorAccess = canAccess("ai_mentor");
   const {
     appStartDate,
     setAppStartDate,
@@ -140,6 +144,10 @@ const Settings = React.memo(function Settings() {
   const [nukeProgress, setNukeProgress] = useState(0);
   const [wipeConfirmText, setWipeConfirmText] = useState("");
   const [wipeFeedback, setWipeFeedback] = useState<string | null>(null);
+  const [nameDraft, setNameDraft] = useState<string>(playerName || "");
+  useEffect(() => {
+    setNameDraft(playerName || "");
+  }, [playerName]);
   const nukeTimerRef = useRef<NodeJS.Timeout | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -217,6 +225,10 @@ const Settings = React.memo(function Settings() {
   };
 
   const handleDeepSync = async () => {
+    if (!hasCloudSync) {
+      openPassModal("Cloud Sync requires an active ₹9 30-Day Trial or ₹99 Lifetime Founding Pass.");
+      return;
+    }
     setIsSavingCloud(true);
     setDeepSyncLog({
       time: new Date().toLocaleTimeString(),
@@ -265,23 +277,24 @@ const Settings = React.memo(function Settings() {
     if (!isWipeConfirmed || nukeTimerRef.current) return;
     setWipeFeedback(null);
     setNukeProgress(0);
+    let current = 0;
     nukeTimerRef.current = setInterval(() => {
-      setNukeProgress((prev) => {
-        if (prev >= 100) {
-          if (nukeTimerRef.current) {
-            clearInterval(nukeTimerRef.current);
-            nukeTimerRef.current = null;
-          }
-          resetApp().then((completed) => {
-            if (!completed) {
-              setNukeProgress(0);
-              setWipeFeedback("Re-authentication was cancelled. No cloud or local data was deleted.");
-            }
-          });
-          return 100;
+      current = Math.min(100, current + 0.5);
+      if (current >= 100) {
+        if (nukeTimerRef.current) {
+          clearInterval(nukeTimerRef.current);
+          nukeTimerRef.current = null;
         }
-        return prev + 0.5; // 20 seconds hold to wipe: 100ms interval * 200 ticks = 20000ms = 20s
-      });
+        setNukeProgress(100);
+        resetApp().then((completed) => {
+          if (!completed) {
+            setNukeProgress(0);
+            setWipeFeedback("Re-authentication was cancelled. No cloud or local data was deleted.");
+          }
+        });
+        return;
+      }
+      setNukeProgress(current);
     }, 100);
   };
 
@@ -329,6 +342,10 @@ const Settings = React.memo(function Settings() {
   };
 
   const handlePushToCloud = async () => {
+    if (!hasCloudSync) {
+      openPassModal("Cloud Sync requires an active ₹9 30-Day Trial or ₹99 Lifetime Founding Pass.");
+      return;
+    }
     setIsSavingCloud(true);
     setCloudStatusMsg(null);
     try {
@@ -408,16 +425,17 @@ const Settings = React.memo(function Settings() {
     setPomoTime(safePomo);
     setDeepWorkTime(safeDeepWork);
     try {
-      localStorage.setItem(
-        getActiveExtendedSettingsKey(),
-        JSON.stringify({
-          rolloverTime,
-          pomoTime: safePomo,
-          deepWorkTime: safeDeepWork,
-          mainGoal,
-        }),
-      );
+      const nextExtended = {
+        rolloverTime,
+        pomoTime: safePomo,
+        deepWorkTime: safeDeepWork,
+        mainGoal,
+      };
+      localStorage.setItem(getActiveExtendedSettingsKey(), JSON.stringify(nextExtended));
       setCachedRolloverTime(rolloverTime);
+      if (hasCloudSync) {
+        void saveStateToCloudNow({ extendedSettings: nextExtended });
+      }
       setSaveSuccessMsg("Configuration saved successfully!");
       setTimeout(() => setSaveSuccessMsg(null), 3500);
     } catch (e) {
@@ -464,9 +482,9 @@ const Settings = React.memo(function Settings() {
         {/* Status Indicators */}
         <div className="flex items-center gap-2 flex-wrap">
           <div className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-mono flex items-center gap-2">
-            <div className={`w-2 h-2 rounded-full ${firebaseUser ? "bg-emerald-500 animate-pulse" : "bg-amber-500"}`} />
+            <div className={`w-2 h-2 rounded-full ${hasCloudSync ? "bg-emerald-500 animate-pulse" : "bg-amber-500"}`} />
             <span className="text-slate-600 dark:text-slate-300 font-semibold">
-              {firebaseUser ? "Cloud Active" : "Local Only"}
+              {hasCloudSync ? "Cloud Active" : "Local Only"}
             </span>
           </div>
           <div className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
@@ -509,11 +527,14 @@ const Settings = React.memo(function Settings() {
                   </label>
                   <input
                     type="text"
-                    value={playerName || ""}
-                    onChange={(e) => setPlayerName(e.target.value)}
+                    value={nameDraft}
+                    onChange={(e) => setNameDraft(e.target.value)}
                     onBlur={() => {
-                      if (!playerName || !playerName.trim()) {
-                        setPlayerName("Player 1");
+                      const trimmed = nameDraft.trim();
+                      if (trimmed) {
+                        setPlayerName(trimmed);
+                      } else {
+                        setNameDraft(playerName || "Player 1");
                       }
                     }}
                     className="w-full bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 transition-colors"
@@ -601,6 +622,10 @@ const Settings = React.memo(function Settings() {
                     value={class11EndDate ? class11EndDate.split("T")[0] : ""}
                     onChange={(e) => {
                       const nextDate = e.target.value;
+                      if (!nextDate) {
+                        setClass11EndDate("");
+                        return;
+                      }
                       // Preserve user's selected daily pace tier (or clamp >16h/day) when exam date changes
                       const prevData = buildAchievableGoalCards(class11EndDate, xp || 0);
                       const prevActiveId = findActiveGoalCardId(
@@ -777,7 +802,33 @@ const Settings = React.memo(function Settings() {
       </div>
 
       {/* SECTION 3: Gemini AI Mentor & Floating Chatbot Key Configuration */}
-      <AiMentorSettingsCard />
+      {hasAiMentorAccess ? (
+        <AiMentorSettingsCard />
+      ) : (
+        <Card className="p-5 border-amber-500/30 bg-amber-500/5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                <Lock className="w-4 h-4 text-amber-500 shrink-0" />
+                <span>Gemini AI Mentor &amp; Pass Status</span>
+                <span className="whitespace-nowrap shrink-0 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                  {formatPassLabel(entitlement)}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Unlock AI Mentor (BYOK Gemini key), Cloud Sync, Life OS 2027, Tracker 360, and Analytics. Local JSON backups stay free.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => openPassModal("Unlock AI Mentor, Cloud Sync, Life OS 2027, Tracker 360, and Analytics.")}
+              className="w-full sm:w-auto rounded-xl bg-gradient-to-r from-amber-400 to-orange-400 px-4 py-2.5 text-xs font-black text-slate-950 shadow-sm hover:brightness-105 cursor-pointer"
+            >
+              Unlock · ₹{PASS_PLANS.pass_30d.amountInr} Trial / ₹{PASS_PLANS.lifetime.amountInr} Lifetime
+            </button>
+          </div>
+        </Card>
+      )}
 
       {/* SECTION 4: Smart Notification System (Full Width Structured Card) */}
       <div>
@@ -1106,14 +1157,14 @@ const Settings = React.memo(function Settings() {
                   </div>
                 </div>
 
-                {firebaseUser ? (
+                {hasCloudSync ? (
                   <span className="px-2.5 py-1 bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-[10px] font-mono font-bold rounded-full flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                     Connected
                   </span>
                 ) : (
                   <span className="px-2.5 py-1 bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-[10px] font-mono font-bold rounded-full">
-                    Local Mode
+                    {firebaseUser ? "Pass Required" : "Local Mode"}
                   </span>
                 )}
               </div>
@@ -1270,7 +1321,7 @@ const Settings = React.memo(function Settings() {
                       Storage Diagnostics & Deep Sync
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Local telemetry & storage quota footprint
+                      Local data &amp; storage usage
                     </p>
                   </div>
                 </div>
@@ -1288,7 +1339,7 @@ const Settings = React.memo(function Settings() {
                   <button
                     type="button"
                     onClick={handleDeepSync}
-                    disabled={isSavingCloud}
+                    disabled={isSavingCloud || !firebaseUser}
                     className="px-3 py-1 text-xs font-mono font-bold bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white rounded-lg transition-all shadow-sm flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                   >
                     {isSavingCloud ? <Loader2 className="w-3 h-3 animate-spin" /> : <CloudUpload className="w-3 h-3" />}
@@ -1325,7 +1376,7 @@ const Settings = React.memo(function Settings() {
                     <span className="text-[10px] font-mono text-slate-500">keys</span>
                   </div>
                   <span className="text-[9px] text-slate-400 font-mono">
-                    {todos.length} active tasks
+                    {todos.filter((t) => !t.isDeleted).length} active tasks
                   </span>
                 </div>
 
@@ -1349,13 +1400,13 @@ const Settings = React.memo(function Settings() {
                     Cloud State
                   </span>
                   <div className="flex items-center gap-1 mt-1">
-                    <div className={`w-1.5 h-1.5 rounded-full ${firebaseUser ? "bg-emerald-500 animate-pulse" : "bg-amber-500"}`} />
+                    <div className={`w-1.5 h-1.5 rounded-full ${hasCloudSync ? "bg-emerald-500 animate-pulse" : "bg-amber-500"}`} />
                     <span className="text-xs font-mono font-bold text-slate-800 dark:text-slate-200 truncate">
-                      {firebaseUser ? "Active" : "Guest"}
+                      {hasCloudSync ? "Active" : firebaseUser ? "Locked" : "Guest"}
                     </span>
                   </div>
                   <span className="text-[9px] text-slate-400 font-mono truncate block">
-                    {firebaseUser?.email ? "Synced" : "Local"}
+                    {hasCloudSync ? "Synced" : "Local"}
                   </span>
                 </div>
               </div>

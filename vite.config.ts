@@ -178,7 +178,7 @@ export default defineConfig(({ mode }) => {
           navigateFallbackDenylist: [
             /^\/api\//,
             /^\/__\//,
-            /^\/(?:home|privacy|terms)\/?(?:\?|$)/,
+            /^\/(?:home|pricing|refund|privacy|terms)\/?(?:\?|$)/,
             /^\/(?:sitemap\.xml|robots\.txt|llms\.txt)/,
             /^\/life-os\//,
             /\.html(?:\?|$)/,

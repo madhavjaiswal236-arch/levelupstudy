@@ -244,7 +244,7 @@ export function LiveDayOverlay({ onClose }: LiveDayOverlayProps) {
               <h1 className="text-3xl md:text-4xl font-black dark:text-white text-slate-900 uppercase tracking-widest mb-1">
                 Live Day{" "}
                 <span className="text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-500">
-                  Telemetry
+                  Overview
                 </span>
               </h1>
               <p className="dark:text-slate-400 text-slate-600 text-sm uppercase tracking-wider font-bold">

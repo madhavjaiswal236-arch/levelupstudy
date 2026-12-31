@@ -8,6 +8,7 @@ import {
   Droplets,
   Dumbbell,
   Flame,
+  Lock,
   Moon,
   NotebookPen,
   Pill,
@@ -22,6 +23,7 @@ interface LifeOsPortalGateProps {
   summary: LifeOsAlignmentSummary;
   onEnter: () => void;
   playerName?: string;
+  locked?: boolean;
 }
 
 const ARC_RADIUS = 84;
@@ -47,6 +49,7 @@ export const LifeOsPortalGate = React.memo(function LifeOsPortalGate({
   summary,
   onEnter,
   playerName,
+  locked = false,
 }: LifeOsPortalGateProps) {
   const segments = useMemo(
     () => [
@@ -155,11 +158,20 @@ export const LifeOsPortalGate = React.memo(function LifeOsPortalGate({
             {/* Eyebrow badge */}
             <div className="flex flex-wrap items-center gap-2.5">
               <span className="inline-flex items-center gap-2 rounded-full border border-[#ff9a52]/30 bg-[#1a100b]/80 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#ffd9a0] backdrop-blur-md">
-                <span className="relative flex h-2 w-2">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#ff7a2f] opacity-75" />
-                  <span className="relative inline-flex h-2 w-2 rounded-full bg-[#ff7a2f]" />
-                </span>
-                Desktop Workspace · Live Sync
+                {locked ? (
+                  <>
+                    <Lock className="h-3 w-3 text-[#ff9a52]" />
+                    Pro Workspace · ₹9 Trial / ₹99 Lifetime
+                  </>
+                ) : (
+                  <>
+                    <span className="relative flex h-2 w-2">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#ff7a2f] opacity-75" />
+                      <span className="relative inline-flex h-2 w-2 rounded-full bg-[#ff7a2f]" />
+                    </span>
+                    Desktop Workspace · Live Sync
+                  </>
+                )}
               </span>
               {summary.daysToExam != null && (
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-black/40 px-3 py-1 text-[11px] font-medium text-white/80 backdrop-blur-md">
@@ -267,8 +279,12 @@ export const LifeOsPortalGate = React.memo(function LifeOsPortalGate({
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-white/35 to-transparent transition-transform duration-700 group-hover/cta:translate-x-full"
               />
-              <span className="relative z-10">Enter Life OS</span>
-              <ArrowUpRight className="relative z-10 h-5 w-5 transition-transform duration-300 group-hover/cta:translate-x-0.5 group-hover/cta:-translate-y-0.5" />
+              <span className="relative z-10">{locked ? 'Unlock Life OS · ₹9 / ₹99' : 'Enter Life OS'}</span>
+              {locked ? (
+                <Lock className="relative z-10 h-4 w-4" />
+              ) : (
+                <ArrowUpRight className="relative z-10 h-5 w-5 transition-transform duration-300 group-hover/cta:translate-x-0.5 group-hover/cta:-translate-y-0.5" />
+              )}
             </motion.button>
 
             <div className="flex flex-col text-xs leading-snug text-[#fff2e8]/65">
@@ -286,7 +302,11 @@ export const LifeOsPortalGate = React.memo(function LifeOsPortalGate({
         <button
           type="button"
           onClick={onEnter}
-          aria-label={`Enter Life OS 2027. Daily alignment ${summary.overallPercent} percent`}
+          aria-label={
+            locked
+              ? 'Unlock Life OS 2027 desktop workspace'
+              : `Enter Life OS 2027. Daily alignment ${summary.overallPercent} percent`
+          }
           className="relative flex flex-col items-center justify-center self-center xl:self-center shrink-0 rounded-full p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ffd9a0] cursor-pointer"
           style={{ width: '256px' }}
         >

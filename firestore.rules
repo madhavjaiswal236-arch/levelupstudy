@@ -8,13 +8,22 @@ service cloud.firestore {
     // Collection: users
     // Document ID: {userId} (must match request.auth.uid)
     // Fields:
-    //   - xp: number [0..10000000] (optional on partial merge, never null; max +2500 delta per update)
-    //   - level: number [1..100] (never null)
-    //   - streakDays: number [0..5000] (never null)
-    //   - questionsSolved: number [0..500000] (never null)
-    //   - playerName: string (<= 80 chars)
-    //   - todos / pendingTasks / history: list (<= 2500 items)
+    //   - xp: number [0..100000000]
+    //   - level: number [1..100]
+    //   - streakDays: number [0..36500]
+    //   - questionsSolved: number [0..10000000]
+    //   - playerName: string (<= 120 chars)
+    //   - todos / pendingTasks / history: list (<= 5000 items)
     //   - updatedAt: timestamp (must equal request.time)
+    //
+    // Collection: entitlements (server-managed ONLY via Service Account / Console)
+    // Document ID: {userId}
+    // Fields:
+    //   - plan: 'pass_30d' | 'lifetime'
+    //   - active: bool (optional; defaults to true when omitted; false revokes immediately)
+    //   - expiresAt: number (epoch ms, required for pass_30d; null/omitted for lifetime)
+    //   - paidAt: number (epoch ms)
+    //   - paymentId / orderId / lastPaymentId: string
     // ===============================================================
 
     function isAuthenticated() {
@@ -27,6 +36,20 @@ service cloud.firestore {
 
     function isOwner(userId) {
       return isAuthenticated() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    function hasActiveEntitlement(userId) {
+      let path = /databases/$(database)/documents/entitlements/$(userId);
+      return exists(path)
+        && (!('active' in get(path).data) || get(path).data.active == true)
+        && (
+          get(path).data.plan == 'lifetime'
+          || (
+            get(path).data.plan == 'pass_30d'
+            && get(path).data.expiresAt is number
+            && get(path).data.expiresAt > request.time.toMillis()
+          )
+        );
     }
 
     function hasValidBoundedFields(data, userId) {
@@ -50,16 +73,24 @@ service cloud.firestore {
         && (!('history' in data) || (data.history is list && data.history.size() <= 5000));
     }
 
+    // Read-only for the owning user; writes allowed ONLY from server Service Account / Console
+    match /entitlements/{userId} {
+      allow get: if isOwner(userId);
+      allow list, create, update, delete: if false;
+    }
+
     match /users/{userId} {
-      allow get, delete: if isOwner(userId);
+      allow get: if isOwner(userId) && hasActiveEntitlement(userId);
+      allow delete: if isOwner(userId);
       allow list: if false;
 
       allow create: if isOwner(userId)
+        && hasActiveEntitlement(userId)
         && hasValidBoundedFields(request.resource.data, userId);
 
       allow update: if isOwner(userId)
+        && hasActiveEntitlement(userId)
         && hasValidBoundedFields(request.resource.data, userId);
-
     }
 
     // Default deny for all other paths (world-readable /test/{testId} removed per FORT-010)

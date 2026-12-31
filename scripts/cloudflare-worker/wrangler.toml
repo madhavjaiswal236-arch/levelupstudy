@@ -1,9 +1,19 @@
-name = "levelup-token-refresher"
+name = "levelup-study-api"
 main = "worker.js"
-compatibility_date = "2024-01-01"
+compatibility_date = "2025-01-01"
 
 [vars]
-ALLOWED_ORIGIN = "*"
-# Set these securely using: npx wrangler secret put GOOGLE_CLIENT_ID
-# and: npx wrangler secret put GOOGLE_CLIENT_SECRET
+# Comma-separated exact HTTPS origins allowed to call this Worker (never use * in production)
+ALLOWED_ORIGINS = "https://levelupstudy.pages.dev,https://levelupstudy.vercel.app"
+ALLOW_PAGES_PREVIEWS = "false"
+FIREBASE_DATABASE_ID = "(default)"
 
+# Set all secrets securely using `npx wrangler secret put <NAME>`:
+#   npx wrangler secret put FIREBASE_PROJECT_ID
+#   npx wrangler secret put FIREBASE_CLIENT_EMAIL
+#   npx wrangler secret put FIREBASE_PRIVATE_KEY
+#   npx wrangler secret put RAZORPAY_KEY_ID
+#   npx wrangler secret put RAZORPAY_KEY_SECRET
+#   npx wrangler secret put RAZORPAY_WEBHOOK_SECRET
+#   npx wrangler secret put GOOGLE_CLIENT_ID
+#   npx wrangler secret put GOOGLE_CLIENT_SECRET

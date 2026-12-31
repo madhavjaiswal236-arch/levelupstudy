@@ -23,6 +23,7 @@
       color: var(--text);
       line-height: 1.7;
       padding: 40px 20px;
+      overflow-wrap: anywhere;
     }
     .container {
       max-width: 860px;
@@ -33,6 +34,11 @@
       border-radius: 20px;
       padding: 48px;
       box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+    }
+    @media (max-width: 640px) {
+      body { padding: 20px 12px; }
+      .container { padding: 24px 18px; border-radius: 16px; }
+      h1 { font-size: 1.7rem; }
     }
     h1 {
       font-size: 2.2rem;
@@ -121,7 +127,7 @@
     </ul>
 
     <h3>B. Academic & Study Progress Data</h3>
-    <p>To deliver JEE tracking, syllabus analytics, and backlog planning, our application collects the study data you input directly:</p>
+    <p>To deliver JEE/NEET tracking, syllabus analytics, and backlog planning, our application collects the study data you input directly:</p>
     <ul>
       <li>Tasks, study plans, syllabus checklist completion states, and backlog schedules.</li>
       <li>Daily question solving statistics (e.g. attempted questions, accuracy rates, and session durations).</li>
@@ -131,7 +137,7 @@
     <h3>C. Google Calendar and Tasks Integration (Optional)</h3>
     <p>If you explicitly grant optional permissions, our application requests access to:</p>
     <ul>
-      <li><strong>Google Calendar (<code>https://www.googleapis.com/auth/calendar</code>):</strong> To create and sync your scheduled revision blocks and exam milestones directly into your personal calendar.</li>
+      <li><strong>Google Calendar (<code>https://www.googleapis.com/auth/calendar</code>):</strong> To create and sync your scheduled revision blocks and exam milestones inside a dedicated <strong>LevelUp Study</strong> secondary calendar without touching events on your personal primary calendar.</li>
       <li><strong>Google Tasks (<code>https://www.googleapis.com/auth/tasks</code>):</strong> To synchronize your daily study tasks and backlog todos with your Google Tasks account.</li>
     </ul>
 
@@ -154,6 +160,7 @@
     <p>Your data is only processed by trusted infrastructure service providers required to operate the app:</p>
     <ul>
       <li><strong>Google Cloud Platform & Google Firebase:</strong> Provides secure cloud database storage (Cloud Firestore) and user authentication (Firebase Auth).</li>
+      <li><strong>Razorpay (Payment Processing):</strong> Processes optional one-time ₹9 / ₹99 digital pass payments in INR via UPI, cards, and netbanking. We only store non-sensitive pass entitlement metadata (Order ID, Payment ID, plan type, and expiry timestamp) and never receive or store your card number or UPI PIN.</li>
     </ul>
 
     <h2>4. Data Storage and Security</h2>
@@ -176,10 +183,12 @@
     <p>If you have any questions, feedback, or data privacy requests regarding this Privacy Policy, please contact our team at:</p>
     <p><strong>Email:</strong> <a href="mailto:madhavjaiswal236@gmail.com">madhavjaiswal236@gmail.com</a><br>
     <strong>Developer:</strong> Madhav Jaiswal<br>
-    <strong>Project:</strong> LevelUp Study (Tracker 360)</p>
+    <strong>Project:</strong> LevelUp Study (Tracker 360)<br>
+    <strong>Links:</strong> <a href="/home">Home</a> &bull; <a href="/pricing">Pricing</a> &bull; <a href="/refund">Refund Policy</a> &bull; <a href="/terms">Terms of Service</a> &bull; <a href="/">Launch App</a></p>
 
     <div class="footer">
-      &copy; 2026 LevelUp Study (Tracker 360). All rights reserved.
+      &copy; 2026 LevelUp Study (Tracker 360). All rights reserved.<br>
+      <span style="display:inline-block;margin-top:6px;color:#cbd5e1;font-weight:600;">Built with ❤️ by Madhav</span>
     </div>
   </div>
 </body>

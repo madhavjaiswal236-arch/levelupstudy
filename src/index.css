@@ -9,7 +9,7 @@
 @theme {
   --animate-shimmer: shimmer 2s infinite;
   --animate-shimmer-bg: shimmer-bg 1s linear infinite;
-  --animate-spin-slow: spin 6s linear infinite;
+  --animate-spin-slow: spin 8s linear infinite;
   @keyframes shimmer {
     0% { transform: translateX(-100%); }
     100% { transform: translateX(100%); }

@@ -308,10 +308,12 @@ describe("Suite 07: AI Mentor Context, Config/Chat Stores, Prompt Safety & Backe
     expect(c.bad).toBe("%E0%A4%A");
   });
 
-  it("S254: isSecureCookieContext handles multi-value X-Forwarded-Host correctly", () => {
+  it("S254: isSecureCookieContext fails closed to Secure on multi-value X-Forwarded-Host", () => {
     expect(isSecureCookieContext("https", "levelupstudy.vercel.app")).toBe(true);
     expect(isSecureCookieContext("http", "localhost:3000")).toBe(false);
-    expect(isSecureCookieContext("http", "localhost:3000, evil.com")).toBe(false);
+    // Any multi-value X-Forwarded-Host header fails closed to Secure so spoofed prefixes cannot downgrade cookies
+    expect(isSecureCookieContext("http", "localhost:3000, evil.com")).toBe(true);
+    expect(isSecureCookieContext("http", "localhost, evil.com")).toBe(true);
   });
 
   it("S255: buildRefreshCookieHeader sets HttpOnly and SameSite/Secure properly for HTTPS vs localhost", () => {
@@ -387,7 +389,8 @@ describe("Suite 07: AI Mentor Context, Config/Chat Stores, Prompt Safety & Backe
     const res = await invokeApi("GET", "/api/health");
     expect(res.statusCode).toBe(200);
     expect(res.json?.status).toBe("ok");
-  });
+    expect(res.headers["x-frame-options"]).toBe("SAMEORIGIN");
+  }, 25000);
 
   it("S257: OPTIONS /api/ai/chat rejects evil cross-origin preflight", async () => {
     const res = await invokeApi("OPTIONS", "/api/ai/chat", {

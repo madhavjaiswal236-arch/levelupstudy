@@ -874,7 +874,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
                         {aiStatus.hasKey ? 'AI Mentor is currently paused' : 'Connect your Gemini API key'}
                       </h2>
                       <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
-                        Add your own Gemini API key in Settings to unlock full-page David Goggins performance coaching, live telemetry analysis across all 80+ metrics, and interactive JEE syllabus Q&amp;A.
+                        Add your own Gemini API key in Settings to unlock full-page David Goggins performance coaching, live insights across all 80+ study stats, and interactive JEE syllabus Q&amp;A.
                       </p>
                       <div className="pt-2">
                         <button
@@ -910,7 +910,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
                         Own the mirror. Ask anything.
                       </h2>
                       <p className="text-sm md:text-[15px] text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
-                        Connected live to your XP, study history, 80+ offline cognitive telemetry signals, syllabus mastery, pending tasks, and Tracker 360 backlog. Ask for an honest audit of your race position or drill into any JEE topic.
+                        Connected live to your XP, study history, 80+ offline study &amp; recovery signals, syllabus mastery, pending tasks, and Tracker 360 backlog. Ask for an honest audit of your race position or drill into any JEE topic.
                       </p>
                     </div>
 
@@ -1028,7 +1028,7 @@ export function FloatingAIMentor({ onOpenSettings, hidden = false }: FloatingAIM
                     <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center shrink-0">
                       <Loader2 className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
                     </div>
-                    <span>Analyzing your live telemetry and preparing response...</span>
+                    <span>Analyzing your study progress and preparing response...</span>
                   </div>
                 )}
 

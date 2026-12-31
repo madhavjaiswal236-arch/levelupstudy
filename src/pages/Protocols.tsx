@@ -7,6 +7,7 @@ import { Button } from '../components/ui/button';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { TourStep, useTour } from '@/components/TourGuide';
 import { useIsDesktopWorkspace } from '@/hooks/useIsDesktopWorkspace';
+import { useEntitlement } from '@/context/EntitlementContext';
 import { buildLifeOsSyncPayload } from '@/lib/lifeos/mapper';
 import type { LifeOsAction, LifeOsProgressSnapshot } from '@/lib/lifeos/types';
 import {
@@ -60,13 +61,15 @@ const Protocols = React.memo(function Protocols() {
  } = useAppContext();
 
  const isDesktopWorkspace = useIsDesktopWorkspace();
+ const { canAccess, openPassModal } = useEntitlement();
+ const hasLifeOsAccess = canAccess('life_os');
  const [isLifeOsOpen, setIsLifeOsOpen] = useState(false);
 
  useEffect(() => {
-   if (!isDesktopWorkspace && isLifeOsOpen) {
+   if ((!isDesktopWorkspace || !hasLifeOsAccess) && isLifeOsOpen) {
      setIsLifeOsOpen(false);
    }
- }, [isDesktopWorkspace, isLifeOsOpen]);
+ }, [isDesktopWorkspace, hasLifeOsAccess, isLifeOsOpen]);
 
  const activeNamespace = useMemo(() => {
    if (firebaseUser?.uid) return firebaseUser.uid;
@@ -91,9 +94,18 @@ const Protocols = React.memo(function Protocols() {
  const [newGoalText, setNewGoalText] = useState('');
  const [newHabitName, setNewHabitName] = useState('');
 
- const habits = allHabits.filter(h => !h.isDeleted);
+  const todosRef = useRef(todos);
+  todosRef.current = todos;
+  const syllabusRef = useRef(syllabus);
+  syllabusRef.current = syllabus;
+  const [dateTick, setDateTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setDateTick((n) => n + 1), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+  const habits = allHabits.filter(h => !h.isDeleted);
   const monthlyGoals = allGoals.filter(g => !g.isDeleted);
-  const currentLogicalDate = useMemo(() => getLogicalDate(), []);
+  const currentLogicalDate = useMemo(() => getLogicalDate(), [dateTick]);
  const todayDateKey = useMemo(() => getStandardDateKey(currentLogicalDate), [currentLogicalDate]);
  const currentDay = currentLogicalDate.getDate();
  const currentMonthKey = useMemo(() => {
@@ -148,7 +160,8 @@ const Protocols = React.memo(function Protocols() {
  }, [totalXpGoal, xp, xpGainedToday, daysLeft]);
 
  const handleApplyAutoGoal = () => {
-   const autoGoalText = `Complete ${autoTargetDailyHours} Hours of Focused JEE Study Daily (${daysLeft} Days Remaining)`;
+   const examLabel = targetExam || 'JEE/NEET';
+   const autoGoalText = `Complete ${autoTargetDailyHours} Hours of Focused ${examLabel} Study Daily (${daysLeft} Days Remaining)`;
    setMonthlyGoals((prev) => {
      if (prev.some((g) => !g.isDeleted && g.text.includes(`${autoTargetDailyHours} Hours`))) return prev;
      const newGoal: MonthlyGoal = {
@@ -210,7 +223,7 @@ const Protocols = React.memo(function Protocols() {
        const newCompletedDays = isCompleted
          ? activeDays.filter((d) => d !== day)
          : [...activeDays, day];
-       return { ...h, completedDays: newCompletedDays, monthKey: currentMonthKey };
+       return { ...h, completedDays: newCompletedDays, monthKey: currentMonthKey, updatedAt: Date.now() };
      }
      return h;
    }),
@@ -389,52 +402,53 @@ const Protocols = React.memo(function Protocols() {
 
  const handleLifeOsAction = useCallback(
    (action: LifeOsAction) => {
-     if (action.kind === 'TOGGLE_TODO') {
-       const targetId = String(action.todoId);
-       const inTodos = todos.some((t) => String(t.id) === targetId);
-       if (inTodos) {
-         const result = processCanonicalTaskToggle(todos, syllabus, targetId, action.completed);
-         setTodos(result.updatedTodos);
-         setSyllabus(result.updatedSyllabus);
-         // Persist updated todos/syllabus synchronously into latestStateRef BEFORE addXp's microtask save runs
-         void saveStateToCloudNow({
-           todos: result.updatedTodos,
-           syllabus: result.updatedSyllabus,
-         });
-         if (result.xpToGrant > 0) {
-           addXp(result.xpToGrant);
+       if (action.kind === 'TOGGLE_TODO') {
+         const targetId = String(action.todoId);
+         const liveTodos = todosRef.current;
+         const liveSyllabus = syllabusRef.current;
+         const nowMs = Date.now();
+         const completedDate = action.completed ? getStandardDateKey(getLogicalDate()) : undefined;
+         const inTodos = liveTodos.some((t) => String(t.id) === targetId);
+         if (inTodos) {
+           const result = processCanonicalTaskToggle(liveTodos, liveSyllabus, targetId, action.completed);
+           todosRef.current = result.updatedTodos;
+           syllabusRef.current = result.updatedSyllabus;
+           setTodos(result.updatedTodos);
+           setSyllabus(result.updatedSyllabus);
+           void saveStateToCloudNow({
+             todos: result.updatedTodos,
+             syllabus: result.updatedSyllabus,
+           });
+           if (result.xpToGrant > 0) {
+             addXp(result.xpToGrant);
+           }
          }
+         const patchTask = (t: any) =>
+           action.completed
+             ? { ...t, completed: true, completedAt: nowMs, completedDate, uncheckedAt: undefined, updatedAt: nowMs }
+             : { ...t, completed: false, uncheckedAt: nowMs, updatedAt: nowMs };
+         setLoggedTasksToday((prev) =>
+           prev.some((t) => String(t.id) === targetId)
+             ? prev.map((t) => (String(t.id) === targetId ? patchTask(t) : t))
+             : prev,
+         );
+         setPendingTasks((prev) =>
+           prev.some((t) => String(t.id) === targetId)
+             ? prev.map((t) => (String(t.id) === targetId ? patchTask(t) : t))
+             : prev,
+         );
+         return;
        }
-       setLoggedTasksToday((prev) =>
-         prev.some((t) => String(t.id) === targetId)
-           ? prev.map((t) =>
-               String(t.id) === targetId
-                 ? { ...t, completed: action.completed, updatedAt: Date.now() }
-                 : t,
-             )
-           : prev,
-       );
-       setPendingTasks((prev) =>
-         prev.some((t) => String(t.id) === targetId)
-           ? prev.map((t) =>
-               String(t.id) === targetId
-                 ? { ...t, completed: action.completed, updatedAt: Date.now() }
-                 : t,
-             )
-           : prev,
-       );
-       return;
-     }
 
-     if (action.kind === 'RESCHEDULE_TODO') {
-       const targetId = String(action.todoId);
-       const existing = todos.find((t) => String(t.id) === targetId);
-       if (!existing) return;
-       updateTask(existing.id, {
-         dateScheduled: action.dateScheduled ?? undefined,
-         startTime: action.startTime,
-         durationMinutes: action.durationMinutes,
-       });
+       if (action.kind === 'RESCHEDULE_TODO') {
+         const targetId = String(action.todoId);
+         const existing = todosRef.current.find((t) => String(t.id) === targetId);
+         if (!existing) return;
+         updateTask(existing.id, {
+           dateScheduled: action.dateScheduled ?? undefined,
+           startTime: action.startTime,
+           durationMinutes: action.durationMinutes,
+         });
        return;
      }
 
@@ -595,21 +609,30 @@ const Protocols = React.memo(function Protocols() {
      <LifeOsPortalGate
        summary={lifeOsGateSummary}
        playerName={playerName}
-       onEnter={() => setIsLifeOsOpen(true)}
-     />
-     <LifeOsWorkspaceOverlay
-       isOpen={isLifeOsOpen}
-       namespace={activeNamespace}
-       payload={lifeOsBundle.payload}
-       onClose={() => {
-         setIsLifeOsOpen(false);
-         const pending = pendingProgressRef.current;
-         pendingProgressRef.current = null;
-         setLifeOsProgress(pending ?? readStoredLifeOsProgress(activeNamespace, todayDateKey));
+       locked={!hasLifeOsAccess}
+       onEnter={() => {
+         if (!hasLifeOsAccess) {
+           openPassModal('Unlock Life OS 2027 desktop sanctuary alongside Cloud Sync, Tracker 360, and Analytics.');
+           return;
+         }
+         setIsLifeOsOpen(true);
        }}
-       onAction={handleLifeOsAction}
-       onProgress={handleLiveLifeOsProgress}
      />
+     {hasLifeOsAccess && (
+       <LifeOsWorkspaceOverlay
+         isOpen={isLifeOsOpen}
+         namespace={activeNamespace}
+         payload={lifeOsBundle.payload}
+         onClose={() => {
+           setIsLifeOsOpen(false);
+           const pending = pendingProgressRef.current;
+           pendingProgressRef.current = null;
+           setLifeOsProgress(pending ?? readStoredLifeOsProgress(activeNamespace, todayDateKey));
+         }}
+         onAction={handleLifeOsAction}
+         onProgress={handleLiveLifeOsProgress}
+       />
+     )}
    </>
  )}
 
@@ -860,7 +883,7 @@ const Protocols = React.memo(function Protocols() {
  title={`${habit.name} — ${currentMonthLabel.split(' ')[0]} ${day}${isFuture ? ' (upcoming)' : isCompleted ? ' (done)' : ''}`}
  aria-label={`${habit.name}, day ${day}, ${isCompleted ? 'completed' : isFuture ? 'upcoming' : 'not completed'}`}
  aria-pressed={isCompleted}
- className={`flex-1 aspect-square rounded-[3px] sm:rounded flex items-center justify-center transition-all ${
+ className={`min-w-[26px] min-h-[26px] flex-1 aspect-square rounded-[3px] sm:rounded flex items-center justify-center transition-all ${
  isCompleted
  ? 'bg-cyan-500/25 border border-cyan-400 shadow-sm cursor-pointer'
  : isFuture
@@ -920,6 +943,7 @@ const Protocols = React.memo(function Protocols() {
    const val = e.target.value;
    if (val.trim() === "") {
      setSleepInputVal("");
+     updateMetric(currentDay, 'sleep', 0);
      return;
    }
    const parsed = parseFloat(val);
@@ -945,6 +969,7 @@ const Protocols = React.memo(function Protocols() {
    const val = e.target.value;
    if (val.trim() === "") {
      setScreenInputVal("");
+     updateMetric(currentDay, 'screenTime', 0);
      return;
    }
    const parsed = parseFloat(val);
@@ -962,7 +987,7 @@ const Protocols = React.memo(function Protocols() {
  {/* Chart */}
  <div className="h-[300px] w-full mt-4">
  <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1}>
- <LineChart data={lifeMetrics} margin={{ top: 5, right: 20, bottom: 5, left: 0 }}>
+ <LineChart data={lifeMetrics.filter((m) => !m.date || String(m.date).startsWith(currentMonthKey))} margin={{ top: 5, right: 20, bottom: 5, left: 0 }}>
  <CartesianGrid strokeDasharray="3 3" stroke="#334155" vertical={false} />
  <XAxis 
  dataKey="day" 

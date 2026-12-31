@@ -3,6 +3,9 @@ import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { AlertTriangle, CheckCircle2, RefreshCw, Calendar, Clock, ArrowRight, ShieldCheck, X, Sparkles, Sliders } from 'lucide-react';
 import { Todo, useAppContext } from '@/context/AppContext';
+import { useEntitlement } from '@/context/EntitlementContext';
+import { PASS_PLANS } from '@/lib/billing/entitlement';
+import { canApplyRoadmap } from '@/lib/backlog/engine';
 import { recalculateRoadmap } from '@/lib/backlog/adaptive';
 import { RecalculationDiff } from '@/lib/backlog/types';
 import { getLocalDateString, getActiveBacklogPlanKey } from '@/lib/utils';
@@ -14,6 +17,9 @@ interface BacklogMissedModalProps {
 
 export const BacklogMissedModal: React.FC<BacklogMissedModalProps> = ({ missedTasks, onClose }) => {
   const { backlogPlan, setBacklogPlan, todos, setTodos, updateTask, addXp, saveStateToCloudNow } = useAppContext();
+  const { maxRoadmapDays, entitlement, openPassModal } = useEntitlement();
+  const isTrialCapped = entitlement.plan === 'pass_30d';
+  const effectiveMaxRoadmapDays = isTrialCapped ? Math.min(30, Math.max(1, maxRoadmapDays || 30)) : Math.max(1, maxRoadmapDays || 730);
   const [selectedIds, setSelectedIds] = useState<Set<string | number>>(new Set());
   const [selectedStrategy, setSelectedStrategy] = useState<'SMOOTH' | 'WEEKEND_CATCHUP' | 'EXTEND_DEADLINE'>('SMOOTH');
   const [diffPreview, setDiffPreview] = useState<RecalculationDiff | null>(null);
@@ -52,7 +58,7 @@ export const BacklogMissedModal: React.FC<BacklogMissedModalProps> = ({ missedTa
     if (!backlogPlan) return;
     const strat = strategyToPreview || selectedStrategy;
     const todayStr = getLocalDateString();
-    const { diff } = recalculateRoadmap(backlogPlan, todos, todayStr, strat);
+    const { diff } = recalculateRoadmap(backlogPlan, todos, todayStr, strat, effectiveMaxRoadmapDays);
     setDiffPreview(diff);
   };
 
@@ -60,7 +66,16 @@ export const BacklogMissedModal: React.FC<BacklogMissedModalProps> = ({ missedTa
     if (!backlogPlan) return;
     setIsApplying(true);
     const todayStr = getLocalDateString();
-    const { updatedPlan, newTodos } = recalculateRoadmap(backlogPlan, todos, todayStr, selectedStrategy);
+    const { updatedPlan, newTodos } = recalculateRoadmap(backlogPlan, todos, todayStr, selectedStrategy, effectiveMaxRoadmapDays);
+    if (!canApplyRoadmap(updatedPlan)) {
+      setIsApplying(false);
+      if (isTrialCapped && updatedPlan.metrics?.unscheduledReason === 'HORIZON') {
+        openPassModal(`Replanning exceeds the 30-day Trial roadmap cap. Upgrade to the ₹${PASS_PLANS.lifetime.amountInr} Lifetime Pass for full roadmaps.`);
+      } else {
+        window.alert('Not all remaining tasks fit in the current study window. Increase daily time or adjust chapters first.');
+      }
+      return;
+    }
 
     setBacklogPlan(updatedPlan);
     if (typeof window !== "undefined") {

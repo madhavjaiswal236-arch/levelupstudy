@@ -5,24 +5,25 @@ const REFRESH_COOKIE_PATH = '/api/auth/google';
 const REFRESH_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 180; // 180 days
 
 export const PERMISSIONS_POLICY_HEADER =
-  'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
+  'camera=(), microphone=(), geolocation=(), payment=(self "https://checkout.razorpay.com" "https://api.razorpay.com"), usb=()';
 
 export function buildCspHeader(scriptNonce?: string): string {
   const scriptSrc = scriptNonce
     ? `script-src 'nonce-${scriptNonce}'`
-    : "script-src 'self' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.googleapis.com";
+    : "script-src 'self' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.googleapis.com https://checkout.razorpay.com";
   return [
     "default-src 'self'",
     scriptSrc,
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self' data:",
-    "img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com https://lh3.googleusercontent.com",
-    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://oauth2.googleapis.com https://accounts.google.com https://levelupstudy.vercel.app wss://*.firebaseio.com",
-    "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.google.com",
+    "img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com https://lh3.googleusercontent.com https://cdn.razorpay.com",
+    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://oauth2.googleapis.com https://accounts.google.com https://levelupstudy.vercel.app https://levelup-study-api.madhavjaiswal236.workers.dev https://api.razorpay.com https://lumberjack.razorpay.com wss://*.firebaseio.com",
+    "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.google.com https://api.razorpay.com https://checkout.razorpay.com",
     "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",
-    "form-action 'self' https://accounts.google.com",
+    "frame-ancestors 'self'",
+    "form-action 'self' https://accounts.google.com https://api.razorpay.com",
   ].join('; ');
 }
 
@@ -138,7 +139,12 @@ export function parseCookies(cookieHeader: string | undefined): Record<string, s
 
 export function isSecureCookieContext(protoHeader?: string, hostHeader?: string): boolean {
   const proto = (protoHeader || '').split(',')[0].trim().toLowerCase();
-  const host = (hostHeader || '').split(':')[0].trim().toLowerCase();
+  const rawHost = (hostHeader || '').trim();
+  // Reject multi-value X-Forwarded-Host headers (e.g. "localhost, evil.example") — fail closed to Secure.
+  if (rawHost.includes(',')) {
+    return true;
+  }
+  const host = rawHost.split(':')[0].trim().toLowerCase();
   if (proto === 'http' && (host === 'localhost' || host === '127.0.0.1')) {
     return false;
   }
