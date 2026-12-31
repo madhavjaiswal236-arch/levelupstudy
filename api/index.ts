@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import Razorpay from 'razorpay';
 
 // ============================================================================
 // Self-contained security helpers (zero relative imports so Vercel Node ESM
@@ -14,24 +15,24 @@ const REFRESH_COOKIE_PATH = '/api/auth/google';
 const REFRESH_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 180; // 180 days
 
 const PERMISSIONS_POLICY_HEADER =
-  'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
+  'camera=(), microphone=(), geolocation=(), payment=(self "https://checkout.razorpay.com" "https://api.razorpay.com"), usb=()';
 
 function buildCspHeader(scriptNonce?: string): string {
   const scriptSrc = scriptNonce
     ? `script-src 'nonce-${scriptNonce}'`
-    : "script-src 'self' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.googleapis.com";
+    : "script-src 'self' https://apis.google.com https://accounts.google.com https://www.gstatic.com https://www.googleapis.com https://checkout.razorpay.com";
   return [
     "default-src 'self'",
     scriptSrc,
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self' data:",
-    "img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com https://lh3.googleusercontent.com",
-    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://oauth2.googleapis.com https://accounts.google.com https://levelupstudy.vercel.app wss://*.firebaseio.com",
-    "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.google.com",
+    "img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com https://lh3.googleusercontent.com https://cdn.razorpay.com",
+    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://oauth2.googleapis.com https://accounts.google.com https://levelupstudy.vercel.app https://*.workers.dev https://api.razorpay.com https://lumberjack.razorpay.com wss://*.firebaseio.com",
+    "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.google.com https://api.razorpay.com https://checkout.razorpay.com",
     "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",
-    "form-action 'self' https://accounts.google.com",
+    "form-action 'self' https://accounts.google.com https://api.razorpay.com",
   ].join('; ');
 }
 
@@ -1044,7 +1045,16 @@ export default async function handler(
     }
 
     if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { status: 'ok', mode: 'ai-and-offline-coach' });
+      return sendJson(res, 200, {
+        status: 'ok',
+        mode: 'ai-and-offline-coach',
+        paymentsConfigured: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET),
+        firebaseAdminConfigured: Boolean(
+          process.env.FIREBASE_PROJECT_ID &&
+          process.env.FIREBASE_CLIENT_EMAIL &&
+          process.env.FIREBASE_PRIVATE_KEY
+        ),
+      });
     }
 
     if (pathname.startsWith('/api/')) {
@@ -1342,6 +1352,229 @@ export default async function handler(
         error: classified.message,
         details: classified.details,
       });
+    }
+
+    // ---- Self-contained Razorpay Standard Checkout routes (Vercel Node ESM) ----
+    if (
+      pathname === '/api/payments/create-order' ||
+      pathname === '/api/create-order' ||
+      pathname === '/api/payments/verify' ||
+      pathname === '/api/verify-payment' ||
+      pathname === '/api/payments/status' ||
+      pathname === '/api/payments/webhook'
+    ) {
+      const rzpKeyId = String(process.env.RAZORPAY_KEY_ID || '').trim();
+      const rzpKeySecret = String(process.env.RAZORPAY_KEY_SECRET || '').trim();
+      const rzpWebhookSecret = String(process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
+      const fbProjectId = String(process.env.FIREBASE_PROJECT_ID || '').trim() || 'o-auth-1';
+      const fbDbId = String(process.env.FIREBASE_DATABASE_ID || '(default)').trim() || '(default)';
+      const fbClientEmail = String(process.env.FIREBASE_CLIENT_EMAIL || '').trim();
+      const fbPrivateKey = String(process.env.FIREBASE_PRIVATE_KEY || '').trim();
+      const fbAdminReady = Boolean(fbProjectId && fbClientEmail && fbPrivateKey);
+      const isTestMode = rzpKeyId.startsWith('rzp_test_');
+      const PLAN_AMOUNTS: Record<string, { amountPaise: number; durationMs: number | null }> = {
+        pass_30d: { amountPaise: 900, durationMs: 30 * 24 * 60 * 60 * 1000 },
+        lifetime: { amountPaise: 9900, durationMs: null },
+      };
+
+      const verifyHmacHex = (secret: string, msg: string, provided: string): boolean => {
+        if (!secret || !/^[0-9a-f]{64}$/i.test(provided)) return false;
+        const expected = crypto.createHmac('sha256', secret).update(msg).digest('hex');
+        const a = Buffer.from(expected.toLowerCase(), 'utf8');
+        const b = Buffer.from(provided.toLowerCase(), 'utf8');
+        return a.length === b.length && crypto.timingSafeEqual(a, b);
+      };
+
+      const verifyFbBearer = async (): Promise<{ uid: string; email: string } | null> => {
+        const header = String(req.headers.authorization || '');
+        if (!header.startsWith('Bearer ')) return null;
+        const parts = header.slice(7).trim().split('.');
+        if (parts.length !== 3) return null;
+        const b64u = (s: string) => Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(s.length / 4) * 4, '='), 'base64');
+        let h: any; let p: any;
+        try { h = JSON.parse(b64u(parts[0]).toString('utf8')); p = JSON.parse(b64u(parts[1]).toString('utf8')); } catch { return null; }
+        const nowSec = Math.floor(Date.now() / 1000);
+        if (h.alg !== 'RS256' || !h.kid || typeof p.exp !== 'number' || p.exp <= nowSec || typeof p.iat !== 'number' || p.iat > nowSec + 300) return null;
+        if (p.aud !== fbProjectId || p.iss !== `https://securetoken.googleapis.com/${fbProjectId}`) return null;
+        if (typeof p.sub !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(p.sub)) return null;
+        const jwksRes = await fetch('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com', { signal: createVercelAbortSignal(8000) });
+        if (!jwksRes.ok) return null;
+        const jwks: any = await jwksRes.json();
+        const jwk = Array.isArray(jwks?.keys) ? jwks.keys.find((k: any) => k.kid === h.kid) : null;
+        if (!jwk) return null;
+        const pub = crypto.createPublicKey({ key: jwk, format: 'jwk' });
+        const v = crypto.createVerify('RSA-SHA256');
+        v.update(`${parts[0]}.${parts[1]}`);
+        v.end();
+        if (!v.verify(pub, b64u(parts[2]))) return null;
+        return { uid: p.sub, email: typeof p.email === 'string' ? p.email : '' };
+      };
+
+      const getSaToken = async (): Promise<string> => {
+        const b64u = (x: Buffer | string) => Buffer.from(x).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+        const nowSec = Math.floor(Date.now() / 1000);
+        const input = `${b64u(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))}.${b64u(JSON.stringify({ iss: fbClientEmail, scope: 'https://www.googleapis.com/auth/datastore', aud: 'https://oauth2.googleapis.com/token', iat: nowSec, exp: nowSec + 3600 }))}`;
+        const signer = crypto.createSign('RSA-SHA256');
+        signer.update(input); signer.end();
+        const assertion = `${input}.${b64u(signer.sign(fbPrivateKey.replace(/\\n/g, '\n')))}`;
+        const tRes = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }).toString(),
+          signal: createVercelAbortSignal(8000),
+        });
+        if (!tRes.ok) throw new Error('Service account OAuth failed');
+        const td: any = await tRes.json();
+        return td.access_token;
+      };
+
+      const writeEntitlement = async (uid: string, plan: string, paymentId: string, orderId: string, source: string) => {
+        const nowMs = Date.now();
+        const cfg = PLAN_AMOUNTS[plan];
+        if (!fbAdminReady) {
+          if (isTestMode) {
+            return {
+              entitlement: {
+                uid, plan, active: true, paidAt: nowMs, updatedAt: nowMs,
+                expiresAt: cfg.durationMs ? nowMs + cfg.durationMs : null,
+                paymentId, orderId, source: `${source}_test_only`,
+              },
+              alreadyProcessed: false,
+              persisted: false,
+            };
+          }
+          throw Object.assign(new Error('Firebase Service Account credentials required in live mode.'), { statusCode: 503 });
+        }
+        const saToken = await getSaToken();
+        const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(fbProjectId)}/databases/${encodeURIComponent(fbDbId)}/documents/entitlements/${encodeURIComponent(uid)}`;
+        const curRes = await fetch(docUrl, { headers: { Authorization: `Bearer ${saToken}` }, signal: createVercelAbortSignal(8000) });
+        const curFields = curRes.ok ? ((await curRes.json()) as any)?.fields : null;
+        const processed: string[] = Array.isArray(curFields?.processedPaymentIds?.arrayValue?.values)
+          ? curFields.processedPaymentIds.arrayValue.values.map((v: any) => v?.stringValue).filter(Boolean)
+          : [];
+        if (paymentId && (curFields?.lastPaymentId?.stringValue === paymentId || processed.includes(paymentId))) {
+          return { entitlement: { uid, plan: curFields.plan?.stringValue || plan, active: curFields.active ? Boolean(curFields.active.booleanValue) : true, expiresAt: curFields.expiresAt?.integerValue != null ? Number(curFields.expiresAt.integerValue) : null, paymentId }, alreadyProcessed: true, persisted: true };
+        }
+        const prevPlan = curFields?.plan?.stringValue;
+        const prevActive = curFields?.active ? Boolean(curFields.active.booleanValue) : true;
+        const prevExp = curFields?.expiresAt?.integerValue != null ? Number(curFields.expiresAt.integerValue) : 0;
+        const finalPlan = prevPlan === 'lifetime' && prevActive ? 'lifetime' : plan;
+        const finalExp = finalPlan === 'lifetime' ? null : Math.max(nowMs, prevPlan === 'pass_30d' && prevActive ? prevExp : 0) + PLAN_AMOUNTS.pass_30d.durationMs!;
+        if (paymentId) processed.push(paymentId);
+        const wRes = await fetch(docUrl, {
+          method: 'PATCH',
+          headers: { Authorization: `Bearer ${saToken}`, 'Content-Type': 'application/json' },
+          signal: createVercelAbortSignal(8000),
+          body: JSON.stringify({
+            fields: {
+              uid: { stringValue: uid },
+              plan: { stringValue: finalPlan },
+              active: { booleanValue: true },
+              expiresAt: finalExp == null ? { nullValue: null } : { integerValue: String(Math.round(finalExp)) },
+              paidAt: { integerValue: String(Math.round(nowMs)) },
+              updatedAt: { integerValue: String(Math.round(nowMs)) },
+              paymentId: { stringValue: paymentId },
+              orderId: { stringValue: orderId },
+              lastPaymentId: { stringValue: paymentId },
+              source: { stringValue: source },
+              processedPaymentIds: { arrayValue: { values: processed.slice(-50).map((id) => ({ stringValue: id })) } },
+            },
+          }),
+        });
+        if (!wRes.ok) throw new Error('Firestore entitlement write failed');
+        return { entitlement: { uid, plan: finalPlan, active: true, expiresAt: finalExp, paidAt: nowMs, updatedAt: nowMs, paymentId, orderId, source }, alreadyProcessed: false, persisted: true };
+      };
+
+      if (req.method === 'GET' && pathname === '/api/payments/status') {
+        const user = await verifyFbBearer();
+        if (!user) return sendJson(res, 401, { error: 'Authentication required.' });
+        if (!fbAdminReady) return sendJson(res, 200, { entitlement: { plan: 'none', active: false }, persisted: false });
+        const saToken = await getSaToken();
+        const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(fbProjectId)}/databases/${encodeURIComponent(fbDbId)}/documents/entitlements/${encodeURIComponent(user.uid)}`;
+        const snapRes = await fetch(docUrl, { headers: { Authorization: `Bearer ${saToken}` }, signal: createVercelAbortSignal(8000) });
+        if (snapRes.status === 404) return sendJson(res, 200, { entitlement: { plan: 'none', active: false } });
+        const f = ((await snapRes.json()) as any)?.fields || {};
+        return sendJson(res, 200, { entitlement: { uid: user.uid, plan: f.plan?.stringValue || 'none', active: f.active ? Boolean(f.active.booleanValue) : true, expiresAt: f.expiresAt?.integerValue != null ? Number(f.expiresAt.integerValue) : null } });
+      }
+
+      if (req.method === 'POST' && (pathname === '/api/payments/create-order' || pathname === '/api/create-order')) {
+        if (!rzpKeyId || !rzpKeySecret) return sendJson(res, 503, { error: 'Razorpay credentials are not configured.' });
+        const user = await verifyFbBearer();
+        if (!user) return sendJson(res, 401, { error: 'Please sign in with Google first.' });
+        const body = await readJsonBody(req);
+        const plan = String(body.plan || '');
+        const planCfg = PLAN_AMOUNTS[plan];
+        if (!planCfg) return sendJson(res, 400, { error: 'Invalid pass plan. Choose pass_30d or lifetime.' });
+        const rzp = new Razorpay({ key_id: rzpKeyId, key_secret: rzpKeySecret });
+        const order = await rzp.orders.create({
+          amount: planCfg.amountPaise,
+          currency: 'INR',
+          receipt: `lu_${user.uid.slice(0, 12)}_${Date.now().toString(36)}`.slice(0, 40),
+          notes: { uid: user.uid, plan, email: user.email || '' },
+        });
+        return sendJson(res, 200, { order_id: order.id, orderId: order.id, amount: Number(order.amount), currency: order.currency, plan, keyId: rzpKeyId });
+      }
+
+      if (req.method === 'POST' && (pathname === '/api/payments/verify' || pathname === '/api/verify-payment')) {
+        if (!rzpKeyId || !rzpKeySecret) return sendJson(res, 503, { error: 'Razorpay credentials are not configured.' });
+        const user = await verifyFbBearer();
+        if (!user) return sendJson(res, 401, { error: 'Authentication required.' });
+        const body = await readJsonBody(req);
+        const orderId = typeof body.razorpay_order_id === 'string' ? body.razorpay_order_id.trim() : '';
+        const paymentId = typeof body.razorpay_payment_id === 'string' ? body.razorpay_payment_id.trim() : '';
+        const sig = typeof body.razorpay_signature === 'string' ? body.razorpay_signature.trim() : '';
+        if (!orderId || !paymentId || !sig) return sendJson(res, 400, { error: 'Missing payment verification fields.' });
+        if (!verifyHmacHex(rzpKeySecret, `${orderId}|${paymentId}`, sig)) return sendJson(res, 400, { error: 'Invalid payment signature.' });
+        const rzp = new Razorpay({ key_id: rzpKeyId, key_secret: rzpKeySecret });
+        const [order, payment]: any[] = await Promise.all([rzp.orders.fetch(orderId), rzp.payments.fetch(paymentId)]);
+        const notes = order?.notes || {};
+        const planCfg = PLAN_AMOUNTS[notes.plan];
+        if (!planCfg) return sendJson(res, 400, { error: 'Order is missing a valid pass plan.' });
+        if (notes.uid !== user.uid) return sendJson(res, 403, { error: 'This payment belongs to a different account.' });
+        if (payment?.order_id !== orderId || payment?.currency !== 'INR' || Number(payment?.amount) !== planCfg.amountPaise) {
+          return sendJson(res, 400, { error: 'Payment amount or order mismatch.' });
+        }
+        if (payment?.status !== 'captured' && payment?.status !== 'authorized') {
+          return sendJson(res, 400, { error: `Payment not completed (status: ${payment?.status}).` });
+        }
+        const granted = await writeEntitlement(user.uid, notes.plan, paymentId, orderId, 'razorpay_verify');
+        return sendJson(res, 200, { ok: true, ...granted });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/payments/webhook') {
+        if (!rzpWebhookSecret) return sendJson(res, 503, { error: 'Webhook secret not configured.' });
+        const rawBody = typeof (req as any).rawBody === 'string'
+          ? (req as any).rawBody
+          : typeof (req as any).body === 'string'
+            ? (req as any).body
+            : await new Promise<string>((resolve, reject) => {
+                const chunks: Buffer[] = [];
+                req.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+                req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                req.on('error', reject);
+              });
+        const sig = String(req.headers['x-razorpay-signature'] || '');
+        if (!verifyHmacHex(rzpWebhookSecret, rawBody, sig)) return sendJson(res, 400, { error: 'Invalid webhook signature.' });
+        const event = JSON.parse(rawBody);
+        if (event.event !== 'order.paid' && event.event !== 'payment.captured') {
+          return sendJson(res, 200, { ok: true, ignored: true, event: event.event });
+        }
+        const payment = event?.payload?.payment?.entity || {};
+        let order = event?.payload?.order?.entity || null;
+        const orderId = payment.order_id || order?.id || '';
+        const paymentId = payment.id || '';
+        if ((!order || !order.notes?.uid) && orderId && rzpKeyId && rzpKeySecret) {
+          const rzp = new Razorpay({ key_id: rzpKeyId, key_secret: rzpKeySecret });
+          order = await rzp.orders.fetch(orderId);
+        }
+        const notes = order?.notes || payment.notes || {};
+        const planCfg = PLAN_AMOUNTS[notes.plan];
+        if (!notes.uid || !planCfg || payment.currency !== 'INR' || Number(payment.amount) !== planCfg.amountPaise) {
+          return sendJson(res, 400, { error: 'Webhook metadata or amount mismatch.' });
+        }
+        const granted = await writeEntitlement(String(notes.uid), String(notes.plan), paymentId, orderId, 'razorpay_webhook');
+        return sendJson(res, 200, { ok: true, ...granted });
+      }
     }
 
     const oauthState = getCachedOAuthClientsState();

@@ -23,6 +23,8 @@ import {
   Repeat
 } from 'lucide-react';
 import { useAppContext } from '@/context/AppContext';
+import { useEntitlement } from '@/context/EntitlementContext';
+import { PASS_PLANS } from '@/lib/billing/entitlement';
 import {
   BacklogChapterInput,
   BacklogPlan,
@@ -56,6 +58,9 @@ interface BacklogWizardProps {
 export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCancel, initialPlan }) => {
   const { backlogPlan } = useAppContext();
   const { todos, setBacklogPlan, setTodos, saveStateToCloudNow, scheduleProfile, setScheduleProfile } = useAppContext();
+  const { maxRoadmapDays, entitlement, openPassModal } = useEntitlement();
+  const effectiveMaxRoadmapDays = Math.max(1, maxRoadmapDays || 30);
+  const isTrialCapped = entitlement.plan === 'pass_30d' && effectiveMaxRoadmapDays <= 30;
 
   // Wizard Steps: 1. Setup Chapters & Lectures -> 2. Review Backlog -> 3. Capacity & Rotation -> 4. Roadmap & Commit
   const [step, setStep] = useState<number>(1);
@@ -95,16 +100,18 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
   const todayStr = useMemo(() => getLocalDateString(), []);
   const defaultDeadline = useMemo(() => {
     const d = new Date();
-    d.setDate(d.getDate() + 30);
+    d.setDate(d.getDate() + Math.min(29, effectiveMaxRoadmapDays - 1));
     return getLocalDateString(d);
-  }, []);
+  }, [effectiveMaxRoadmapDays]);
 
   const [startDate, setStartDate] = useState<string>(
     initialPlan?.settings.startDate || todayStr
   );
-  const [deadlineDate, setDeadlineDate] = useState<string>(
-    initialPlan?.settings.deadlineDate || defaultDeadline
-  );
+  const [deadlineDate, setDeadlineDate] = useState<string>(() => {
+    const raw = initialPlan?.settings.deadlineDate || defaultDeadline;
+    const maxDate = addDaysToDate(initialPlan?.settings.startDate || todayStr, effectiveMaxRoadmapDays - 1);
+    return isTrialCapped && raw > maxDate ? maxDate : raw;
+  });
   const [capacityMode, setCapacityMode] = useState<'hours' | 'lectures'>('hours');
   const [dailyHours, setDailyHours] = useState<number>(
     initialPlan ? +(initialPlan.settings.targetDailyMinutes / 60).toFixed(1) : 4.0
@@ -163,8 +170,8 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
   }), [startDate, deadlineDate, capacityMode, dailyHours, dailyLectures, revisionEnabled, revisionAfterEvery, testEnabled, bufferDays, studyBlockStart, studyBlockEnd]);
 
   const metrics = useMemo(() => {
-    return calculateMetrics(subjects, currentSettings);
-  }, [subjects, currentSettings]);
+    return calculateMetrics(subjects, currentSettings, undefined, effectiveMaxRoadmapDays);
+  }, [subjects, currentSettings, effectiveMaxRoadmapDays]);
 
   // Current duration in days
   const daysDiffFromStart = useMemo(() => {
@@ -285,7 +292,11 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
   }, [metrics, bufferDays, revisionEnabled, revisionAfterEvery, testEnabled, subjects, daysDiffFromStart]);
 
   const handleSelectPacePreset = (days: number, dailyReqMins: number) => {
-    const newDeadline = addDaysToDate(startDate, days);
+    if (days > effectiveMaxRoadmapDays) {
+      openPassModal(`Your ₹${PASS_PLANS.pass_30d.amountInr} 30-Day Trial Pass caps Tracker 360 roadmaps at 30 days. Unlock full multi-month roadmaps forever with the ₹${PASS_PLANS.lifetime.amountInr} Lifetime Pass.`);
+      return;
+    }
+    const newDeadline = addDaysToDate(startDate, Math.min(days, effectiveMaxRoadmapDays - 1));
     setDeadlineDate(newDeadline);
     const hrs = +(dailyReqMins / 60).toFixed(1);
     setDailyHours(hrs);
@@ -303,8 +314,8 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
       settings: currentSettings,
       metrics
     };
-    return generateRoadmap(tempPlan);
-  }, [subjects, currentSettings, metrics, step, todayStr]);
+    return generateRoadmap(tempPlan, undefined, effectiveMaxRoadmapDays);
+  }, [subjects, currentSettings, metrics, step, todayStr, effectiveMaxRoadmapDays]);
 
   // Active Subject
   const activeSubject = subjects.find(s => s.id === activeSubjectId) || subjects[0];
@@ -374,10 +385,14 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
       metrics
     };
 
-    const roadmap = generateRoadmap(newPlan);
+    const roadmap = generateRoadmap(newPlan, undefined, effectiveMaxRoadmapDays);
     newPlan.roadmap = roadmap;
     if (!canApplyRoadmap(newPlan)) {
-      window.alert("Not all tasks fit. Increase the study block or adjust the workload before applying this plan.");
+      if (isTrialCapped && newPlan.metrics?.unscheduledReason === 'HORIZON') {
+        openPassModal(`Your workload exceeds the 30-day Trial roadmap cap. Reduce chapters to fit 30 days or unlock the ₹${PASS_PLANS.lifetime.amountInr} Lifetime Pass for full multi-month roadmaps.`);
+      } else {
+        window.alert("Not all tasks fit. Increase the study block or adjust the workload before applying this plan.");
+      }
       return;
     }
 
@@ -1034,23 +1049,30 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {pacePresets.map(preset => {
+                  const lockedByTrial = isTrialCapped && preset.days > effectiveMaxRoadmapDays;
                   return (
                     <div
                       key={preset.days}
                       onClick={() => handleSelectPacePreset(preset.days, preset.dailyReqMins)}
                       className={`p-4 rounded-xl border transition-all cursor-pointer relative flex flex-col justify-between ${
-                        preset.isSelected
+                        lockedByTrial
+                          ? 'border-slate-800 bg-slate-950/40 opacity-65 hover:border-amber-500/40'
+                          : preset.isSelected
                           ? 'border-amber-400 bg-amber-500/10 shadow-md ring-1 ring-amber-400/50'
                           : preset.isRecommended
                           ? 'border-amber-500/60 bg-slate-950 hover:border-amber-400 hover:bg-slate-900/90'
                           : 'border-slate-800/90 bg-slate-950/70 hover:border-slate-700 hover:bg-slate-900/80'
                       }`}
                     >
-                      {preset.isRecommended && (
+                      {lockedByTrial ? (
+                        <span className="absolute -top-2.5 right-3 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-300 font-black text-[10px] tracking-wide uppercase shadow-sm">
+                          ₹{PASS_PLANS.lifetime.amountInr} Lifetime Only
+                        </span>
+                      ) : preset.isRecommended ? (
                         <span className="absolute -top-2.5 right-3 px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-[10px] tracking-wide uppercase shadow-sm">
                           🔥 Recommended (10h-13h)
                         </span>
-                      )}
+                      ) : null}
 
                       <div>
                         <div className="flex items-center justify-between gap-2">
@@ -1106,13 +1128,16 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
                 <input
                   type="date"
                   value={deadlineDate}
-                  min={todayStr}
-                  max={addDaysToDate(todayStr, 730)}
+                  min={startDate || todayStr}
+                  max={addDaysToDate(startDate || todayStr, effectiveMaxRoadmapDays - 1)}
                   onChange={e => {
-                    const maxDate = addDaysToDate(todayStr, 730);
+                    const maxDate = addDaysToDate(startDate || todayStr, effectiveMaxRoadmapDays - 1);
                     const val = e.target.value;
                     if (val && val > maxDate) {
                       setDeadlineDate(maxDate);
+                      if (isTrialCapped) {
+                        openPassModal(`30-Day Trial Pass caps Tracker 360 roadmaps at 30 days. Unlock full multi-month roadmaps forever for ₹${PASS_PLANS.lifetime.amountInr}.`);
+                      }
                     } else {
                       setDeadlineDate(val);
                     }
@@ -1120,6 +1145,18 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
                   className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white font-mono focus:border-amber-400 outline-none"
                 />
               </div>
+              {isTrialCapped && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                  <span>30-Day Trial: roadmap capped at 30 days.</span>
+                  <button
+                    type="button"
+                    onClick={() => openPassModal(`Unlock full multi-month Tracker 360 roadmaps forever with the ₹${PASS_PLANS.lifetime.amountInr} Lifetime Pass.`)}
+                    className="font-bold text-amber-300 underline underline-offset-2 hover:text-amber-100 cursor-pointer"
+                  >
+                    Unlock full roadmap (₹{PASS_PLANS.lifetime.amountInr})
+                  </button>
+                </div>
+              )}
 
               <div>
                 <label className="text-xs text-slate-400 block mb-1">

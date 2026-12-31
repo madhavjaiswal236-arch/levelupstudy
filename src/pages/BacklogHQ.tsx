@@ -85,8 +85,13 @@ import {
   startGoogleOfflineAuthFlow,
   auth
 } from '@/lib/firebase';
+import { useEntitlement } from '@/context/EntitlementContext';
+import { PASS_PLANS } from '@/lib/billing/entitlement';
 
 export default function BacklogHQ() {
+  const { maxRoadmapDays, entitlement, openPassModal } = useEntitlement();
+  const effectiveMaxRoadmapDays = Math.max(1, maxRoadmapDays || 30);
+  const isTrialCapped = entitlement.plan === 'pass_30d' && effectiveMaxRoadmapDays <= 30;
   const {
     backlogPlan,
     setBacklogPlan,
@@ -174,8 +179,8 @@ export default function BacklogHQ() {
       if (activePlan && (!activePlan.roadmap || activePlan.roadmap.length === 0)) {
         const hasChapters = activePlan.subjects?.some((s) => s.chapters && s.chapters.length > 0);
         if (hasChapters) {
-          const rebuiltMetrics = calculateMetrics(activePlan.subjects, activePlan.settings);
-          const rebuiltRoadmap = generateRoadmap({ ...activePlan, metrics: rebuiltMetrics });
+          const rebuiltMetrics = calculateMetrics(activePlan.subjects, activePlan.settings, undefined, effectiveMaxRoadmapDays);
+          const rebuiltRoadmap = generateRoadmap({ ...activePlan, metrics: rebuiltMetrics }, undefined, effectiveMaxRoadmapDays);
           activePlan = {
             ...activePlan,
             metrics: rebuiltMetrics,
@@ -473,7 +478,7 @@ export default function BacklogHQ() {
     };
 
     const newSubjects = DEFAULT_SUBJECTS;
-    const metrics = calculateMetrics(newSubjects, newSettings);
+    const metrics = calculateMetrics(newSubjects, newSettings, undefined, effectiveMaxRoadmapDays);
     const newPlan: BacklogPlan = {
       id: `plan_${Date.now()}`,
       createdAt: new Date().toISOString(),
@@ -483,10 +488,14 @@ export default function BacklogHQ() {
       metrics
     };
 
-    const roadmap = generateRoadmap(newPlan);
+    const roadmap = generateRoadmap(newPlan, undefined, effectiveMaxRoadmapDays);
     newPlan.roadmap = roadmap;
     if (!canApplyRoadmap(newPlan)) {
-      window.alert("Not all tasks fit. Increase the study block or adjust the workload before applying this plan.");
+      if (isTrialCapped && newPlan.metrics?.unscheduledReason === 'HORIZON') {
+        openPassModal(`Your workload exceeds the 30-day Trial roadmap cap. Reduce chapters or unlock the ₹${PASS_PLANS.lifetime.amountInr} Lifetime Pass for full roadmaps.`);
+      } else {
+        window.alert("Not all tasks fit. Increase the study block or adjust the workload before applying this plan.");
+      }
       return;
     }
 
@@ -661,7 +670,7 @@ export default function BacklogHQ() {
       return { ...s, chapters: newChapters };
     });
 
-    const newMetrics = calculateMetrics(updatedSubjects, backlogPlan.settings);
+    const newMetrics = calculateMetrics(updatedSubjects, backlogPlan.settings, undefined, effectiveMaxRoadmapDays);
     const updatedPlan: BacklogPlan = {
       ...backlogPlan,
       updatedAt: new Date().toISOString(),
@@ -669,10 +678,14 @@ export default function BacklogHQ() {
       metrics: newMetrics
     };
 
-    const newRoadmap = generateRoadmap(updatedPlan);
+    const newRoadmap = generateRoadmap(updatedPlan, undefined, effectiveMaxRoadmapDays);
     updatedPlan.roadmap = newRoadmap;
     if (!canApplyRoadmap(updatedPlan)) {
-      window.alert("Not all tasks fit. Increase the study block or adjust the workload before applying this plan.");
+      if (isTrialCapped && updatedPlan.metrics?.unscheduledReason === 'HORIZON') {
+        openPassModal(`Your workload exceeds the 30-day Trial roadmap cap. Reduce chapters or unlock the ₹${PASS_PLANS.lifetime.amountInr} Lifetime Pass for full roadmaps.`);
+      } else {
+        window.alert("Not all tasks fit. Increase the study block or adjust the workload before applying this plan.");
+      }
       return;
     }
 

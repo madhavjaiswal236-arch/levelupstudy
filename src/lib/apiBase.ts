@@ -1,12 +1,22 @@
 import { Capacitor } from '@capacitor/core';
 
-// Web OAuth must stay on the cookie's origin. Never forward tokens to arbitrary URLs.
-export function getApiBaseUrl(): string {
-  if (!Capacitor.isNativePlatform()) return '';
-  const configured = import.meta.env?.VITE_NATIVE_API_ORIGIN || 'https://levelupstudy.vercel.app';
-  const url = new URL(configured);
+function validateOrigin(raw: string, varName: string): string {
+  const url = new URL(raw);
   if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
-    throw new Error('VITE_NATIVE_API_ORIGIN must be an HTTPS origin without path or credentials.');
+    throw new Error(`${varName} must be an HTTPS origin without path or credentials.`);
   }
   return url.origin;
+}
+
+// Web defaults to same-origin ('') on single-origin deployments (Vercel/Express),
+// or uses VITE_API_ORIGIN when deployed on Cloudflare Pages + separate Cloudflare Worker.
+export function getApiBaseUrl(): string {
+  const metaEnv = (import.meta as { env?: Record<string, string | undefined> })?.env;
+  if (!Capacitor.isNativePlatform()) {
+    const webOrigin = metaEnv?.VITE_API_ORIGIN?.trim();
+    if (!webOrigin) return '';
+    return validateOrigin(webOrigin, 'VITE_API_ORIGIN');
+  }
+  const configured = metaEnv?.VITE_NATIVE_API_ORIGIN?.trim() || 'https://levelupstudy.vercel.app';
+  return validateOrigin(configured, 'VITE_NATIVE_API_ORIGIN');
 }

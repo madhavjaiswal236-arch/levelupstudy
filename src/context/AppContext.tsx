@@ -1,3 +1,4 @@
+import { useEntitlement } from "@/context/EntitlementContext";
 import { resetAiMentorSession, clearUserAiStorage } from "@/lib/ai/aiConfigStore";
 import { clearAllChatThreads } from "@/lib/ai/chatHistoryStore";
 import { bindStorageNamespace, profileKey, getActiveStorageNamespace } from "@/lib/utils";
@@ -1169,6 +1170,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 function ProfileProvider({ children, user, hasToken: initialToken }: {
   children: ReactNode; user: import("firebase/auth").User | null; hasToken: boolean;
 }) {
+  const { hasCloudSync } = useEntitlement();
+  const hasCloudSyncRef = useRef(hasCloudSync);
+  hasCloudSyncRef.current = hasCloudSync;
   const bootstrapRef = useRef<ReturnType<typeof buildInitialBootstrap> | null>(null);
   if (bootstrapRef.current === null) {
     bootstrapRef.current = buildInitialBootstrap();
@@ -1746,8 +1750,8 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
         }
       }
 
-      // Only push to cloud on genuine local mutations (and never push empty state over an account)
-      if (!cameFromRemote && firebaseUser?.uid && isCloudSyncComplete) {
+      // Only push to cloud on genuine local mutations when user has an active paid pass
+      if (!cameFromRemote && firebaseUser?.uid && hasCloudSyncRef.current && isCloudSyncComplete) {
         if (jsonString !== lastSavedCloudJsonRef.current && hasSyncEvidence(stateToSave)) {
           hasUnsavedLocalChangesRef.current = true;
           saveUserDataToCloud(firebaseUser.uid, stateToSave, false).then((ok) => {
@@ -1840,6 +1844,7 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
       }
       if (
         firebaseUser?.uid &&
+        hasCloudSyncRef.current &&
         isCloudSyncComplete &&
         hasSyncEvidence(stateToSave) &&
         (hasUnsavedLocalChangesRef.current || currentJson !== lastSavedCloudJsonRef.current)
@@ -1855,7 +1860,7 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
 
     let lastFocusCheckTime = 0;
     const pullLatestCloudState = async () => {
-      if (!firebaseUser?.uid || !isCloudSyncComplete || isRemoteSyncingRef.current) return;
+      if (!firebaseUser?.uid || !hasCloudSyncRef.current || !isCloudSyncComplete || isRemoteSyncingRef.current) return;
       const now = Date.now();
       // Real-time onSnapshot listener already syncs live changes; throttle focus fallback to 60s
       if (now - lastFocusCheckTime < 60000) return;
@@ -1943,7 +1948,7 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
 
   // Initial Cloud Data Fetch on Auth with strict local-first preservation
   useEffect(() => {
-    if (!firebaseUser?.uid) {
+    if (!firebaseUser?.uid || !hasCloudSync) {
       setIsCloudSyncComplete(true);
       return;
     }
@@ -2052,11 +2057,11 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
     return () => {
       cancelled = true;
     };
-  }, [firebaseUser, isLoaded, applyStateSnapshot, getReliableLocalState]);
+  }, [firebaseUser, hasCloudSync, isLoaded, applyStateSnapshot, getReliableLocalState]);
 
   // Real-Time Cloud Listener for multi-device sync with write-loop suppression
   useEffect(() => {
-    if (!firebaseUser?.uid || !isCloudSyncComplete) {
+    if (!firebaseUser?.uid || !hasCloudSync || !isCloudSyncComplete) {
       return;
     }
 
@@ -2107,7 +2112,7 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
         unsubscribe();
       }
     };
-  }, [firebaseUser?.uid, isCloudSyncComplete, applyStateSnapshot, getReliableLocalState]);
+  }, [firebaseUser?.uid, hasCloudSync, isCloudSyncComplete, applyStateSnapshot, getReliableLocalState]);
 
   // Handle Cross-Tab Synchronization
   useEffect(() => {
@@ -2156,7 +2161,7 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
     if (persisted) {
       lastSavedLocalJsonRef.current = persisted;
     }
-    if (firebaseUser?.uid && isCloudSyncComplete && hasSyncEvidence(stateToSave)) {
+    if (firebaseUser?.uid && hasCloudSyncRef.current && isCloudSyncComplete && hasSyncEvidence(stateToSave)) {
       hasUnsavedLocalChangesRef.current = true;
       saveUserDataToCloud(firebaseUser.uid, stateToSave, true).then((ok) => {
         if (ok && lastSavedLocalJsonRef.current === jsonString) {
@@ -2165,7 +2170,7 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
         }
       });
     }
-  }, [lastStudyDate, history, todos, firebaseUser, isCloudSyncComplete]);
+  }, [lastStudyDate, history, todos, firebaseUser, hasCloudSync, isCloudSyncComplete]);
 
   // Dedicated immediate backup sync for backlogPlan (UID-scoped)
   useEffect(() => {
@@ -2202,7 +2207,7 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
         lastSavedLocalJsonRef.current = persisted;
       }
 
-      if (firebaseUser?.uid && isCloudSyncComplete && hasSyncEvidence(stateToSave)) {
+      if (firebaseUser?.uid && hasCloudSyncRef.current && isCloudSyncComplete && hasSyncEvidence(stateToSave)) {
         hasUnsavedLocalChangesRef.current = true;
         const ok = await saveUserDataToCloud(firebaseUser.uid, stateToSave, true);
         if (ok && lastSavedLocalJsonRef.current === jsonString) {
@@ -2213,7 +2218,7 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
       }
       return Boolean(persisted);
     },
-    [isLoaded, isCloudSyncComplete, firebaseUser],
+    [isLoaded, hasCloudSync, isCloudSyncComplete, firebaseUser],
   );
   saveStateToCloudNowRef.current = saveStateToCloudNow;
 
@@ -3170,6 +3175,12 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
         message: "You are not signed in. Please sign in with your Google account first to restore your data from Cloud.",
       };
     }
+    if (!hasCloudSyncRef.current) {
+      return {
+        success: false,
+        message: "Cloud Sync requires an active ₹9 Trial or ₹99 Lifetime Pass.",
+      };
+    }
 
     try {
       const res = await fetchUserDataDirectlyFromFirestore(currentUid);
@@ -3477,8 +3488,8 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
         lastSavedLocalJsonRef.current = persisted;
       }
 
-      // If user is logged into Firebase, push the complete cloned state to Firestore and only mark clean on success
-      if (firebaseUser?.uid && hasSyncEvidence(mergedState)) {
+      // If user is logged into Firebase with an active pass, push the cloned state to Firestore
+      if (firebaseUser?.uid && hasCloudSyncRef.current && hasSyncEvidence(mergedState)) {
         hasUnsavedLocalChangesRef.current = true;
         saveUserDataToCloud(firebaseUser.uid, mergedState, true)
           .then((ok) => {

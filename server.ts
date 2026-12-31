@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import rateLimit from 'express-rate-limit';
 import express from 'express';
 import crypto from 'crypto';
@@ -24,6 +25,18 @@ import {
   generateDailyAiBriefing,
   generateMentorChatReply,
 } from './src/lib/server/aiMentorServer';
+import {
+  SERVER_PLAN_CONFIG,
+  createPassOrder,
+  createRazorpayClient,
+  getRazorpayEnvConfig,
+  grantEntitlementIdempotent,
+  readEntitlementFromFirestore,
+  verifyAndGrantPassPayment,
+  verifyFirebaseIdTokenFromHeader,
+  verifyHmacSignature,
+  type ServerPassPlanId,
+} from './src/lib/server/razorpayServer';
 
 // Embedded Google OAuth Router for resilient serverless & Node deployment
 export const googleAuthRouter = express.Router();
@@ -403,7 +416,15 @@ app.use('/api', (req, res, next) => {
   }
   return next();
 });
-app.use(express.json({ limit: '512kb', type: ['application/json', 'application/*+json'] }));
+app.use(
+  express.json({
+    limit: '512kb',
+    type: ['application/json', 'application/*+json'],
+    verify: (req: any, _res, buf) => {
+      req.rawBody = buf.toString('utf8');
+    },
+  }),
+);
 app.use('/api', (req, res, next) => {
   if (
     req.method === 'POST' &&
@@ -612,9 +633,119 @@ app.post('/api/ai/chat', async (req: express.Request, res: express.Response) => 
   }
 });
 
+// Razorpay Standard Checkout routes (canonical /api/payments/* plus /api/create-order & /api/verify-payment aliases)
+const handleCreateOrder = async (req: express.Request, res: express.Response) => {
+  const cfg = getRazorpayEnvConfig();
+  try {
+    if (!cfg.paymentsConfigured) {
+      return res.status(503).json({ error: 'Razorpay credentials are not configured on the server.' });
+    }
+    const user = await verifyFirebaseIdTokenFromHeader(req.headers.authorization, cfg.projectId);
+    if (!user) {
+      return res.status(401).json({ error: 'Please sign in with Google first.' });
+    }
+    const plan = req.body?.plan as ServerPassPlanId;
+    const order = await createPassOrder({ user, plan, cfg });
+    return res.json(order);
+  } catch (err: any) {
+    const status = err?.statusCode === 400 || err?.statusCode === 503 ? err.statusCode : err?.statusCode === 401 ? 401 : 500;
+    return res.status(status).json({
+      error: err?.error?.description || err?.message || 'Failed to create payment order.',
+    });
+  }
+};
+
+const handleVerifyPayment = async (req: express.Request, res: express.Response) => {
+  const cfg = getRazorpayEnvConfig();
+  try {
+    const user = await verifyFirebaseIdTokenFromHeader(req.headers.authorization, cfg.projectId);
+    if (!user) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    const result = await verifyAndGrantPassPayment({
+      user,
+      razorpay_order_id: typeof req.body?.razorpay_order_id === 'string' ? req.body.razorpay_order_id.trim() : '',
+      razorpay_payment_id: typeof req.body?.razorpay_payment_id === 'string' ? req.body.razorpay_payment_id.trim() : '',
+      razorpay_signature: typeof req.body?.razorpay_signature === 'string' ? req.body.razorpay_signature.trim() : '',
+      cfg,
+    });
+    return res.status(result.status).json(result.body);
+  } catch (err: any) {
+    const status = err?.statusCode === 503 ? 503 : 500;
+    return res.status(status).json({ error: err?.message || 'Payment verification failed.' });
+  }
+};
+
+app.post('/api/payments/create-order', handleCreateOrder);
+app.post('/api/create-order', handleCreateOrder);
+app.post('/api/payments/verify', handleVerifyPayment);
+app.post('/api/verify-payment', handleVerifyPayment);
+
+app.get('/api/payments/status', async (req: express.Request, res: express.Response) => {
+  const cfg = getRazorpayEnvConfig();
+  try {
+    const user = await verifyFirebaseIdTokenFromHeader(req.headers.authorization, cfg.projectId);
+    if (!user) return res.status(401).json({ error: 'Authentication required.' });
+    if (!cfg.firebaseAdminConfigured) {
+      return res.json({ entitlement: { plan: 'none', active: false }, persisted: false });
+    }
+    const record = await readEntitlementFromFirestore(user.uid, cfg);
+    return res.json({ entitlement: record || { plan: 'none', active: false } });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Unable to fetch pass status.' });
+  }
+});
+
+app.post('/api/payments/webhook', async (req: express.Request, res: express.Response) => {
+  const cfg = getRazorpayEnvConfig();
+  try {
+    if (!cfg.webhookSecret) {
+      return res.status(503).json({ error: 'Webhook secret not configured.' });
+    }
+    const rawBody = typeof (req as any).rawBody === 'string' ? (req as any).rawBody : JSON.stringify(req.body || {});
+    const signature = String(req.headers['x-razorpay-signature'] || '');
+    if (!verifyHmacSignature(cfg.webhookSecret, rawBody, signature)) {
+      return res.status(400).json({ error: 'Invalid webhook signature.' });
+    }
+    const event = req.body || {};
+    if (event.event !== 'order.paid' && event.event !== 'payment.captured') {
+      return res.json({ ok: true, ignored: true, event: event.event });
+    }
+    const payment = event?.payload?.payment?.entity || {};
+    let order = event?.payload?.order?.entity || null;
+    const orderId = payment.order_id || order?.id || '';
+    const paymentId = payment.id || '';
+    if ((!order || !order.notes?.uid) && orderId && cfg.paymentsConfigured) {
+      const client = createRazorpayClient(cfg);
+      order = await client.orders.fetch(orderId);
+    }
+    const notes = order?.notes || payment.notes || {};
+    const uid = typeof notes.uid === 'string' ? notes.uid.trim() : '';
+    const plan = notes.plan as ServerPassPlanId;
+    const planCfg = SERVER_PLAN_CONFIG[plan];
+    if (!uid || !planCfg) {
+      return res.status(400).json({ error: 'Webhook missing uid or plan metadata.' });
+    }
+    if (payment.currency !== 'INR' || Number(payment.amount) !== planCfg.amountPaise) {
+      return res.status(400).json({ error: 'Webhook amount mismatch.' });
+    }
+    const result = await grantEntitlementIdempotent({ uid, plan, paymentId, orderId, source: 'razorpay_webhook' }, cfg);
+    return res.json({ ok: true, ...result });
+  } catch (err: any) {
+    const status = err?.statusCode === 503 ? 503 : 500;
+    return res.status(status).json({ error: err?.message || 'Webhook processing error.' });
+  }
+});
+
 // Health check endpoint
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', mode: 'ai-and-offline-coach' });
+  const cfg = getRazorpayEnvConfig();
+  res.json({
+    status: 'ok',
+    mode: 'ai-and-offline-coach',
+    paymentsConfigured: cfg.paymentsConfigured,
+    firebaseAdminConfigured: cfg.firebaseAdminConfigured,
+  });
 });
 
 app.use('/api', (_req, res) => {
@@ -644,7 +775,7 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 
 async function startServer() {
   // Vite development middleware vs Static file server
-  for (const page of ["home", "privacy", "terms"]) {
+  for (const page of ["home", "pricing", "refund", "privacy", "terms"]) {
     app.get("/" + page, (_req, res) => {
       const base = process.env.NODE_ENV === "production" ? "dist" : "public";
       res.sendFile(path.join(process.cwd(), base, page + ".html"));

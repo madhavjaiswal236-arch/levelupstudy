@@ -5,6 +5,8 @@ import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { Sliders, Sparkles, Clock, Calendar, CheckCircle2, AlertCircle, X, ArrowRight, Layers } from 'lucide-react';
 import { useAppContext } from '@/context/AppContext';
+import { useEntitlement } from '@/context/EntitlementContext';
+import { PASS_PLANS } from '@/lib/billing/entitlement';
 import {
   calculateMetrics,
   generateRoadmap,
@@ -22,6 +24,9 @@ interface BacklogSimulatorProps {
 
 export const BacklogSimulator: React.FC<BacklogSimulatorProps> = ({ onClose }) => {
   const { backlogPlan, setBacklogPlan, todos, setTodos, saveStateToCloudNow } = useAppContext();
+  const { maxRoadmapDays, entitlement, openPassModal } = useEntitlement();
+  const effectiveMaxRoadmapDays = Math.max(1, maxRoadmapDays || 30);
+  const isTrialCapped = entitlement.plan === 'pass_30d' && effectiveMaxRoadmapDays <= 30;
 
   const [simDailyHours, setSimDailyHours] = useState<number>(
     () => +(Math.max(60, backlogPlan?.settings?.targetDailyMinutes || 360) / 60).toFixed(1)
@@ -38,8 +43,8 @@ export const BacklogSimulator: React.FC<BacklogSimulatorProps> = ({ onClose }) =
       targetDailyMinutes: Math.round(simDailyHours * 60),
       deadlineDate: simDeadline
     };
-    return calculateMetrics(backlogPlan.subjects, tempSettings);
-  }, [backlogPlan, simDailyHours, simDeadline]);
+    return calculateMetrics(backlogPlan.subjects, tempSettings, undefined, effectiveMaxRoadmapDays);
+  }, [backlogPlan, simDailyHours, simDeadline, effectiveMaxRoadmapDays]);
 
   const currentHours = backlogPlan ? +(backlogPlan.settings.targetDailyMinutes / 60).toFixed(1) : 6;
   const hoursDiff = +(simDailyHours - currentHours).toFixed(1);
@@ -147,7 +152,11 @@ export const BacklogSimulator: React.FC<BacklogSimulatorProps> = ({ onClose }) =
   if (!backlogPlan || !simMetrics) return null;
 
   const handleSelectPacePreset = (days: number, dailyReqMins: number) => {
-    const newDeadline = addDaysToDate(backlogPlan.settings.startDate, days);
+    if (days > effectiveMaxRoadmapDays) {
+      openPassModal(`Your ₹${PASS_PLANS.pass_30d.amountInr} 30-Day Trial Pass caps Tracker 360 roadmaps at 30 days. Unlock full multi-month roadmaps forever with the ₹${PASS_PLANS.lifetime.amountInr} Lifetime Pass.`);
+      return;
+    }
+    const newDeadline = addDaysToDate(backlogPlan.settings.startDate, Math.min(days, effectiveMaxRoadmapDays - 1));
     setSimDeadline(newDeadline);
     setSimDailyHours(+(dailyReqMins / 60).toFixed(1));
   };
@@ -187,10 +196,14 @@ export const BacklogSimulator: React.FC<BacklogSimulatorProps> = ({ onClose }) =
       updatedAt: new Date().toISOString()
     };
 
-    const newRoadmap = generateRoadmap(updatedPlan);
+    const newRoadmap = generateRoadmap(updatedPlan, undefined, effectiveMaxRoadmapDays);
     updatedPlan.roadmap = newRoadmap;
     if (!canApplyRoadmap(updatedPlan)) {
-      window.alert("Not all tasks fit. Increase the study block or adjust the workload before applying this plan.");
+      if (isTrialCapped && updatedPlan.metrics?.unscheduledReason === 'HORIZON') {
+        openPassModal(`Your workload exceeds the 30-day Trial roadmap cap. Reduce chapters to fit 30 days or unlock the ₹${PASS_PLANS.lifetime.amountInr} Lifetime Pass for full multi-month roadmaps.`);
+      } else {
+        window.alert("Not all tasks fit. Increase the study block or adjust the workload before applying this plan.");
+      }
       return;
     }
 

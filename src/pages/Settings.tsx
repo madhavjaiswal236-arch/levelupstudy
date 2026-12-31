@@ -50,6 +50,8 @@ import {
   Compass,
 } from "lucide-react";
 import { useAppContext } from "../context/AppContext";
+import { useEntitlement } from "../context/EntitlementContext";
+import { formatPassLabel, PASS_PLANS } from "../lib/billing/entitlement";
 import {
   getLevelFromXp,
   getXpForLevel,
@@ -86,6 +88,8 @@ import { useTour } from "../components/TourGuide";
 import type { StudentClassOption, TargetExamOption } from "../lib/sync/reconciliation";
 
 const Settings = React.memo(function Settings() {
+  const { canAccess, entitlement, openPassModal } = useEntitlement();
+  const hasAiMentorAccess = canAccess("ai_mentor");
   const {
     appStartDate,
     setAppStartDate,
@@ -777,7 +781,33 @@ const Settings = React.memo(function Settings() {
       </div>
 
       {/* SECTION 3: Gemini AI Mentor & Floating Chatbot Key Configuration */}
-      <AiMentorSettingsCard />
+      {hasAiMentorAccess ? (
+        <AiMentorSettingsCard />
+      ) : (
+        <Card className="p-5 border-amber-500/30 bg-amber-500/5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                <Lock className="w-4 h-4 text-amber-500 shrink-0" />
+                <span>Gemini AI Mentor &amp; Pass Status</span>
+                <span className="whitespace-nowrap shrink-0 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                  {formatPassLabel(entitlement)}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Unlock AI Mentor (BYOK Gemini key), Cloud Sync, Life OS 2027, Tracker 360, and Analytics. Local JSON backups stay free.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => openPassModal("Unlock AI Mentor, Cloud Sync, Life OS 2027, Tracker 360, and Analytics.")}
+              className="w-full sm:w-auto rounded-xl bg-gradient-to-r from-amber-400 to-orange-400 px-4 py-2.5 text-xs font-black text-slate-950 shadow-sm hover:brightness-105 cursor-pointer"
+            >
+              Unlock · ₹{PASS_PLANS.pass_30d.amountInr} Trial / ₹{PASS_PLANS.lifetime.amountInr} Lifetime
+            </button>
+          </div>
+        </Card>
+      )}
 
       {/* SECTION 4: Smart Notification System (Full Width Structured Card) */}
       <div>

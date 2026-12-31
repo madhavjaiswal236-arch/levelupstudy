@@ -7,6 +7,7 @@ import { Button } from '../components/ui/button';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { TourStep, useTour } from '@/components/TourGuide';
 import { useIsDesktopWorkspace } from '@/hooks/useIsDesktopWorkspace';
+import { useEntitlement } from '@/context/EntitlementContext';
 import { buildLifeOsSyncPayload } from '@/lib/lifeos/mapper';
 import type { LifeOsAction, LifeOsProgressSnapshot } from '@/lib/lifeos/types';
 import {
@@ -60,13 +61,15 @@ const Protocols = React.memo(function Protocols() {
  } = useAppContext();
 
  const isDesktopWorkspace = useIsDesktopWorkspace();
+ const { canAccess, openPassModal } = useEntitlement();
+ const hasLifeOsAccess = canAccess('life_os');
  const [isLifeOsOpen, setIsLifeOsOpen] = useState(false);
 
  useEffect(() => {
-   if (!isDesktopWorkspace && isLifeOsOpen) {
+   if ((!isDesktopWorkspace || !hasLifeOsAccess) && isLifeOsOpen) {
      setIsLifeOsOpen(false);
    }
- }, [isDesktopWorkspace, isLifeOsOpen]);
+ }, [isDesktopWorkspace, hasLifeOsAccess, isLifeOsOpen]);
 
  const activeNamespace = useMemo(() => {
    if (firebaseUser?.uid) return firebaseUser.uid;
@@ -595,21 +598,30 @@ const Protocols = React.memo(function Protocols() {
      <LifeOsPortalGate
        summary={lifeOsGateSummary}
        playerName={playerName}
-       onEnter={() => setIsLifeOsOpen(true)}
-     />
-     <LifeOsWorkspaceOverlay
-       isOpen={isLifeOsOpen}
-       namespace={activeNamespace}
-       payload={lifeOsBundle.payload}
-       onClose={() => {
-         setIsLifeOsOpen(false);
-         const pending = pendingProgressRef.current;
-         pendingProgressRef.current = null;
-         setLifeOsProgress(pending ?? readStoredLifeOsProgress(activeNamespace, todayDateKey));
+       locked={!hasLifeOsAccess}
+       onEnter={() => {
+         if (!hasLifeOsAccess) {
+           openPassModal('Unlock Life OS 2027 desktop sanctuary alongside Cloud Sync, Tracker 360, and Analytics.');
+           return;
+         }
+         setIsLifeOsOpen(true);
        }}
-       onAction={handleLifeOsAction}
-       onProgress={handleLiveLifeOsProgress}
      />
+     {hasLifeOsAccess && (
+       <LifeOsWorkspaceOverlay
+         isOpen={isLifeOsOpen}
+         namespace={activeNamespace}
+         payload={lifeOsBundle.payload}
+         onClose={() => {
+           setIsLifeOsOpen(false);
+           const pending = pendingProgressRef.current;
+           pendingProgressRef.current = null;
+           setLifeOsProgress(pending ?? readStoredLifeOsProgress(activeNamespace, todayDateKey));
+         }}
+         onAction={handleLifeOsAction}
+         onProgress={handleLiveLifeOsProgress}
+       />
+     )}
    </>
  )}
 

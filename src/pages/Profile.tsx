@@ -4,6 +4,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { useAppContext } from '@/context/AppContext';
+import { useEntitlement } from '@/context/EntitlementContext';
+import { formatPassLabel, PASS_PLANS } from '@/lib/billing/entitlement';
 import { User, Trophy, Zap, Target, BookOpen, Edit2, Check, Shield, Calendar, GripVertical, Lock as LockIcon, CheckCircle2, AlertTriangle, Settings, LogOut, RefreshCw, Clock, ChevronUp, ChevronDown, CalendarDays, CloudDownload, CloudUpload, Loader2 } from 'lucide-react';
 import { HAPTIC_PATTERNS, vibrate } from "@/lib/haptics";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
@@ -48,6 +50,7 @@ const Profile = React.memo(function Profile() {
     notificationSettings, setNotificationSettings, forceFetchAndRestoreFromCloud, saveStateToCloudNow, backlogPlan,
     totalXpGoal = 800000, targetExam
   } = useAppContext();
+  const { hasCloudSync, entitlement, openPassModal } = useEntitlement();
   const safeGoalXp = Number.isFinite(totalXpGoal) && totalXpGoal > 0 ? totalXpGoal : 800000;
   const isMaxLevel = level >= 100 || xp >= safeGoalXp;
   const todosRef = useRef(todos);
@@ -850,8 +853,23 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
            <div className="flex flex-wrap items-center gap-2">
              <Button
                variant="outline"
+               onClick={() => openPassModal('Upgrade to ₹99 Lifetime for full multi-month Tracker 360 roadmaps and forever access.')}
+               className={`text-xs font-bold font-mono ${
+                 entitlement.isActive
+                   ? 'border-amber-500/40 text-amber-600 dark:text-amber-300 hover:bg-amber-500/10'
+                   : 'border-amber-400 bg-amber-500/15 text-amber-700 dark:text-amber-200 hover:bg-amber-500/25'
+               }`}
+             >
+               {entitlement.isActive ? formatPassLabel(entitlement) : `Unlock · ₹${PASS_PLANS.pass_30d.amountInr}/₹${PASS_PLANS.lifetime.amountInr}`}
+             </Button>
+             <Button
+               variant="outline"
                disabled={isPushingData}
                onClick={async () => {
+                 if (!hasCloudSync) {
+                   openPassModal('Cloud Sync unlocks with a ₹9 30-Day Trial or ₹99 Lifetime Founding Pass.');
+                   return;
+                 }
                  setIsPushingData(true);
                  try {
                    const ok = await saveStateToCloudNow();
@@ -871,18 +889,24 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
                }}
                className="border-emerald-500/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 text-xs font-bold font-mono"
              >
-               {isPushingData ? (
-                 <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
-               ) : (
-                 <CloudUpload className="w-4 h-4 mr-1.5" />
-               )}
-               {isPushingData ? "Pushing..." : "Push to Cloud"}
-             </Button>
-             <Button
-               variant="outline"
-               disabled={isRestoringData}
-               onClick={async () => {
-                 setIsRestoringData(true);
+                 {isPushingData ? (
+                   <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+                 ) : !hasCloudSync ? (
+                   <LockIcon className="w-3.5 h-3.5 mr-1.5" />
+                 ) : (
+                   <CloudUpload className="w-4 h-4 mr-1.5" />
+                 )}
+                 {isPushingData ? "Pushing..." : "Push to Cloud"}
+               </Button>
+               <Button
+                 variant="outline"
+                 disabled={isRestoringData}
+                 onClick={async () => {
+                   if (!hasCloudSync) {
+                     openPassModal('Cloud Sync unlocks with a ₹9 30-Day Trial or ₹99 Lifetime Founding Pass.');
+                     return;
+                   }
+                   setIsRestoringData(true);
                  try {
                    const res = await forceFetchAndRestoreFromCloud();
                    if (res.success) {
@@ -903,6 +927,8 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
              >
                {isRestoringData ? (
                  <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+               ) : !hasCloudSync ? (
+                 <LockIcon className="w-3.5 h-3.5 mr-1.5" />
                ) : (
                  <CloudDownload className="w-4 h-4 mr-1.5" />
                )}

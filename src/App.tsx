@@ -113,6 +113,10 @@ const MOTIVATIONAL_QUOTES = [
   "Focus on the step in front of you, not the whole staircase.",
 ];
 
+import { EntitlementProvider, useEntitlement } from "./context/EntitlementContext";
+import { PassModal } from "./components/billing/PassModal";
+import { ProLockedPanel } from "./components/billing/ProLockedPanel";
+import { PASS_PLANS } from "./lib/billing/entitlement";
 import { Capacitor } from "@capacitor/core";
 import { App as CapApp } from "@capacitor/app";
 
@@ -143,6 +147,15 @@ function AppContent() {
     showShortcutsModalRef.current = showShortcutsModal;
   }, [showShortcutsModal]);
 
+  const {
+    canAccess,
+    hasProAccess,
+    openPassModal,
+    entitlement,
+  } = useEntitlement();
+  const canAnalytics = canAccess("analytics");
+  const canTracker360 = canAccess("tracker_360");
+  const canAiMentor = canAccess("ai_mentor");
   const levelRef = useRef(1);
   const {
     xp,
@@ -1376,10 +1389,25 @@ function AppContent() {
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 text-[10px] text-emerald-400 font-medium">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                    Multi-Device Cloud Sync Active
+                  <div className="flex items-center gap-1.5 text-[10px] font-medium">
+                    <span className={`w-2 h-2 rounded-full ${hasProAccess ? "bg-emerald-400 animate-pulse" : "bg-amber-400"}`} />
+                    <span className={hasProAccess ? "text-emerald-400" : "text-amber-300"}>
+                      {hasProAccess
+                        ? entitlement.plan === "lifetime"
+                          ? "Lifetime Founding Pass · Cloud Sync Active"
+                          : `30-Day Trial (${entitlement.daysRemaining ?? 30}d left) · Cloud Sync Active`
+                        : "Local-Only Mode · Cloud Sync & Pro Locked"}
+                    </span>
                   </div>
+                  {!hasProAccess && (
+                    <button
+                      type="button"
+                      onClick={() => openPassModal("Unlock Cloud Sync, Life OS 2027, Tracker 360, and Analytics.")}
+                      className="mt-1 rounded-full bg-gradient-to-r from-amber-400 to-orange-400 px-3.5 py-1 text-[10px] font-black uppercase tracking-wider text-slate-950 cursor-pointer"
+                    >
+                      Unlock · ₹{PASS_PLANS.pass_30d.amountInr} Trial / ₹{PASS_PLANS.lifetime.amountInr} Lifetime
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="mb-8 flex flex-col items-center gap-2.5 w-full max-w-xs">
@@ -1415,8 +1443,8 @@ function AppContent() {
                       {isSigningInStart ? "Signing in..." : "Sign In with Google"}
                     </span>
                   </button>
-                  <p className="text-[11px] text-slate-400 text-center">
-                    Sync XP, streak & tasks across all devices
+                  <p className="text-[11px] text-slate-300/80 text-center">
+                    Free local mode · ₹{PASS_PLANS.pass_30d.amountInr} Trial / ₹{PASS_PLANS.lifetime.amountInr} Lifetime for Cloud &amp; Pro
                   </p>
                   {startAuthError && (
                     <div className="w-full mt-1 px-3 py-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-[11px] text-center leading-relaxed break-words [overflow-wrap:anywhere] max-h-40 overflow-y-auto">
@@ -1443,6 +1471,13 @@ function AppContent() {
                   </LiquidButton>
                 </Suspense>
               </div>
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[11px] text-white/45">
+                <a href="/home" className="hover:text-white/80 transition">Overview</a>
+                <a href="/pricing" className="hover:text-white/80 transition">Pricing</a>
+                <a href="/refund" className="hover:text-white/80 transition">Refund Policy</a>
+                <a href="/privacy" className="hover:text-white/80 transition">Privacy</a>
+                <a href="/terms" className="hover:text-white/80 transition">Terms</a>
+              </div>
           </main>
         </motion.div>
       </div>
@@ -1467,8 +1502,38 @@ function AppContent() {
       case "history":
         return <History />;
       case "analytics":
+        if (!canAnalytics) {
+          return (
+            <ProLockedPanel
+              title="Analytics & BKT Coach"
+              description="Unlock Bayesian Knowledge Tracing (BKT) chapter mastery, spaced-memory forgetting curves, error-tag diagnosis, and weekly performance reviews."
+              features={[
+                "BKT mastery with MCQ/Multi/Numeric priors",
+                "4-type error diagnosis (concept vs slip)",
+                "Spaced-memory revision forecasts",
+                "Growth tracker & weekly study review",
+              ]}
+              reason="Analytics, BKT Mastery, and Weekly Coach unlock with a ₹9 30-Day Trial or ₹99 Lifetime Pass."
+            />
+          );
+        }
         return <Analytics />;
       case "backlog":
+        if (!canTracker360) {
+          return (
+            <ProLockedPanel
+              title="Tracker 360 Backlog Engine"
+              description="Generate adaptive day-wise recovery roadmaps, simulate workload before committing, sync non-destructively to Google Calendar, and export printable checklist PDFs."
+              features={[
+                "₹9 Trial: up to 30-day adaptive roadmap",
+                "₹99 Lifetime: full unlimited roadmap (up to 2 yrs)",
+                "Workload simulator & missed-day replanning",
+                "Printable checkbox PDF & Calendar sync",
+              ]}
+              reason="Tracker 360 unlocks with a ₹9 30-Day Trial (30-day roadmap cap) or ₹99 Lifetime Pass (full unlimited roadmap)."
+            />
+          );
+        }
         return <BacklogHQ />;
       case "profile":
         return <Profile />;
@@ -2263,6 +2328,13 @@ function AppContent() {
                   >
                     {isLocked ? (
                       <LockIcon className="w-4 h-4" />
+                    ) : ((tab.id === "analytics" && !canAnalytics) || (tab.id === "backlog" && !canTracker360)) ? (
+                      <div className="relative">
+                        <Icon
+                          className={`w-4 h-4 transition-all duration-300 ${isActive ? "dark:text-cyan-400 text-cyan-700 drop-shadow-md" : "group-hover:dark:text-cyan-300 dark:text-cyan-400 text-cyan-700 group-hover:drop-shadow-md"}`}
+                        />
+                        <LockIcon className="w-2.5 h-2.5 text-amber-400 absolute -top-1 -right-1.5" />
+                      </div>
                     ) : (
                       <Icon
                         className={`w-4 h-4 transition-all duration-300 ${isActive ? "dark:text-cyan-400 text-cyan-700 drop-shadow-md" : "group-hover:dark:text-cyan-300 dark:text-cyan-400 text-cyan-700 group-hover:drop-shadow-md"}`}
@@ -2273,7 +2345,7 @@ function AppContent() {
 
                 <div className="flex items-center gap-1.5 relative z-10 mr-0.5">
                   <span
-                    className={`font-bold tracking-wider text-[13px] ${isProfile ? (isActive ? "text-purple-100" : "text-purple-200") : ""} ${tab.id === "settings" ? "hidden" : ""}`}
+                    className={`font-bold tracking-wider text-[13px] ${isProfile ? (isActive ? "text-purple-900 dark:text-purple-100" : "text-purple-800 dark:text-purple-200") : ""} ${tab.id === "settings" ? "hidden" : ""}`}
                   >
                     {tab.label}
                   </span>
@@ -2397,6 +2469,13 @@ function AppContent() {
                   >
                     {isLocked ? (
                       <LockIcon className="w-4 h-4" />
+                    ) : ((tab.id === "analytics" && !canAnalytics) || (tab.id === "backlog" && !canTracker360)) ? (
+                      <div className="relative">
+                        <Icon
+                          className={`w-4 h-4 transition-all duration-300 ${isActive ? "dark:text-cyan-400 text-cyan-700 drop-shadow-md" : "group-hover:dark:text-cyan-300 dark:text-cyan-400 text-cyan-700 group-hover:drop-shadow-md"}`}
+                        />
+                        <LockIcon className="w-2.5 h-2.5 text-amber-400 absolute -top-1 -right-1.5" />
+                      </div>
                     ) : (
                       <Icon
                         className={`w-4 h-4 transition-all duration-300 ${isActive ? "dark:text-cyan-400 text-cyan-700 drop-shadow-md" : "group-hover:dark:text-cyan-300 dark:text-cyan-400 text-cyan-700 group-hover:drop-shadow-md"}`}
@@ -2926,7 +3005,7 @@ function AppContent() {
           />
         </Suspense>
       )}
-      {!(
+      {canAiMentor && !(
         showWelcomeHero ||
         morningStep !== null ||
         isNewUser ||
@@ -2940,6 +3019,7 @@ function AppContent() {
           />
         </Suspense>
       )}
+      <PassModal />
       <OfflineIndicator />
     </div>
   );
@@ -2951,12 +3031,14 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 
 export default function App() {
   return (
-    <AppProvider>
-      <TourProvider>
-        <ErrorBoundary>
-          <AppContent />
-        </ErrorBoundary>
-      </TourProvider>
-    </AppProvider>
+    <EntitlementProvider>
+      <AppProvider>
+        <TourProvider>
+          <ErrorBoundary>
+            <AppContent />
+          </ErrorBoundary>
+        </TourProvider>
+      </AppProvider>
+    </EntitlementProvider>
   );
 }

@@ -111,9 +111,10 @@ export function canApplyRoadmap(plan: BacklogPlan): boolean {
 export function calculateMetrics(
   subjects: BacklogSubject[],
   settings: BacklogPlanSettings,
-  completed?: ReadonlySet<string>
+  completed?: ReadonlySet<string>,
+  maxHorizonDays: number = MAX_PLAN_HORIZON_DAYS
 ): BacklogPlanMetrics {
-  const packed = packRoadmap(subjects, settings, completed);
+  const packed = packRoadmap(subjects, settings, completed, maxHorizonDays);
   const tasks = [...packed.days.flatMap(d => d.tasks), ...packed.unscheduled];
   const minutes = (type: RoadmapTask['type']) =>
     tasks.reduce((total, task) => total + (task.type === type ? task.durationMinutes : 0), 0);
@@ -189,15 +190,24 @@ interface InternalTaskItem {
   durationMinutes: number;
 }
 
-export function generateRoadmap(plan: BacklogPlan, completed?: ReadonlySet<string>): RoadmapDay[] {
-  return packRoadmap(plan.subjects, plan.settings, completed).days;
+export function generateRoadmap(
+  plan: BacklogPlan,
+  completed?: ReadonlySet<string>,
+  maxHorizonDays: number = MAX_PLAN_HORIZON_DAYS
+): RoadmapDay[] {
+  return packRoadmap(plan.subjects, plan.settings, completed, maxHorizonDays).days;
 }
 
 export function packRoadmap(
   subjects: BacklogSubject[],
   settings: BacklogPlanSettings,
-  completed?: ReadonlySet<string>
+  completed?: ReadonlySet<string>,
+  maxHorizonDays: number = MAX_PLAN_HORIZON_DAYS
 ) {
+  const effectiveHorizonDays = Math.min(
+    MAX_PLAN_HORIZON_DAYS,
+    Math.max(1, Math.floor(finiteOr(maxHorizonDays, MAX_PLAN_HORIZON_DAYS)))
+  );
   const targetDailyMinutes = capacityMinutes(settings.targetDailyMinutes);
   let overInputLimit = false;
   // 1. Build ordered queues per subject respecting chapter order
@@ -353,7 +363,7 @@ export function packRoadmap(
   let rotation = 0;
   let emptyDays = 0;
   let spareMinutes = 0;
-  for (let dayIndex = 1; dayIndex <= MAX_PLAN_HORIZON_DAYS && hasWork(); dayIndex++) {
+  for (let dayIndex = 1; dayIndex <= effectiveHorizonDays && hasWork(); dayIndex++) {
     const date = addDaysToDate(settings.startDate, dayIndex - 1);
     const tasks: RoadmapTask[] = [];
     const capacity = dayCapacity(settings, date);
