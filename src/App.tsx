@@ -63,7 +63,7 @@ import confetti from "canvas-confetti";
 import { Tracker360GoalBox } from "./components/backlog/Tracker360GoalBox";
 import { TimeBar } from "./components/TimeBar";
 
-import Dashboard from "./pages/Dashboard";
+const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Missions = lazy(() => import("./pages/Missions"));
 const Store = lazy(() => import("./pages/Store"));
 const SettingsPage = lazy(() => import("./pages/Settings"));
@@ -93,11 +93,7 @@ const LiquidButton = lazy(() =>
     default: m.LiquidButton,
   })),
 );
-const WebGLShader = lazy(() =>
-  import("./components/ui/web-gl-shader").then((m) => ({
-    default: m.WebGLShader,
-  })),
-);
+import { WebGLShader } from "./components/ui/web-gl-shader";
 import { TextReveal } from "./components/ui/text-reveal";
 import { PageSkeleton } from "./components/PageSkeleton";
 
@@ -355,6 +351,15 @@ function AppContent() {
             }
           });
         });
+      }
+    }
+
+    // Prefetch Dashboard chunk during idle time so entering the app feels instantaneous
+    if (typeof window !== "undefined") {
+      if ("requestIdleCallback" in window) {
+        (window as any).requestIdleCallback(() => { void import("./pages/Dashboard"); });
+      } else {
+        setTimeout(() => { void import("./pages/Dashboard"); }, 300);
       }
     }
 
@@ -1548,9 +1553,7 @@ function AppContent() {
         {/* Background WebGL Shader Animation */}
         {!isPowerSaver && (
           <div className="absolute inset-0 z-0 opacity-100 pointer-events-none overflow-hidden">
-            <Suspense fallback={null}>
-              <WebGLShader />
-            </Suspense>
+            <WebGLShader />
           </div>
         )}
 

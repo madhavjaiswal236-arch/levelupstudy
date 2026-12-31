@@ -247,12 +247,15 @@ googleAuthRouter.get('/config', (req: express.Request, res: express.Response) =>
   });
 });
 
-function getCookieSecretMaterial(activeClient: OAuthClientRecord): string {
+function tryGetCookieSecretMaterial(activeClient: OAuthClientRecord): string | null {
   const secret = process.env.SESSION_SECRET?.trim();
-  if (process.env.NODE_ENV === 'production' && (!secret || secret.length < 32 || secret === activeClient.clientSecret)) {
-    throw new Error("Configure an independent SESSION_SECRET (at least 32 characters).");
+  if (process.env.NODE_ENV === 'production') {
+    if (!secret || secret.length < 32 || secret === activeClient.clientSecret) {
+      return null;
+    }
+    return secret;
   }
-  return secret || activeClient.clientSecret.trim();
+  return secret || activeClient.clientSecret.trim() || null;
 }
 
 function getIsSecureRequest(req: express.Request): boolean {
@@ -301,16 +304,19 @@ googleAuthRouter.post('/exchange', async (req: express.Request, res: express.Res
       constantTimeStringEqual(providedNativeSecret, configuredNativeSecret);
 
     // Seal refresh token into an AES-256-GCM encrypted HttpOnly cookie for web sessions (FORT-006)
-    if (tokens.refresh_token) {
-      const sealed = sealRefreshToken(tokens.refresh_token, getCookieSecretMaterial(activeClient));
+    const cookieSecret = tokens.refresh_token ? tryGetCookieSecretMaterial(activeClient) : null;
+    if (tokens.refresh_token && cookieSecret) {
+      const sealed = sealRefreshToken(tokens.refresh_token, cookieSecret);
       res.setHeader('Set-Cookie', buildRefreshCookieHeader(sealed, getIsSecureRequest(req)));
+    } else if (tokens.refresh_token) {
+      console.warn('SESSION_SECRET missing or too short (<32 chars); skipping HttpOnly refresh cookie while completing sign-in.');
     }
 
     return res.json({
       access_token: tokens.access_token,
       // Never expose refresh_token to browser JavaScript on web (FORT-006)
       ...(isNativeCapacitor && tokens.refresh_token ? { refresh_token: tokens.refresh_token } : {}),
-      has_refresh_cookie: Boolean(tokens.refresh_token),
+      has_refresh_cookie: Boolean(tokens.refresh_token && cookieSecret),
       id_token: tokens.id_token || null,
       expires_in: tokens.expiry_date ? Math.max(60, Math.floor((tokens.expiry_date - Date.now()) / 1000)) : 3599,
       scope: tokens.scope,
@@ -340,8 +346,9 @@ googleAuthRouter.post('/refresh', async (req: express.Request, res: express.Resp
     // Prefer HttpOnly encrypted cookie on web; allow body token only when no browser Origin/Referer (native Capacitor)
     const hasBrowserOriginHeaders = Boolean(req.headers.origin || req.headers.referer);
     const cookies = parseCookies(req.headers.cookie);
-    const cookieRefreshToken = cookies[REFRESH_COOKIE_NAME]
-      ? openRefreshToken(cookies[REFRESH_COOKIE_NAME], getCookieSecretMaterial(activeClient))
+    const cookieSecret = tryGetCookieSecretMaterial(activeClient);
+    const cookieRefreshToken = cookies[REFRESH_COOKIE_NAME] && cookieSecret
+      ? openRefreshToken(cookies[REFRESH_COOKIE_NAME], cookieSecret)
       : null;
     const effectiveRefreshToken =
       cookieRefreshToken ||

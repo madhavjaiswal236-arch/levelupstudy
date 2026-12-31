@@ -666,12 +666,15 @@ function checkRateLimit(
   return { allowed: true, retryAfterSec: 0 };
 }
 
-function getCookieSecretMaterial(activeClient: OAuthClientRecord): string {
+function tryGetCookieSecretMaterial(activeClient: OAuthClientRecord): string | null {
   const secret = process.env.SESSION_SECRET?.trim();
-  if (process.env.NODE_ENV === 'production' && (!secret || secret.length < 32 || secret === activeClient.clientSecret)) {
-    throw new Error("Configure an independent SESSION_SECRET (at least 32 characters).");
+  if (process.env.NODE_ENV === 'production') {
+    if (!secret || secret.length < 32 || secret === activeClient.clientSecret) {
+      return null;
+    }
+    return secret;
   }
-  return secret || activeClient.clientSecret.trim();
+  return secret || activeClient.clientSecret.trim() || null;
 }
 
 // ============================================================================
@@ -1921,15 +1924,18 @@ export default async function handler(
         });
       }
 
-      if (tokenData.refresh_token) {
-        const sealed = sealRefreshToken(tokenData.refresh_token, getCookieSecretMaterial(activeClient));
+      const cookieSecret = tokenData.refresh_token ? tryGetCookieSecretMaterial(activeClient) : null;
+      if (tokenData.refresh_token && cookieSecret) {
+        const sealed = sealRefreshToken(tokenData.refresh_token, cookieSecret);
         res.setHeader('Set-Cookie', buildRefreshCookieHeader(sealed, isSecure));
+      } else if (tokenData.refresh_token) {
+        console.warn('SESSION_SECRET missing or too short (<32 chars); skipping HttpOnly refresh cookie while completing sign-in.');
       }
 
       return sendJson(res, 200, {
         access_token: tokenData.access_token,
         ...(isNativeCapacitor && tokenData.refresh_token ? { refresh_token: tokenData.refresh_token } : {}),
-        has_refresh_cookie: Boolean(tokenData.refresh_token),
+        has_refresh_cookie: Boolean(tokenData.refresh_token && cookieSecret),
         id_token: tokenData.id_token || null,
         expires_in: typeof tokenData.expires_in === 'number' ? tokenData.expires_in : 3599,
         scope: tokenData.scope,
@@ -1952,8 +1958,9 @@ export default async function handler(
       const hasBrowserOriginHeaders = Boolean(req.headers.origin || req.headers.referer);
       const cookieHeader = typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined;
       const cookies = parseCookies(cookieHeader);
-      const cookieRefreshToken = cookies[REFRESH_COOKIE_NAME]
-        ? openRefreshToken(cookies[REFRESH_COOKIE_NAME], getCookieSecretMaterial(activeClient))
+      const cookieSecret = tryGetCookieSecretMaterial(activeClient);
+      const cookieRefreshToken = cookies[REFRESH_COOKIE_NAME] && cookieSecret
+        ? openRefreshToken(cookies[REFRESH_COOKIE_NAME], cookieSecret)
         : null;
       const effectiveRefreshToken = cookieRefreshToken || (!hasBrowserOriginHeaders ? bodyRefreshToken : '');
 
