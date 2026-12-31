@@ -957,8 +957,8 @@ function AppContent() {
         (h) => isSameLogicalDay(h.date, yesterdayKey) || new Date(h.date).toDateString() === yesterdayObj.toDateString(),
       ) || {
         date: yesterdayObj.toISOString(),
-        hoursStudied: hoursStudiedToday || 0,
-        xpEarned: xpGainedToday || 0,
+        hoursStudied: 0,
+        xpEarned: 0,
         completedTasks: todos.filter((t) => t.completed && isCurrentDayTask(t, yesterdayDateStr)),
         plannedTasks: todos.filter((t) => isCurrentDayTask(t, yesterdayDateStr)),
         sleepTime: parseFloat(sleepInput) || 7,

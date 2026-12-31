@@ -35,6 +35,7 @@ import {
   isValidRazorpayOrderId,
   isValidRazorpayPaymentId,
   readEntitlementFromFirestore,
+  resolveRefundWebhookEvent,
   revokeEntitlementForRefund,
   stripInternalEntitlementFields,
   verifyAndGrantPassPayment,
@@ -739,67 +740,21 @@ app.post('/api/payments/webhook', async (req: express.Request, res: express.Resp
     const event = req.body || {};
     const eventName = String(event.event || '');
     if (eventName === 'payment.refunded' || eventName === 'refund.processed') {
-      const paymentEntity = event?.payload?.payment?.entity || null;
-      const refundEntity = event?.payload?.refund?.entity || null;
-      if (eventName === 'refund.processed' && refundEntity?.status && refundEntity.status !== 'processed') {
-        return res.json({ ok: true, ignored: true, reason: 'refund_not_processed' });
+      const decision = await resolveRefundWebhookEvent({
+        eventName,
+        event,
+        razorpayClient: cfg.paymentsConfigured ? createRazorpayClient(cfg) : null,
+      });
+      if (decision.action === 'retry') {
+        return res.status(decision.status).json({ error: decision.error });
       }
-      const paymentId =
-        typeof refundEntity?.payment_id === 'string' && refundEntity.payment_id
-          ? refundEntity.payment_id
-          : typeof paymentEntity?.id === 'string' && paymentEntity.id
-            ? paymentEntity.id
-            : typeof refundEntity?.id === 'string' && refundEntity.id.startsWith('pay_')
-              ? refundEntity.id
-              : '';
-      let orderId =
-        typeof paymentEntity?.order_id === 'string' && paymentEntity.order_id
-          ? paymentEntity.order_id
-          : typeof refundEntity?.order_id === 'string' && refundEntity.order_id
-            ? refundEntity.order_id
-            : '';
-      let fetchedPayment: any = null;
-      const needsPaymentFetch =
-        !isValidRazorpayOrderId(orderId) ||
-        paymentEntity?.amount == null ||
-        paymentEntity?.amount_refunded == null;
-      if (needsPaymentFetch && isValidRazorpayPaymentId(paymentId) && cfg.paymentsConfigured) {
-        try {
-          fetchedPayment = await createRazorpayClient(cfg).payments.fetch(paymentId);
-          if (!isValidRazorpayOrderId(orderId) && typeof fetchedPayment?.order_id === 'string') {
-            orderId = fetchedPayment.order_id;
-          }
-        } catch (fetchErr: any) {
-          console.error('Failed to fetch Razorpay payment for refund webhook:', fetchErr?.message || fetchErr);
-        }
+      if (decision.action === 'ignore') {
+        return res.json({ ok: true, ignored: true, reason: decision.reason });
       }
-      const paymentRecord = fetchedPayment || paymentEntity || {};
-      const totalAmount = Number(paymentRecord?.amount);
-      const amountRefunded = Number(paymentRecord?.amount_refunded);
-      const refundAmount = Number(refundEntity?.amount);
-      const paymentStatus = typeof paymentRecord?.status === 'string' ? paymentRecord.status : '';
-      const isExplicitFullRefund =
-        paymentStatus === 'refunded' ||
-        (Number.isFinite(totalAmount) && totalAmount > 0 && Number.isFinite(amountRefunded) && amountRefunded >= totalAmount) ||
-        (Number.isFinite(totalAmount) && totalAmount > 0 && Number.isFinite(refundAmount) && refundAmount >= totalAmount);
-      const isKnownPartialRefund =
-        !isExplicitFullRefund &&
-        Number.isFinite(totalAmount) &&
-        totalAmount > 0 &&
-        ((Number.isFinite(amountRefunded) && amountRefunded > 0 && amountRefunded < totalAmount) ||
-          (Number.isFinite(refundAmount) && refundAmount > 0 && refundAmount < totalAmount));
-      if (isKnownPartialRefund) {
-        return res.json({ ok: true, ignored: true, reason: 'partial_refund' });
-      }
-      let uid = '';
-      if (isValidRazorpayOrderId(orderId) && cfg.paymentsConfigured) {
-        const order: any = await createRazorpayClient(cfg).orders.fetch(orderId);
-        uid = typeof order?.notes?.uid === 'string' ? order.notes.uid.trim() : '';
-      }
-      if (!isValidFirebaseUid(uid) || !isValidRazorpayPaymentId(paymentId)) {
-        return res.json({ ok: true, ignored: true, reason: 'missing_metadata' });
-      }
-      const revoked = await revokeEntitlementForRefund({ uid, paymentId, reason: `razorpay_${eventName}` }, cfg);
+      const revoked = await revokeEntitlementForRefund(
+        { uid: decision.uid, paymentId: decision.paymentId, reason: decision.reason },
+        cfg,
+      );
       return res.json({ ok: true, ...revoked });
     }
     if (eventName !== 'order.paid' && eventName !== 'payment.captured') {

@@ -1761,6 +1761,7 @@ export default async function handler(
               }
             } catch (fetchErr: any) {
               console.error('Failed to fetch Razorpay payment for refund webhook:', fetchErr?.message || fetchErr);
+              return sendJson(res, 502, { error: 'Failed to fetch payment details for refund verification.' });
             }
           }
           const paymentRecord = fetchedPayment || paymentEntity || {};
@@ -1783,8 +1784,13 @@ export default async function handler(
           }
           let uid = '';
           if (isValidOrderId(orderId) && rzpClient) {
-            const order: any = await rzpClient.orders.fetch(orderId);
-            uid = typeof order?.notes?.uid === 'string' ? order.notes.uid.trim() : '';
+            try {
+              const order: any = await rzpClient.orders.fetch(orderId);
+              uid = typeof order?.notes?.uid === 'string' ? order.notes.uid.trim() : '';
+            } catch (orderErr: any) {
+              console.error('Failed to fetch Razorpay order for refund webhook:', orderErr?.message || orderErr);
+              return sendJson(res, 502, { error: 'Failed to fetch order details for refund verification.' });
+            }
           }
           if (!isValidUid(uid) || !isValidPaymentId(paymentId)) {
             return sendJson(res, 200, { ok: true, ignored: true, reason: 'missing_metadata' });

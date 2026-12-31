@@ -675,11 +675,18 @@ async function handleGeminiProxy(request, pathname, corsHeaders, fetchImpl = fet
       ? body.studentContext
       : JSON.stringify(body.studentContext || body.summary || {});
     const contextText = sanitizePromptTags(rawContext.slice(0, 12000));
+    const focusPrompt =
+      typeof body.focusPrompt === 'string'
+        ? sanitizePromptTags(body.focusPrompt.slice(0, 400)).trim()
+        : '';
+    const userPrompt = [
+      'Return JSON with keys headline, racePosition, priorityDiagnosis, actionPlan (array of 3 strings), mindsetLock, fullBriefing.',
+      focusPrompt ? `<student_focus>${focusPrompt}</student_focus>` : '',
+      `<student_telemetry>\n${contextText}\n</student_telemetry>`,
+    ].filter(Boolean).join('\n');
     promptContents = [{
       role: 'user',
-      parts: [{
-        text: `Return JSON with keys headline, racePosition, priorityDiagnosis, actionPlan (array of 3 strings), mindsetLock, fullBriefing.\n<student_telemetry>\n${contextText}\n</student_telemetry>`,
-      }],
+      parts: [{ text: userPrompt }],
     }];
   } else {
     const rawContext = typeof body.studentContext === 'string' ? body.studentContext.slice(0, 12000) : '';
@@ -1142,14 +1149,16 @@ export async function handleRequest(request, env, deps = {}) {
               headers: { Authorization: razorpayAuthHeader(env) },
               signal: withTimeout(10000),
             });
-            if (payRes.ok) {
-              fetchedPayment = await payRes.json();
-              if (!isValidOrderId(orderId) && typeof fetchedPayment?.order_id === 'string') {
-                orderId = fetchedPayment.order_id;
-              }
+            if (!payRes.ok) {
+              return jsonResponse({ error: 'Failed to fetch payment details for refund verification' }, 502, corsHeaders);
+            }
+            fetchedPayment = await payRes.json();
+            if (!isValidOrderId(orderId) && typeof fetchedPayment?.order_id === 'string') {
+              orderId = fetchedPayment.order_id;
             }
           } catch (fetchErr) {
             console.error('Failed to fetch Razorpay payment for refund webhook:', String(fetchErr));
+            return jsonResponse({ error: 'Failed to fetch payment details for refund verification' }, 502, corsHeaders);
           }
         }
         const paymentRecord = fetchedPayment || paymentEntity || {};
@@ -1172,13 +1181,19 @@ export async function handleRequest(request, env, deps = {}) {
         }
         let uid = '';
         if (isValidOrderId(orderId) && hasRzpCreds) {
-          const orderRes = await fetchImpl(`${RAZORPAY_API_BASE}/orders/${encodeURIComponent(orderId)}`, {
-            headers: { Authorization: razorpayAuthHeader(env) },
-            signal: withTimeout(10000),
-          });
-          if (orderRes.ok) {
+          try {
+            const orderRes = await fetchImpl(`${RAZORPAY_API_BASE}/orders/${encodeURIComponent(orderId)}`, {
+              headers: { Authorization: razorpayAuthHeader(env) },
+              signal: withTimeout(10000),
+            });
+            if (!orderRes.ok) {
+              return jsonResponse({ error: 'Failed to fetch order details for refund verification' }, 502, corsHeaders);
+            }
             const ord = await orderRes.json();
             uid = typeof ord?.notes?.uid === 'string' ? ord.notes.uid.trim() : '';
+          } catch (orderErr) {
+            console.error('Failed to fetch Razorpay order for refund webhook:', String(orderErr));
+            return jsonResponse({ error: 'Failed to fetch order details for refund verification' }, 502, corsHeaders);
           }
         }
         if (!isValidUid(uid) || !isValidPaymentId(paymentId)) {

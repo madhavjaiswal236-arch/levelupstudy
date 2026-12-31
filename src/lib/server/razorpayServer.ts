@@ -666,3 +666,91 @@ export async function verifyAndGrantPassPayment(params: {
   );
   return { status: 200, body: { ok: true, ...result } };
 }
+
+export type RefundWebhookDecision =
+  | { action: 'ignore'; status: 200; reason: 'refund_not_processed' | 'partial_refund' | 'missing_metadata' }
+  | { action: 'retry'; status: 502; error: string }
+  | { action: 'revoke'; uid: string; paymentId: string; reason: string };
+
+export async function resolveRefundWebhookEvent(params: {
+  eventName: 'payment.refunded' | 'refund.processed';
+  event: any;
+  razorpayClient: { orders: Pick<Razorpay['orders'], 'fetch'>; payments: Pick<Razorpay['payments'], 'fetch'> } | null;
+}): Promise<RefundWebhookDecision> {
+  const { eventName, event, razorpayClient } = params;
+  const paymentEntity = event?.payload?.payment?.entity || null;
+  const refundEntity = event?.payload?.refund?.entity || null;
+
+  if (eventName === 'refund.processed' && refundEntity?.status && refundEntity.status !== 'processed') {
+    return { action: 'ignore', status: 200, reason: 'refund_not_processed' };
+  }
+
+  const paymentId =
+    typeof refundEntity?.payment_id === 'string' && refundEntity.payment_id
+      ? refundEntity.payment_id
+      : typeof paymentEntity?.id === 'string' && paymentEntity.id
+        ? paymentEntity.id
+        : typeof refundEntity?.id === 'string' && refundEntity.id.startsWith('pay_')
+          ? refundEntity.id
+          : '';
+  let orderId =
+    typeof paymentEntity?.order_id === 'string' && paymentEntity.order_id
+      ? paymentEntity.order_id
+      : typeof refundEntity?.order_id === 'string' && refundEntity.order_id
+        ? refundEntity.order_id
+        : '';
+
+  let fetchedPayment: any = null;
+  const needsPaymentFetch =
+    !isValidRazorpayOrderId(orderId) ||
+    paymentEntity?.amount == null ||
+    paymentEntity?.amount_refunded == null;
+  if (needsPaymentFetch && isValidRazorpayPaymentId(paymentId) && razorpayClient) {
+    try {
+      fetchedPayment = await razorpayClient.payments.fetch(paymentId);
+      if (!isValidRazorpayOrderId(orderId) && typeof fetchedPayment?.order_id === 'string') {
+        orderId = fetchedPayment.order_id;
+      }
+    } catch (fetchErr: any) {
+      console.error('Failed to fetch Razorpay payment for refund webhook:', fetchErr?.message || fetchErr);
+      return { action: 'retry', status: 502, error: 'Failed to fetch payment details for refund verification.' };
+    }
+  }
+
+  const paymentRecord = fetchedPayment || paymentEntity || {};
+  const totalAmount = Number(paymentRecord?.amount);
+  const amountRefunded = Number(paymentRecord?.amount_refunded);
+  const refundAmount = Number(refundEntity?.amount);
+  const paymentStatus = typeof paymentRecord?.status === 'string' ? paymentRecord.status : '';
+  const isExplicitFullRefund =
+    paymentStatus === 'refunded' ||
+    (Number.isFinite(totalAmount) && totalAmount > 0 && Number.isFinite(amountRefunded) && amountRefunded >= totalAmount) ||
+    (Number.isFinite(totalAmount) && totalAmount > 0 && Number.isFinite(refundAmount) && refundAmount >= totalAmount);
+  const isKnownPartialRefund =
+    !isExplicitFullRefund &&
+    Number.isFinite(totalAmount) &&
+    totalAmount > 0 &&
+    ((Number.isFinite(amountRefunded) && amountRefunded > 0 && amountRefunded < totalAmount) ||
+      (Number.isFinite(refundAmount) && refundAmount > 0 && refundAmount < totalAmount));
+
+  if (isKnownPartialRefund) {
+    return { action: 'ignore', status: 200, reason: 'partial_refund' };
+  }
+
+  let uid = '';
+  if (isValidRazorpayOrderId(orderId) && razorpayClient) {
+    try {
+      const order: any = await razorpayClient.orders.fetch(orderId);
+      uid = typeof order?.notes?.uid === 'string' ? order.notes.uid.trim() : '';
+    } catch (orderErr: any) {
+      console.error('Failed to fetch Razorpay order for refund webhook:', orderErr?.message || orderErr);
+      return { action: 'retry', status: 502, error: 'Failed to fetch order details for refund verification.' };
+    }
+  }
+
+  if (!isValidFirebaseUid(uid) || !isValidRazorpayPaymentId(paymentId)) {
+    return { action: 'ignore', status: 200, reason: 'missing_metadata' };
+  }
+
+  return { action: 'revoke', uid, paymentId, reason: `razorpay_${eventName}` };
+}

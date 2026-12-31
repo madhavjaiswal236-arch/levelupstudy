@@ -5,6 +5,7 @@ import {
   computeNextEntitlement,
   createPassOrder,
   grantEntitlementIdempotent,
+  resolveRefundWebhookEvent,
   verifyAndGrantPassPayment,
   verifyHmacSignature,
 } from './razorpayServer';
@@ -126,5 +127,56 @@ describe('razorpayServer', () => {
       expiresAt: null,
       active: true,
     });
+  });
+
+  it('classifies refund webhooks safely and requests retry (502) on upstream Razorpay fetch failure', async () => {
+    const partial = await resolveRefundWebhookEvent({
+      eventName: 'refund.processed',
+      event: { payload: { refund: { entity: { id: 'rfnd_1', payment_id: 'pay_1', amount: 2000, status: 'processed' } } } },
+      razorpayClient: {
+        payments: { fetch: async () => ({ id: 'pay_1', order_id: 'ord_1', amount: 9900, amount_refunded: 2000, status: 'captured' }) } as any,
+        orders: { fetch: async () => ({ id: 'ord_1', notes: { uid: 'stu_1' } }) } as any,
+      },
+    });
+    expect(partial).toEqual({ action: 'ignore', status: 200, reason: 'partial_refund' });
+
+    const cumulativeFull = await resolveRefundWebhookEvent({
+      eventName: 'refund.processed',
+      event: { payload: { refund: { entity: { id: 'rfnd_2', payment_id: 'pay_1', amount: 5000, status: 'processed' } } } },
+      razorpayClient: {
+        payments: { fetch: async () => ({ id: 'pay_1', order_id: 'ord_1', amount: 9900, amount_refunded: 9900, status: 'refunded' }) } as any,
+        orders: { fetch: async () => ({ id: 'ord_1', notes: { uid: 'stu_1' } }) } as any,
+      },
+    });
+    expect(cumulativeFull).toEqual({ action: 'revoke', uid: 'stu_1', paymentId: 'pay_1', reason: 'razorpay_refund.processed' });
+
+    const pendingRefund = await resolveRefundWebhookEvent({
+      eventName: 'refund.processed',
+      event: { payload: { refund: { entity: { id: 'rfnd_p', payment_id: 'pay_1', amount: 9900, status: 'pending' } } } },
+      razorpayClient: null,
+    });
+    expect(pendingRefund).toEqual({ action: 'ignore', status: 200, reason: 'refund_not_processed' });
+
+    const payFetchDown = await resolveRefundWebhookEvent({
+      eventName: 'refund.processed',
+      event: { payload: { refund: { entity: { id: 'rfnd_3', payment_id: 'pay_1', amount: 9900, status: 'processed' } } } },
+      razorpayClient: {
+        payments: { fetch: async () => { throw new Error('Razorpay 503'); } } as any,
+        orders: { fetch: async () => ({ id: 'ord_1', notes: { uid: 'stu_1' } }) } as any,
+      },
+    });
+    expect(payFetchDown.action).toBe('retry');
+    if (payFetchDown.action === 'retry') expect(payFetchDown.status).toBe(502);
+
+    const orderFetchDown = await resolveRefundWebhookEvent({
+      eventName: 'payment.refunded',
+      event: { payload: { payment: { entity: { id: 'pay_1', order_id: 'ord_1', amount: 9900, amount_refunded: 9900, status: 'refunded' } } } },
+      razorpayClient: {
+        payments: { fetch: async () => ({}) } as any,
+        orders: { fetch: async () => { throw new Error('Razorpay timeout'); } } as any,
+      },
+    });
+    expect(orderFetchDown.action).toBe('retry');
+    if (orderFetchDown.action === 'retry') expect(orderFetchDown.status).toBe(502);
   });
 });

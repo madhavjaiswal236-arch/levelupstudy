@@ -411,6 +411,62 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
     `DATE: ${dateKey} | STUDENT: ${safePlayerName} | RANK: ${rankInfo.title} (Level ${Math.min(100, input.level || 1)})${profileSuffix}`,
     `XP: ${totalXp.toLocaleString()} / ${totalXpGoal.toLocaleString()} (${goalCompletionPct}%) | XP TODAY: +${Math.round(input.xpGainedToday || 0)} | DAILY TARGET: ${input.dailyTarget} | STREAK: ${input.streakDays} days`,
     `TODAY: Study ${Number(input.hoursStudiedToday || 0).toFixed(2)}h | Sleep ${effectiveSleep}h | Screen ${effectiveScreen}h | Total Questions Solved: ${input.questionsSolved} | Overall Accuracy: ${Math.round(input.accuracy || 0)}%`,
+  ];
+
+  // Dedicated missed/absent day reason log (last 30 entries) so excuses and gap patterns are never hidden
+  const missedHistoryEntries = history
+    .slice(-30)
+    .filter((h) => h && (h.isMissed || (typeof h.missedReason === 'string' && h.missedReason.trim().length > 0)))
+    .map((h) => ({
+      date: String(h.date || '').split('T')[0],
+      reason: sanitizePromptField(h.missedReason || 'Unaccounted absence', 160),
+    }));
+
+  // Keep Yesterday's Analysis Target right after the header so server context caps (e.g. 12,000 chars) never truncate it
+  if (input.yesterdayRecap) {
+    const yr = input.yesterdayRecap;
+    const dedupAbsent = new Map<string, string>();
+    for (const entry of missedHistoryEntries) {
+      if (entry.date) dedupAbsent.set(entry.date, entry.reason);
+    }
+    for (const entry of yr.absentReasons || []) {
+      const d = String(entry?.date || '').split('T')[0];
+      if (d) {
+        dedupAbsent.set(d, sanitizePromptField(entry?.reason || 'Unaccounted absence', 160));
+      }
+    }
+
+    lines.push('', "--- YESTERDAY'S ANALYSIS TARGET ---");
+    lines.push(
+      `Yesterday (${sanitizePromptField(yr.dateKey, 20)}): Study ${Number(yr.hoursStudied || 0).toFixed(1)}h | XP +${Math.round(yr.xpEarned || 0)} | Sleep ${Number(yr.sleepTime || 0).toFixed(2)}h | Screen ${Number(yr.screenTime || 0).toFixed(2)}h | Tasks ${yr.completedTasks.length}/${yr.completedTasks.length + yr.incompleteTasks.length}`,
+    );
+    lines.push(
+      `Yesterday Completed Tasks (${yr.completedTasks.length}): ${
+        yr.completedTasks.length > 0
+          ? yr.completedTasks.slice(0, 12).map((t) => sanitizePromptField(t, 90)).join(' | ')
+          : 'None'
+      }`,
+    );
+    lines.push(
+      `Yesterday Incomplete / Missed Tasks (${yr.incompleteTasks.length}): ${
+        yr.incompleteTasks.length > 0
+          ? yr.incompleteTasks.slice(0, 12).map((t) => sanitizePromptField(t, 90)).join(' | ')
+          : 'None'
+      }`,
+    );
+    if (dedupAbsent.size > 0) {
+      lines.push(
+        `ABSENT / MISSED DAY REASONS REPORTED (${dedupAbsent.size}): ${Array.from(dedupAbsent.entries())
+          .slice(-12)
+          .map(([d, r]) => `${sanitizePromptField(d, 20)}: "${r}"`)
+          .join(' | ')}`,
+      );
+    } else {
+      lines.push('ABSENT / MISSED DAY REASONS REPORTED (0): No missed-day excuses recorded.');
+    }
+  }
+
+  lines.push(
     '',
     '--- RACE POSITION & EXAM COUNTDOWN ---',
     `Target Exam Date: ${targetDate} (${daysRemaining} days left) | Journey Start: ${input.appStartDate || 'Unset'}`,
@@ -426,7 +482,7 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
     `Baseline (dataPoints=${exp.baseline.dataPoints}, conf=${exp.baseline.confidence}): AvgHours=${exp.baseline.avgHours}h, AvgSleep=${exp.baseline.avgSleep}h, AvgScreen=${exp.baseline.avgScreen}h, AvgCompletion=${fmtPct(exp.baseline.avgCompletionRate)}`,
     `Derived Today: Questions=${exp.derivedMetrics.totalQuestions}, Correct=${exp.derivedMetrics.totalCorrect}, Acc=${Math.round(exp.derivedMetrics.accuracyOverall)}%, Output/hr=${exp.derivedMetrics.outputPerHour}, LectureRatio=${fmtPct(exp.derivedMetrics.lectureRatio)}, PracticeRatio=${fmtPct(exp.derivedMetrics.practiceRatio)}, TaskCompletion=${fmtPct(exp.derivedMetrics.taskCompletionRate)}, HighPriorityCompletion=${fmtPct(exp.derivedMetrics.highPriorityCompletionRate)}, WeakestSubject=${exp.derivedMetrics.weakestSubject || 'none'}, NeglectedSubjects=${exp.derivedMetrics.neglectedSubjects.join(', ') || 'none'}`,
     `Temporal Trends: HoursSlope=${exp.trends.hoursSlope} (${exp.trends.hoursDirection}, ${exp.trends.consecutiveTrendDays}d), SleepDebt7d=${exp.trends.sleepDebt7d}h, ScreenEscalating=${exp.trends.screenEscalating}, Volatility=${exp.trends.hoursVolatility}`,
-  ];
+  );
 
   if (canonicalReport) {
     lines.push(
@@ -541,57 +597,7 @@ export function buildStudentContextSnapshot(input: StudentTelemetryInput): Stude
     }
   }
 
-  // Dedicated missed/absent day reason log (last 30 entries) so excuses and gap patterns are never hidden
-  const missedHistoryEntries = history
-    .slice(-30)
-    .filter((h) => h && (h.isMissed || (typeof h.missedReason === 'string' && h.missedReason.trim().length > 0)))
-    .map((h) => ({
-      date: String(h.date || '').split('T')[0],
-      reason: sanitizePromptField(h.missedReason || 'Unaccounted absence', 160),
-    }));
-
-  if (input.yesterdayRecap) {
-    const yr = input.yesterdayRecap;
-    const dedupAbsent = new Map<string, string>();
-    for (const entry of missedHistoryEntries) {
-      if (entry.date) dedupAbsent.set(entry.date, entry.reason);
-    }
-    for (const entry of yr.absentReasons || []) {
-      const d = String(entry?.date || '').split('T')[0];
-      if (d) {
-        dedupAbsent.set(d, sanitizePromptField(entry?.reason || 'Unaccounted absence', 160));
-      }
-    }
-
-    lines.push('', "--- YESTERDAY'S ANALYSIS TARGET ---");
-    lines.push(
-      `Yesterday (${sanitizePromptField(yr.dateKey, 20)}): Study ${Number(yr.hoursStudied || 0).toFixed(1)}h | XP +${Math.round(yr.xpEarned || 0)} | Sleep ${Number(yr.sleepTime || 0).toFixed(2)}h | Screen ${Number(yr.screenTime || 0).toFixed(2)}h | Tasks ${yr.completedTasks.length}/${yr.completedTasks.length + yr.incompleteTasks.length}`,
-    );
-    lines.push(
-      `Yesterday Completed Tasks (${yr.completedTasks.length}): ${
-        yr.completedTasks.length > 0
-          ? yr.completedTasks.slice(0, 12).map((t) => sanitizePromptField(t, 90)).join(' | ')
-          : 'None'
-      }`,
-    );
-    lines.push(
-      `Yesterday Incomplete / Missed Tasks (${yr.incompleteTasks.length}): ${
-        yr.incompleteTasks.length > 0
-          ? yr.incompleteTasks.slice(0, 12).map((t) => sanitizePromptField(t, 90)).join(' | ')
-          : 'None'
-      }`,
-    );
-    if (dedupAbsent.size > 0) {
-      lines.push(
-        `ABSENT / MISSED DAY REASONS REPORTED (${dedupAbsent.size}): ${Array.from(dedupAbsent.entries())
-          .slice(-12)
-          .map(([d, r]) => `${sanitizePromptField(d, 20)}: "${r}"`)
-          .join(' | ')}`,
-      );
-    } else {
-      lines.push('ABSENT / MISSED DAY REASONS REPORTED (0): No missed-day excuses recorded.');
-    }
-  } else if (missedHistoryEntries.length > 0) {
+  if (!input.yesterdayRecap && missedHistoryEntries.length > 0) {
     lines.push('', '--- MISSED / ABSENT DAY LOG ---');
     lines.push(
       missedHistoryEntries

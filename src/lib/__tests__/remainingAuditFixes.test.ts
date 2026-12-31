@@ -214,6 +214,10 @@ describe("Remaining Audit Fixes Regression Suite", () => {
         },
       });
       expect(snap.promptText).toContain("YESTERDAY'S ANALYSIS TARGET");
+      expect(snap.promptText.indexOf("YESTERDAY'S ANALYSIS TARGET")).toBeLessThan(
+        snap.promptText.indexOf("RACE POSITION & EXAM COUNTDOWN"),
+      );
+      expect(snap.promptText.indexOf("YESTERDAY'S ANALYSIS TARGET")).toBeLessThan(12000);
       expect(snap.promptText).toContain("Electrostatics DPP 3");
       expect(snap.promptText).toContain("Watched YouTube too late");
       expect(snap.promptText).toContain("2026-12-08");
