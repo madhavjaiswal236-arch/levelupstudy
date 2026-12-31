@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -31,18 +31,63 @@ export function PassModal() {
     signInForPass,
   } = useEntitlement();
 
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  const handleClose = () => {
+    if (isBusy) return;
+    closePassModal();
+  };
+
   useEffect(() => {
     if (!passModalOpen) return;
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const focusTimer = window.setTimeout(() => {
+      const firstFocusable = dialogRef.current?.querySelector<HTMLElement>(
+        'button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      firstFocusable?.focus();
+    }, 0);
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closePassModal();
+      if (e.key === 'Escape') {
+        if (!isBusy) closePassModal();
+        return;
+      }
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [passModalOpen, closePassModal]);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = prevOverflow;
+      previousFocusRef.current?.focus();
+    };
+  }, [passModalOpen, closePassModal, isBusy]);
 
   if (typeof document === 'undefined') return null;
 
   const isLifetime = entitlement.isActive && entitlement.plan === 'lifetime';
+  const hasActiveTrial = entitlement.isActive && entitlement.plan === 'pass_30d';
   const pass30 = PASS_PLANS.pass_30d;
   const lifetime = PASS_PLANS.lifetime;
 
@@ -54,13 +99,14 @@ export function PassModal() {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
-          className="fixed inset-0 z-[9995] flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
+          className="fixed inset-0 z-[9995] flex items-center justify-center bg-black/75 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-md"
           role="dialog"
           aria-modal="true"
           aria-labelledby="levelup-pass-modal-title"
-          onClick={closePassModal}
+          onClick={handleClose}
         >
           <motion.div
+            ref={dialogRef}
             initial={{ opacity: 0, scale: 0.96, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 12 }}
@@ -70,9 +116,10 @@ export function PassModal() {
           >
             <button
               type="button"
-              onClick={closePassModal}
+              onClick={handleClose}
+              disabled={isBusy}
               aria-label="Close unlock dialog"
-              className="absolute right-4 top-4 rounded-xl border border-white/10 bg-white/5 p-2 text-slate-300 transition hover:bg-white/10 hover:text-white cursor-pointer"
+              className="absolute right-4 top-4 rounded-xl border border-white/10 bg-white/5 p-2 text-slate-300 transition hover:bg-white/10 hover:text-white disabled:opacity-40 cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>
@@ -90,7 +137,7 @@ export function PassModal() {
               </h2>
               <p className="mt-1.5 text-sm text-slate-400 leading-relaxed">
                 {passModalReason ||
-                  'Unlock multi-device Cloud Sync, Desktop Life OS 2027, Tracker 360, Analytics & BKT Coach, and AI Mentor.'}
+                  'Unlock multi-device Cloud Sync, Desktop Life OS 2027, Tracker 360, Analytics & Study Coach, and AI Mentor.'}
               </p>
 
               {!firebaseUid ? (
@@ -126,12 +173,19 @@ export function PassModal() {
             </div>
 
             {error && (
-              <div className="mb-4 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+              <div
+                role="alert"
+                className="mb-4 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-200"
+              >
                 {error}
               </div>
             )}
             {successMessage && (
-              <div className="mb-4 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200">
+              <div
+                role="status"
+                aria-live="polite"
+                className="mb-4 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200"
+              >
                 {successMessage}
               </div>
             )}
@@ -168,6 +222,8 @@ export function PassModal() {
                     ? 'Included in Lifetime'
                     : busyPlan === 'pass_30d'
                     ? 'Opening UPI...'
+                    : hasActiveTrial
+                    ? `Extend +30 Days — ₹${pass30.amountInr}`
                     : `Get 30-Day Trial — ₹${pass30.amountInr}`}
                 </button>
               </div>
@@ -236,8 +292,15 @@ export function PassModal() {
                 <a href="/terms" className="hover:text-slate-200 underline-offset-2 hover:underline">Terms</a>
               </div>
             </div>
-            <p className="mt-2 text-[10px] text-slate-500">
-              All digital pass sales are final once activated. For duplicate charges or failed activations, email {SUPPORT_EMAIL}.
+            <p className="mt-2 text-[11px] text-slate-400">
+              All digital pass sales are final once activated. For duplicate charges or failed activations, email{' '}
+              <a
+                href={`mailto:${SUPPORT_EMAIL}`}
+                className="underline decoration-slate-500 underline-offset-2 hover:text-slate-200"
+              >
+                {SUPPORT_EMAIL}
+              </a>
+              .
             </p>
           </motion.div>
         </motion.div>

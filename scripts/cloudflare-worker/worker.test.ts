@@ -54,6 +54,7 @@ describe('Cloudflare Worker payments & security', () => {
   it('rejects verify when signature is invalid or payment belongs to another UID', async () => {
     const badReq = new Request('https://worker.test/api/payments/verify', {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         razorpay_order_id: 'order_1',
         razorpay_payment_id: 'pay_1',
@@ -81,6 +82,7 @@ describe('Cloudflare Worker payments & security', () => {
     const grantSpy = vi.fn();
     const hijackReq = new Request('https://worker.test/api/payments/verify', {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         razorpay_order_id: 'order_1',
         razorpay_payment_id: 'pay_1',

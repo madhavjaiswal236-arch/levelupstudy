@@ -11,7 +11,7 @@ interface ProLockedPanelProps {
 }
 
 export function ProLockedPanel({ title, description, features, reason }: ProLockedPanelProps) {
-  const { firebaseUid, entitlement, openPassModal, purchasePass, isBusy } = useEntitlement();
+  const { firebaseUid, entitlement, openPassModal, isBusy } = useEntitlement();
   const isExpired = entitlement.status === 'expired';
 
   return (
@@ -59,7 +59,7 @@ export function ProLockedPanel({ title, description, features, reason }: ProLock
             <button
               type="button"
               disabled={isBusy}
-              onClick={() => (firebaseUid ? purchasePass('pass_30d') : openPassModal(reason || description))}
+              onClick={() => openPassModal(reason || description)}
               className="w-full sm:w-auto justify-center inline-flex items-center gap-2 rounded-2xl border border-cyan-500/40 bg-cyan-500/10 px-6 py-3.5 text-sm font-bold text-cyan-800 dark:text-cyan-200 transition hover:bg-cyan-500/20 cursor-pointer"
             >
               <Sparkles className="h-4 w-4" />
@@ -68,7 +68,7 @@ export function ProLockedPanel({ title, description, features, reason }: ProLock
           </div>
 
           <p className="mt-4 text-xs text-slate-500 dark:text-slate-400">
-            One-time UPI payment · No auto-renew · ₹9 Trial caps Tracker 360 roadmaps at 30 days · ₹99 Lifetime unlocks full unlimited roadmaps forever.
+            One-time UPI payment · No auto-renew · ₹9 Trial caps Tracker 360 roadmaps at 30 days · ₹99 Lifetime unlocks full roadmaps (up to 2 yrs) forever.
             {' '}
             <a href="/pricing" className="font-semibold text-cyan-700 dark:text-cyan-400 underline-offset-2 hover:underline">
               View full comparison

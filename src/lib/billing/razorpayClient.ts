@@ -111,6 +111,7 @@ export async function startRazorpayPassCheckout(
 
   const handlerResponse = await new Promise<RazorpayHandlerResponse>((resolve, reject) => {
     let settled = false;
+    let lastFailureMessage: string | null = null;
     const rzp = new window.Razorpay!({
       key: resolvedKeyId,
       amount: orderData.amount,
@@ -128,7 +129,7 @@ export async function startRazorpayPassCheckout(
         ondismiss: () => {
           if (!settled) {
             settled = true;
-            reject(new Error('Payment cancelled.'));
+            reject(new Error(lastFailureMessage || 'Payment cancelled.'));
           }
         },
       },
@@ -139,11 +140,11 @@ export async function startRazorpayPassCheckout(
         }
       },
     });
+    // Do NOT settle on payment.failed — Razorpay keeps the modal open so users can retry
+    // with another UPI/card method. Reject only if they dismiss the modal without succeeding.
     rzp.on('payment.failed', (failure: any) => {
-      if (!settled) {
-        settled = true;
-        reject(new Error(failure?.error?.description || 'Payment failed. Please try again.'));
-      }
+      const desc = typeof failure?.error?.description === 'string' ? failure.error.description.trim() : '';
+      lastFailureMessage = desc || 'Payment failed. Please try again.';
     });
     rzp.open();
   });
@@ -161,8 +162,12 @@ export async function startRazorpayPassCheckout(
   if (!verifyRes.ok || !verifyData.entitlement) {
     throw new Error(verifyData.error || 'Payment received, verifying pass. Click "Refresh Status" in a moment.');
   }
+  const parsed = parseEntitlementRecord(verifyData.entitlement, user.uid);
+  if (!parsed) {
+    throw new Error('Payment received, verifying pass. Click "Refresh Status" in a moment.');
+  }
   return {
-    entitlement: parseEntitlementRecord(verifyData.entitlement, user.uid)!,
+    entitlement: parsed,
     persisted: verifyData.persisted !== false,
   };
 }

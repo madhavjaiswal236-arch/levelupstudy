@@ -122,19 +122,8 @@ import { App as CapApp } from "@capacitor/app";
 
 function AppContent() {
   useCapacitorSetup();
-  // Power Saver Mode for Mobile & Reduced Motion preference
+  // Power Saver Mode for Mobile
   const [isPowerSaver, setIsPowerSaver] = useState(false);
-  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() => {
-    if (typeof window === "undefined" || !window.matchMedia) return false;
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  });
-  useEffect(() => {
-    if (typeof window === "undefined" || !window.matchMedia) return;
-    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const handleChange = (e: MediaQueryListEvent) => setPrefersReducedMotion(e.matches);
-    mq.addEventListener?.("change", handleChange);
-    return () => mq.removeEventListener?.("change", handleChange);
-  }, []);
   const [activeTab, setActiveTab] = useState<string>(() => {
     if (canUseHistoryRouting()) {
       return getTabFromPathname(window.location.pathname) ?? "dashboard";
@@ -151,8 +140,17 @@ function AppContent() {
     canAccess,
     hasProAccess,
     openPassModal,
+    closePassModal,
+    passModalOpen,
     entitlement,
   } = useEntitlement();
+  const passModalOpenRef = useRef(false);
+  useEffect(() => {
+    passModalOpenRef.current = passModalOpen;
+  }, [passModalOpen]);
+  const activeTabRef = useRef("dashboard");
+  const toastTimerRef = useRef<number | null>(null);
+  const handleTabChangeRef = useRef<(tabId: string) => void>(() => {});
   const canAnalytics = canAccess("analytics");
   const canTracker360 = canAccess("tracker_360");
   const canAiMentor = canAccess("ai_mentor");
@@ -227,7 +225,11 @@ function AppContent() {
   useEffect(() => {
     if (Capacitor.isNativePlatform()) {
       const listener = CapApp.addListener("backButton", () => {
-        // 1. Close keyboard shortcuts modal if open
+        // 1. Close open modals first
+        if (passModalOpenRef.current) {
+          closePassModal();
+          return;
+        }
         if (showShortcutsModalRef.current) {
           setShowShortcutsModal(false);
           return;
@@ -238,26 +240,24 @@ function AppContent() {
           return;
         }
 
-        // 2. If on secondary tab, return to dashboard first
-        setActiveTab((prev) => {
-          if (prev !== "dashboard") {
-            return "dashboard";
-          } else {
-            // 3. Graceful exit on dashboard with double-tap check
-            const now = Date.now();
-            if (now - lastBackPressRef.current < 2000) {
-              CapApp.exitApp();
-            } else {
-              lastBackPressRef.current = now;
-              sendNotification("Press Back Again to Exit", {
-                body: "Tap back once more within 2 seconds to close LevelUp Study.",
-                silent: true,
-                type: "general"
-              });
-            }
-            return prev;
-          }
-        });
+        // 2. If on secondary tab, return to dashboard first (no side effects inside state updater)
+        if (activeTabRef.current !== "dashboard") {
+          setActiveTab("dashboard");
+          return;
+        }
+
+        // 3. Graceful exit on dashboard with double-tap check
+        const now = Date.now();
+        if (now - lastBackPressRef.current < 2000) {
+          CapApp.exitApp();
+        } else {
+          lastBackPressRef.current = now;
+          sendNotification("Press Back Again to Exit", {
+            body: "Tap back once more within 2 seconds to close LevelUp Study.",
+            silent: true,
+            type: "general"
+          });
+        }
       });
       return () => {
         listener.then((l) => l.remove());
@@ -493,7 +493,7 @@ function AppContent() {
     try { localStorage.setItem("theme", isDarkMode ? "dark" : "light"); } catch {}
   }, [isDarkMode]);
 
-  const toggleTheme = () => setIsDarkMode(!isDarkMode);
+  const toggleTheme = () => setIsDarkMode((prev) => !prev);
 
   const [missedDayInputs, setMissedDayInputs] = useState<{
     [date: string]: string;
@@ -656,7 +656,27 @@ function AppContent() {
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(""), 3000);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage("");
+      toastTimerRef.current = null;
+    }, 3000);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const formatDateKeyLocal = (dateStr: string) => {
+    const clean = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? `${dateStr}T12:00:00` : dateStr;
+    const d = new Date(clean);
+    return Number.isNaN(d.getTime())
+      ? dateStr
+      : d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
   };
 
   const handleTabChange = (tabId: string) => {
@@ -668,18 +688,22 @@ function AppContent() {
     }
     vibrate(HAPTIC_PATTERNS.TAP);
     setActiveTab(tabId);
-    if (!visitedTabs[tabId] && tabTips[tabId]) {
+    setVisitedTabs((prev) => {
+      if (prev[tabId] || !tabTips[tabId]) {
+        setProTip(null);
+        return prev;
+      }
       setProTip(tabTips[tabId]);
-      const newVisited = { ...visitedTabs, [tabId]: true };
-      setVisitedTabs(newVisited);
+      const newVisited = { ...prev, [tabId]: true };
       try {
         localStorage.setItem(profileSessionKey("visited_tabs"), JSON.stringify(newVisited));
       } catch {}
-      setTimeout(() => setProTip(null), 6000); // Hide after 6 seconds
-    } else {
-      setProTip(null);
-    }
+      setTimeout(() => setProTip(null), 6000);
+      return newVisited;
+    });
   };
+  handleTabChangeRef.current = handleTabChange;
+  activeTabRef.current = activeTab;
 
   useEffect(() => {
     registerNavigator((tabId: string) => {
@@ -1038,7 +1062,9 @@ function AppContent() {
         }
       };
 
-      playLevelUpSound();
+      if (notificationSettings?.soundEnabled !== false) {
+        playLevelUpSound();
+      }
 
       confetti({
         particleCount: 300,
@@ -1102,11 +1128,13 @@ function AppContent() {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Ignore if user is typing in an input/textarea
+      // Do not hijack browser shortcuts (Ctrl/Cmd/Alt)
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      // Ignore if user is typing in an input/textarea/contentEditable
       if (
-        ["INPUT", "TEXTAREA", "SELECT"].includes(
-          (e.target as HTMLElement)?.tagName,
-        )
+        target &&
+        (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable)
       ) {
         return;
       }
@@ -1119,6 +1147,8 @@ function AppContent() {
         }
         return;
       }
+
+      if (passModalOpenRef.current || isMorningRoadmapActiveRef.current) return;
 
       // Shift + ? = Open Shortcuts Overlay
       if (e.shiftKey && (e.key === "?" || e.key === "Help")) {
@@ -1147,7 +1177,7 @@ function AppContent() {
           if (tabObj) {
             if (levelRef.current >= tabObj.requiredLevel) {
               e.preventDefault();
-              handleTabChange(targetTab);
+              handleTabChangeRef.current(targetTab);
               showToast(`Switched to ${tabObj.label}`);
             } else {
               showToast(
@@ -1328,8 +1358,8 @@ function AppContent() {
   if (effectiveLoaded && (showWelcomeHero || morningStep === "welcome")) {
     return (
       <div className="relative min-h-screen w-full flex flex-col items-center justify-center overflow-hidden bg-black text-white font-sans select-none z-[10000]">
-        {/* Background WebGL Shader Animation (skipped for power saver or reduced motion) */}
-        {!isPowerSaver && !prefersReducedMotion && (
+        {/* Background WebGL Shader Animation */}
+        {!isPowerSaver && (
           <div className="absolute inset-0 z-0 opacity-100 pointer-events-none overflow-hidden">
             <Suspense fallback={null}>
               <WebGLShader />
@@ -1443,9 +1473,6 @@ function AppContent() {
                       {isSigningInStart ? "Signing in..." : "Sign In with Google"}
                     </span>
                   </button>
-                  <p className="text-[11px] text-slate-300/80 text-center">
-                    Free local mode · ₹{PASS_PLANS.pass_30d.amountInr} Trial / ₹{PASS_PLANS.lifetime.amountInr} Lifetime for Cloud &amp; Pro
-                  </p>
                   {startAuthError && (
                     <div className="w-full mt-1 px-3 py-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-[11px] text-center leading-relaxed break-words [overflow-wrap:anywhere] max-h-40 overflow-y-auto">
                       {startAuthError}
@@ -1471,15 +1498,20 @@ function AppContent() {
                   </LiquidButton>
                 </Suspense>
               </div>
-              <div className="mt-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[11px] text-white/45">
-                <a href="/home" className="hover:text-white/80 transition">Overview</a>
-                <a href="/pricing" className="hover:text-white/80 transition">Pricing</a>
-                <a href="/refund" className="hover:text-white/80 transition">Refund Policy</a>
-                <a href="/privacy" className="hover:text-white/80 transition">Privacy</a>
-                <a href="/terms" className="hover:text-white/80 transition">Terms</a>
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[11px] text-white/60">
+                <a href="/home" className="hover:text-white/90 transition">Overview</a>
+                <a href="/pricing" className="hover:text-white/90 transition">Pricing</a>
+                <a href="/refund" className="hover:text-white/90 transition">Refund Policy</a>
+                <a href="/privacy" className="hover:text-white/90 transition">Privacy</a>
+                <a href="/terms" className="hover:text-white/90 transition">Terms</a>
               </div>
+              <p className="mt-3 text-[11px] text-white/55 tracking-wide">
+                Built with ❤️ by Madhav
+              </p>
           </main>
         </motion.div>
+        <NotificationToastContainer />
+        <PassModal />
       </div>
     );
   }
@@ -1505,15 +1537,15 @@ function AppContent() {
         if (!canAnalytics) {
           return (
             <ProLockedPanel
-              title="Analytics & BKT Coach"
-              description="Unlock Bayesian Knowledge Tracing (BKT) chapter mastery, spaced-memory forgetting curves, error-tag diagnosis, and weekly performance reviews."
+              title="Analytics & Study Coach"
+              description="Unlock smart chapter mastery tracking, timely revision reminders, mistake-type analysis, and weekly study reviews."
               features={[
-                "BKT mastery with MCQ/Multi/Numeric priors",
-                "4-type error diagnosis (concept vs slip)",
-                "Spaced-memory revision forecasts",
+                "Chapter mastery across MCQ, Multi & Numeric practice",
+                "Mistake breakdown (concept gaps vs silly slips)",
+                "Smart revision reminders before you forget",
                 "Growth tracker & weekly study review",
               ]}
-              reason="Analytics, BKT Mastery, and Weekly Coach unlock with a ₹9 30-Day Trial or ₹99 Lifetime Pass."
+              reason="Analytics, Chapter Mastery, and Weekly Coach unlock with a ₹9 30-Day Trial or ₹99 Lifetime Pass."
             />
           );
         }
@@ -1708,7 +1740,7 @@ function AppContent() {
                         {pendingMissedDays.map((dateStr) => (
                           <div key={dateStr} className="bg-slate-900 border border-rose-900/40 rounded-xl p-3">
                             <span className="text-[11px] font-mono font-bold text-rose-400 block mb-1">
-                              {new Date(dateStr).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}
+                              {formatDateKeyLocal(dateStr)}
                             </span>
                             <input
                               type="text"
@@ -2140,7 +2172,7 @@ function AppContent() {
                   initial={{ scale: 0.9, y: 20, opacity: 0 }}
                   animate={{ scale: 1, y: 0, opacity: 1 }}
                   transition={{ type: "spring", bounce: 0.4, duration: 0.6 }}
-                  className="bg-slate-950 border border-rose-500/50 p-8 rounded-3xl max-w-xl w-full text-center shadow-md relative overflow-hidden my-8"
+                  className="dark:bg-slate-950 bg-white border border-rose-500/50 p-6 sm:p-8 rounded-3xl max-w-xl w-full text-center shadow-md relative overflow-hidden my-8"
                 >
                   <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-transparent via-rose-500 to-transparent opacity-50" />
 
@@ -2159,18 +2191,13 @@ function AppContent() {
                     className="space-y-4 max-h-[50vh] overflow-y-auto pr-2 custom-scrollbar text-left mb-6"
                   >
                     {pendingMissedDays.map((dateStr) => {
-                      const dateObj = new Date(dateStr);
                       return (
                         <div
                           key={dateStr}
                           className="dark:bg-black bg-slate-50 border border-rose-900/50 rounded-xl p-4"
                         >
                           <label className="block dark:text-rose-400 text-rose-700 font-black text-sm mb-2 uppercase border-b border-rose-900/50 pb-2">
-                            {dateObj.toLocaleDateString(undefined, {
-                              weekday: "short",
-                              month: "short",
-                              day: "numeric",
-                            })}{" "}
+                            {formatDateKeyLocal(dateStr)}{" "}
                             - TARGET MISSED
                           </label>
                           <textarea
@@ -2182,7 +2209,7 @@ function AppContent() {
                               }))
                             }
                             placeholder="I failed to execute because..."
-                            className="w-full dark:bg-slate-900/80 bg-white border dark:border-slate-700 border-slate-300/80 rounded-lg p-3 text-white text-sm focus:border-rose-500 focus:ring-1 focus:ring-rose-500 outline-none transition-all placeholder:text-slate-600 font-mono resize-none h-20"
+                            className="w-full dark:bg-slate-900/80 bg-white border dark:border-slate-700 border-slate-300/80 rounded-lg p-3 dark:text-white text-slate-900 text-sm focus:border-rose-500 focus:ring-1 focus:ring-rose-500 outline-none transition-all placeholder:text-slate-500 font-mono resize-none h-20"
                             required
                           />
                         </div>
@@ -2299,13 +2326,13 @@ function AppContent() {
                 }}
                 whileHover={!isLocked ? { scale: 1.05 } : {}}
                 whileTap={!isLocked ? { scale: 0.95 } : {}}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all duration-300 relative group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0a0f16] ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all duration-300 relative group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#0a0f16] ${
                   isActive
-                    ? "dark:text-white text-slate-900 bg-cyan-950/60 border border-cyan-500/30 shadow-md"
+                    ? "text-cyan-900 dark:text-white bg-cyan-500/15 dark:bg-cyan-950/60 border border-cyan-500/30 shadow-md"
                     : isLocked
-                      ? "text-slate-600 cursor-not-allowed opacity-50"
-                      : "dark:text-slate-400 text-slate-600 hover:dark:text-slate-200 text-slate-900 hover:bg-cyan-950/30 border border-transparent hover:border-cyan-500/10"
-                } ${isProfile ? "ml-2 border border-purple-500/20 bg-purple-950/20 shadow-md hover:border-purple-500/40" : ""}`}
+                      ? "text-slate-500 dark:text-slate-600 cursor-not-allowed opacity-50"
+                      : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-cyan-500/10 dark:hover:bg-cyan-950/30 border border-transparent hover:border-cyan-500/10"
+                } ${isProfile ? "ml-2 border border-purple-500/20 bg-purple-500/10 dark:bg-purple-950/20 shadow-md hover:border-purple-500/40" : ""}`}
               >
                 {isActive && (
                   <div
@@ -2388,7 +2415,8 @@ function AppContent() {
             whileHover={{ scale: 1.1, rotate: 15 }}
             whileTap={{ scale: 0.9 }}
             onClick={toggleTheme}
-            className="w-8 h-8 rounded-full border dark:border-white/10 border-black/10 dark:bg-white/5 bg-black/5 flex items-center justify-center dark:text-slate-400 text-slate-600 dark:text-slate-400 text-slate-600 hover:text-cyan-600 dark:hover:text-cyan-400 hover:border-cyan-500/50 dark:hover:bg-cyan-950/30 hover:bg-cyan-50 hover:shadow-md transition-all relative group"
+            aria-label="Toggle theme"
+            className="w-8 h-8 rounded-full border dark:border-white/10 border-black/10 dark:bg-white/5 bg-black/5 flex items-center justify-center text-slate-600 dark:text-slate-400 hover:text-cyan-600 dark:hover:text-cyan-400 hover:border-cyan-500/50 dark:hover:bg-cyan-950/30 hover:bg-cyan-50 hover:shadow-md transition-all relative group cursor-pointer"
           >
             <div className="absolute inset-0 bg-cyan-400/20 opacity-0 group-hover:opacity-100 transition-opacity " />
             <Moon size={14} className="relative z-10 hidden dark:block" />
@@ -2400,6 +2428,7 @@ function AppContent() {
         <div
           role="tablist"
           aria-label="Mobile Navigation"
+          onKeyDown={handleNavigationKeyDown}
           className="md:hidden flex items-center w-full justify-start overflow-x-auto no-scrollbar gap-1 px-1"
         >
           <motion.button
@@ -2442,11 +2471,11 @@ function AppContent() {
                 whileTap={!isLocked ? { scale: 0.9 } : {}}
                 className={`flex flex-col items-center gap-1 p-1.5 rounded-lg transition-all duration-300 flex-shrink-0 relative group ${
                   isActive
-                    ? "dark:text-white text-slate-900 bg-cyan-950/60 border border-cyan-500/30"
+                    ? "text-cyan-900 dark:text-white bg-cyan-500/15 dark:bg-cyan-950/60 border border-cyan-500/30"
                     : isLocked
-                      ? "text-slate-600 cursor-not-allowed opacity-50"
-                      : "dark:text-slate-400 text-slate-600 hover:dark:text-slate-200 text-slate-900 hover:bg-cyan-950/30 border border-transparent"
-                } ${isProfile ? "border border-purple-500/20 bg-purple-950/20 shadow-md" : ""}`}
+                      ? "text-slate-500 dark:text-slate-600 cursor-not-allowed opacity-50"
+                      : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-cyan-500/10 dark:hover:bg-cyan-950/30 border border-transparent"
+                } ${isProfile ? "border border-purple-500/20 bg-purple-500/10 dark:bg-purple-950/20 shadow-md" : ""}`}
               >
                 {isActive && (
                   <div
@@ -2486,7 +2515,7 @@ function AppContent() {
 
                 <div className="flex items-center gap-1 relative z-10 mb-0.5 mt-0.5">
                   <span
-                    className={`font-bold tracking-widest text-[9px] ${isProfile ? (isActive ? "text-purple-100" : "text-purple-200") : ""} ${tab.id === "settings" ? "hidden" : ""}`}
+                    className={`font-bold tracking-widest text-[9px] ${isProfile ? (isActive ? "text-purple-900 dark:text-purple-100" : "text-purple-800 dark:text-purple-200") : ""} ${tab.id === "settings" ? "hidden" : ""}`}
                   >
                     {tab.label}
                   </span>
@@ -2623,7 +2652,7 @@ function AppContent() {
             }}
             className="max-w-7xl mx-auto w-full relative"
           >
-            <ErrorBoundary>
+            <ErrorBoundary key={activeTab} inline>
               <Suspense fallback={<PageSkeleton />}>
                 {renderContent()}
               </Suspense>
@@ -2632,17 +2661,25 @@ function AppContent() {
         </div>
 
         {/* Footer with Compliance Links */}
-        <footer className="mt-12 py-6 text-center border-t dark:border-white/5 border-black/5 space-y-2">
-          <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs font-medium dark:text-slate-400 text-slate-600">
-            <a href="/home.html" className="hover:text-cyan-500 transition-colors">
+        <footer className="mt-12 py-6 text-center border-t dark:border-white/5 border-black/5 space-y-2 px-4">
+          <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs font-medium dark:text-slate-400 text-slate-600">
+            <a href="/home" className="hover:text-cyan-500 transition-colors">
               About &amp; Google Data Usage
             </a>
             <span className="opacity-40">•</span>
-            <a href="/privacy.html" className="hover:text-cyan-500 transition-colors">
+            <a href="/pricing" className="hover:text-cyan-500 transition-colors">
+              Pricing
+            </a>
+            <span className="opacity-40">•</span>
+            <a href="/refund" className="hover:text-cyan-500 transition-colors">
+              Refund Policy
+            </a>
+            <span className="opacity-40">•</span>
+            <a href="/privacy" className="hover:text-cyan-500 transition-colors">
               Privacy Policy
             </a>
             <span className="opacity-40">•</span>
-            <a href="/terms.html" className="hover:text-cyan-500 transition-colors">
+            <a href="/terms" className="hover:text-cyan-500 transition-colors">
               Terms of Service
             </a>
             <span className="opacity-40">•</span>
@@ -2650,8 +2687,11 @@ function AppContent() {
               Contact
             </a>
           </div>
-          <p className="dark:text-slate-500 text-slate-400 text-xs tracking-wide">
+          <p className="dark:text-slate-400 text-slate-600 text-xs tracking-wide">
             LevelUp Study (Tracker 360) • Hosted on verified domain <span className="font-mono">levelupstudy.vercel.app</span>
+          </p>
+          <p className="dark:text-slate-400 text-slate-600 text-xs font-medium tracking-wide">
+            Built with ❤️ by Madhav
           </p>
         </footer>
       </main>
@@ -2708,7 +2748,7 @@ function AppContent() {
             </div>
             <div className="flex flex-col justify-center">
               <h4 className="dark:text-cyan-400 text-cyan-700 font-bold uppercase tracking-widest text-xs mb-1 flex items-center gap-2">
-                Locked
+                {/\b(unlock|locked)\b/i.test(toastMessage) ? "Locked" : "Notice"}
               </h4>
               <p className="dark:text-slate-300 text-slate-900 text-sm leading-relaxed font-medium">
                 {toastMessage}

@@ -76,18 +76,38 @@ const Profile = React.memo(function Profile() {
     const safeTodos = Array.isArray(todos) ? todos : [];
     const safeHistory = Array.isArray(history) ? history : [];
 
-    const totalCompleted = safeTodos.filter(t => Boolean(t?.completed)).length + 
-      safeHistory.reduce((sum, entry) => sum + (Array.isArray(entry?.completedTasks) ? entry.completedTasks.length : 0), 0);
+    const seenCompletedIds = new Set<string>();
+    let totalCompleted = 0;
+    for (const t of safeTodos) {
+      if (t && !t.isDeleted && t.completed) {
+        const key = String(t.id);
+        if (!seenCompletedIds.has(key)) {
+          seenCompletedIds.add(key);
+          totalCompleted++;
+        }
+      }
+    }
+    for (const entry of safeHistory) {
+      if (!Array.isArray(entry?.completedTasks)) continue;
+      for (const t of entry.completedTasks) {
+        if (t && !t.isDeleted) {
+          const key = String(t.id);
+          if (!seenCompletedIds.has(key)) {
+            seenCompletedIds.add(key);
+            totalCompleted++;
+          }
+        }
+      }
+    }
 
-    const currentH = new Date().getHours();
-    const isNowEarly = currentH >= 4 && currentH < 9;
-
-    const hasEarlyBird = isNowEarly || safeTodos.some(t => {
+    const hasEarlyBird = safeTodos.some(t => {
+      if (!t || t.isDeleted || !t.completed) return false;
       const d = safeParseDate(t?.startTime);
       if (!d) return false;
       const h = d.getHours();
       return h >= 4 && h < 9;
     }) || safeHistory.some(h => Array.isArray(h?.completedTasks) && h.completedTasks.some(t => {
+      if (!t || t.isDeleted) return false;
       const d = safeParseDate(t?.startTime);
       if (!d) return false;
       const hh = d.getHours();
@@ -808,7 +828,7 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
          <Calendar className="w-5 h-5" />
          Google Account & Calendar Integration
        </CardTitle>
-       {firebaseUser ? (
+       {firebaseUser && hasToken ? (
          <div className="flex items-center gap-2 px-3 py-1 bg-emerald-500/10 border border-emerald-500/30 rounded-full">
            <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
            <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono">Connected</span>
@@ -816,7 +836,7 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
        ) : (
          <div className="flex items-center gap-2 px-3 py-1 bg-amber-500/10 border border-amber-500/30 rounded-full">
            <div className="w-2 h-2 rounded-full bg-amber-500" />
-           <span className="text-xs font-bold text-amber-600 dark:text-amber-400 font-mono">Not Connected</span>
+           <span className="text-xs font-bold text-amber-600 dark:text-amber-400 font-mono">{firebaseUser ? 'Calendar Off' : 'Not Connected'}</span>
          </div>
        )}
      </div>
@@ -853,7 +873,11 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
            <div className="flex flex-wrap items-center gap-2">
              <Button
                variant="outline"
-               onClick={() => openPassModal('Upgrade to ₹99 Lifetime for full multi-month Tracker 360 roadmaps and forever access.')}
+               onClick={() => openPassModal(
+                 entitlement.isActive && entitlement.plan === 'lifetime'
+                   ? 'You own Lifetime Founding Access — all Pro features and full roadmaps (up to 2 yrs) are unlocked forever.'
+                   : 'Upgrade to ₹99 Lifetime for full Tracker 360 roadmaps (up to 2 yrs) and forever access.'
+               )}
                className={`text-xs font-bold font-mono ${
                  entitlement.isActive
                    ? 'border-amber-500/40 text-amber-600 dark:text-amber-300 hover:bg-amber-500/10'
@@ -1125,8 +1149,8 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
  }}
  className={`h-7 text-[10px] font-bold tracking-widest uppercase font-mono transition-all w-full ${
  isEquipped 
- ? 'bg-amber-500 text-black border-amber-400 hover:bg-amber-450 hover:text-black shadow-md' 
- : 'dark:bg-black bg-slate-50 dark:text-slate-300 text-slate-600 border-slate-750 hover:dark:bg-black bg-slate-50'
+ ? 'bg-amber-500 text-black border-amber-400 hover:bg-amber-400 hover:text-black shadow-md'
+ : 'dark:bg-black bg-slate-50 dark:text-slate-300 text-slate-700 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-900'
  }`}
  >
  {isEquipped ? '✓ Equipped' : 'Equip Title'}
@@ -1146,8 +1170,8 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
  }}
  className={`h-7 text-[10px] font-bold tracking-widest uppercase font-mono transition-all w-full ${
  isAuraEquipped 
- ? 'bg-cyan-500 text-black border-cyan-400 hover:bg-cyan-450 hover:text-black shadow-md' 
- : 'dark:bg-black bg-slate-50 dark:text-slate-300 text-slate-600 border-slate-750 hover:dark:bg-black bg-slate-50'
+ ? 'bg-cyan-500 text-black border-cyan-400 hover:bg-cyan-400 hover:text-black shadow-md'
+ : 'dark:bg-black bg-slate-50 dark:text-slate-300 text-slate-700 border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-900'
  }`}
  >
  {isAuraEquipped ? '❇ Active Glow' : 'Equip Aura'}
@@ -1196,7 +1220,17 @@ const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
  onPointerLeave={cancelResetTimer}
  onPointerCancel={cancelResetTimer}
  onTouchCancel={cancelResetTimer}
- className={`relative overflow-hidden border-2 uppercase font-black whitespace-nowrap rounded-md font-mono select-none px-6 py-3 transition-colors shadow-md ${
+ onBlur={cancelResetTimer}
+ onKeyDown={(e) => {
+   if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+     e.preventDefault();
+     startResetTimer();
+   }
+ }}
+ onKeyUp={(e) => {
+   if (e.key === ' ' || e.key === 'Enter') cancelResetTimer();
+ }}
+ className={`relative overflow-hidden border-2 uppercase font-black rounded-md font-mono select-none px-4 sm:px-6 py-3 transition-colors shadow-md text-xs sm:text-sm ${
    canTriggerReset
      ? 'bg-rose-950 border-rose-600 text-rose-200 cursor-pointer'
      : 'bg-slate-200 dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-500 cursor-not-allowed opacity-60'

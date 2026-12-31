@@ -9,6 +9,7 @@
 @theme {
   --animate-shimmer: shimmer 2s infinite;
   --animate-shimmer-bg: shimmer-bg 1s linear infinite;
+  --animate-spin-slow: spin 8s linear infinite;
   @keyframes shimmer {
     0% { transform: translateX(-100%); }
     100% { transform: translateX(100%); }
@@ -405,14 +406,6 @@
 }
 
 /* Keep scroll performance smooth without blocking click/tap events during scroll */
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
-}
 
 /* ==========================================
    NEON CHECKBOX STYLING

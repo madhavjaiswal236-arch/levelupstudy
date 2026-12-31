@@ -31,12 +31,22 @@ import {
   createRazorpayClient,
   getRazorpayEnvConfig,
   grantEntitlementIdempotent,
+  isValidFirebaseUid,
+  isValidRazorpayOrderId,
+  isValidRazorpayPaymentId,
   readEntitlementFromFirestore,
+  revokeEntitlementForRefund,
+  stripInternalEntitlementFields,
   verifyAndGrantPassPayment,
   verifyFirebaseIdTokenFromHeader,
   verifyHmacSignature,
   type ServerPassPlanId,
 } from './src/lib/server/razorpayServer';
+
+function constantTimeStringEqual(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+}
 
 // Embedded Google OAuth Router for resilient serverless & Node deployment
 export const googleAuthRouter = express.Router();
@@ -287,7 +297,7 @@ googleAuthRouter.post('/exchange', async (req: express.Request, res: express.Res
     const isNativeCapacitor =
       Boolean(configuredNativeSecret) &&
       !hasBrowserOriginHeaders &&
-      providedNativeSecret === configuredNativeSecret;
+      constantTimeStringEqual(providedNativeSecret, configuredNativeSecret);
 
     // Seal refresh token into an AES-256-GCM encrypted HttpOnly cookie for web sessions (FORT-006)
     if (tokens.refresh_token) {
@@ -326,13 +336,17 @@ googleAuthRouter.post('/refresh', async (req: express.Request, res: express.Resp
       });
     }
 
-    // Prefer HttpOnly encrypted cookie on web; allow body token only for native Capacitor fallback
+    // Prefer HttpOnly encrypted cookie on web; allow body token only when no browser Origin/Referer (native Capacitor)
+    const hasBrowserOriginHeaders = Boolean(req.headers.origin || req.headers.referer);
     const cookies = parseCookies(req.headers.cookie);
     const cookieRefreshToken = cookies[REFRESH_COOKIE_NAME]
       ? openRefreshToken(cookies[REFRESH_COOKIE_NAME], getCookieSecretMaterial(activeClient))
       : null;
     const effectiveRefreshToken =
-      cookieRefreshToken || (typeof bodyRefreshToken === 'string' && bodyRefreshToken.trim() ? bodyRefreshToken.trim() : '');
+      cookieRefreshToken ||
+      (!hasBrowserOriginHeaders && typeof bodyRefreshToken === 'string' && bodyRefreshToken.trim()
+        ? bodyRefreshToken.trim()
+        : '');
 
     if (!effectiveRefreshToken) {
       return res.status(401).json({ error: 'Missing or expired Google session cookie' });
@@ -439,6 +453,7 @@ app.use('/api', (req, res, next) => {
 // Security headers & CORS (FORT-006, FORT-029)
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', PERMISSIONS_POLICY_HEADER);
   if (process.env.NODE_ENV === 'production') {
@@ -465,6 +480,9 @@ app.use((req, res, next) => {
       const parsed = new URL(originUrl);
       const { protocol, hostname, port } = parsed;
       if (hostname === 'localhost' || hostname === '127.0.0.1') {
+        if (process.env.NODE_ENV === 'production' && process.env.ALLOW_LOCALHOST_ORIGINS !== 'true') {
+          return false;
+        }
         return protocol === 'http:' || protocol === 'https:' || protocol === 'capacitor:';
       }
       if (protocol !== 'https:') return false;
@@ -531,6 +549,7 @@ const apiLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Too many requests, please try again later.' },
+  skip: (req) => req.path.toLowerCase() === '/payments/webhook',
   validate: { ip: false, xForwardedForHeader: false }
 });
 
@@ -648,9 +667,12 @@ const handleCreateOrder = async (req: express.Request, res: express.Response) =>
     const order = await createPassOrder({ user, plan, cfg });
     return res.json(order);
   } catch (err: any) {
+    console.error('Create order failed:', err?.error?.description || err?.message || err);
     const status = err?.statusCode === 400 || err?.statusCode === 503 ? err.statusCode : err?.statusCode === 401 ? 401 : 500;
     return res.status(status).json({
-      error: err?.error?.description || err?.message || 'Failed to create payment order.',
+      error: status === 400 || status === 503 || status === 401
+        ? (err?.message || 'Unable to create payment order.')
+        : 'Failed to create payment order.',
     });
   }
 };
@@ -671,8 +693,11 @@ const handleVerifyPayment = async (req: express.Request, res: express.Response) 
     });
     return res.status(result.status).json(result.body);
   } catch (err: any) {
+    console.error('Verify payment failed:', err?.message || err);
     const status = err?.statusCode === 503 ? 503 : 500;
-    return res.status(status).json({ error: err?.message || 'Payment verification failed.' });
+    return res.status(status).json({
+      error: status === 503 ? 'Payment persistence is not configured on the server.' : 'Payment verification failed.',
+    });
   }
 };
 
@@ -690,9 +715,10 @@ app.get('/api/payments/status', async (req: express.Request, res: express.Respon
       return res.json({ entitlement: { plan: 'none', active: false }, persisted: false });
     }
     const record = await readEntitlementFromFirestore(user.uid, cfg);
-    return res.json({ entitlement: record || { plan: 'none', active: false } });
+    return res.json({ entitlement: stripInternalEntitlementFields(record) });
   } catch (err: any) {
-    return res.status(500).json({ error: err?.message || 'Unable to fetch pass status.' });
+    console.error('Payment status check failed:', err?.message || err);
+    return res.status(500).json({ error: 'Unable to fetch pass status.' });
   }
 });
 
@@ -702,28 +728,59 @@ app.post('/api/payments/webhook', async (req: express.Request, res: express.Resp
     if (!cfg.webhookSecret) {
       return res.status(503).json({ error: 'Webhook secret not configured.' });
     }
-    const rawBody = typeof (req as any).rawBody === 'string' ? (req as any).rawBody : JSON.stringify(req.body || {});
+    const rawBody = (req as any).rawBody;
+    if (typeof rawBody !== 'string') {
+      return res.status(400).json({ error: 'Missing raw webhook payload.' });
+    }
     const signature = String(req.headers['x-razorpay-signature'] || '');
     if (!verifyHmacSignature(cfg.webhookSecret, rawBody, signature)) {
       return res.status(400).json({ error: 'Invalid webhook signature.' });
     }
     const event = req.body || {};
-    if (event.event !== 'order.paid' && event.event !== 'payment.captured') {
-      return res.json({ ok: true, ignored: true, event: event.event });
+    const eventName = String(event.event || '');
+    if (eventName === 'payment.refunded' || eventName === 'refund.processed') {
+      const payment = event?.payload?.payment?.entity || event?.payload?.refund?.entity || {};
+      const paymentId = typeof payment.payment_id === 'string' ? payment.payment_id : typeof payment.id === 'string' ? payment.id : '';
+      const orderId = typeof payment.order_id === 'string' ? payment.order_id : '';
+      let uid = '';
+      if (isValidRazorpayOrderId(orderId) && cfg.paymentsConfigured) {
+        const order: any = await createRazorpayClient(cfg).orders.fetch(orderId);
+        uid = typeof order?.notes?.uid === 'string' ? order.notes.uid.trim() : '';
+      }
+      if (!isValidFirebaseUid(uid) || !isValidRazorpayPaymentId(paymentId)) {
+        return res.json({ ok: true, ignored: true, reason: 'missing_metadata' });
+      }
+      const revoked = await revokeEntitlementForRefund({ uid, paymentId, reason: `razorpay_${eventName}` }, cfg);
+      return res.json({ ok: true, ...revoked });
+    }
+    if (eventName !== 'order.paid' && eventName !== 'payment.captured') {
+      return res.json({ ok: true, ignored: true, event: eventName });
     }
     const payment = event?.payload?.payment?.entity || {};
-    let order = event?.payload?.order?.entity || null;
-    const orderId = payment.order_id || order?.id || '';
-    const paymentId = payment.id || '';
-    if ((!order || !order.notes?.uid) && orderId && cfg.paymentsConfigured) {
-      const client = createRazorpayClient(cfg);
-      order = await client.orders.fetch(orderId);
+    const eventOrder = event?.payload?.order?.entity || null;
+    const orderId = typeof payment.order_id === 'string' && payment.order_id ? payment.order_id : typeof eventOrder?.id === 'string' ? eventOrder.id : '';
+    const paymentId = typeof payment.id === 'string' ? payment.id : '';
+    if (!isValidRazorpayOrderId(orderId) || !isValidRazorpayPaymentId(paymentId)) {
+      return res.status(400).json({ error: 'Webhook missing valid order or payment identifier.' });
     }
-    const notes = order?.notes || payment.notes || {};
+    if (eventOrder?.id && payment.order_id && payment.order_id !== eventOrder.id) {
+      return res.status(400).json({ error: 'Webhook order/payment mismatch.' });
+    }
+    if (payment.status !== 'captured') {
+      return res.json({ ok: true, ignored: true, reason: 'payment_not_captured' });
+    }
+    let order = eventOrder;
+    if (cfg.paymentsConfigured) {
+      order = await createRazorpayClient(cfg).orders.fetch(orderId);
+    }
+    if (eventName === 'order.paid' && order?.status && order.status !== 'paid') {
+      return res.json({ ok: true, ignored: true, reason: 'order_not_paid' });
+    }
+    const notes = order?.notes || {};
     const uid = typeof notes.uid === 'string' ? notes.uid.trim() : '';
     const plan = notes.plan as ServerPassPlanId;
     const planCfg = SERVER_PLAN_CONFIG[plan];
-    if (!uid || !planCfg) {
+    if (!isValidFirebaseUid(uid) || !planCfg) {
       return res.status(400).json({ error: 'Webhook missing uid or plan metadata.' });
     }
     if (payment.currency !== 'INR' || Number(payment.amount) !== planCfg.amountPaise) {
@@ -732,8 +789,9 @@ app.post('/api/payments/webhook', async (req: express.Request, res: express.Resp
     const result = await grantEntitlementIdempotent({ uid, plan, paymentId, orderId, source: 'razorpay_webhook' }, cfg);
     return res.json({ ok: true, ...result });
   } catch (err: any) {
+    console.error('Webhook processing failed:', err?.message || err);
     const status = err?.statusCode === 503 ? 503 : 500;
-    return res.status(status).json({ error: err?.message || 'Webhook processing error.' });
+    return res.status(status).json({ error: status === 503 ? 'Webhook persistence unavailable.' : 'Webhook processing error.' });
   }
 });
 

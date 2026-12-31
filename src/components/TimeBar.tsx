@@ -12,7 +12,7 @@ interface TimeBarProps {
 
 export const TimeBar: React.FC<TimeBarProps> = React.memo(({ endDateStr, requiredHours, onStartDeepFocus }) => {
   const [now, setNow] = useState(() => new Date());
-  const { appStartDate } = useAppContext();
+  const { appStartDate, studentClass, targetExam } = useAppContext();
 
   useEffect(() => {
     // 60-second interval is optimal and saves CPU cycles and garbage collection
@@ -23,8 +23,10 @@ export const TimeBar: React.FC<TimeBarProps> = React.memo(({ endDateStr, require
   }, []);
 
   const { startDate, endDate, fillPercentage, daysLeft } = useMemo(() => {
-    const end = new Date(endDateStr);
-    const start = appStartDate ? new Date(appStartDate) : new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const parseNoon = (raw: string) =>
+      new Date(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T12:00:00` : raw);
+    const end = parseNoon(endDateStr);
+    const start = appStartDate ? parseNoon(appStartDate) : new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const totalTime = end.getTime() - start.getTime();
     const elapsedTime = now.getTime() - start.getTime();
     let fill = totalTime > 0 ? (elapsedTime / totalTime) * 100 : 0;
@@ -109,7 +111,12 @@ export const TimeBar: React.FC<TimeBarProps> = React.memo(({ endDateStr, require
           <div className="flex flex-col gap-1 md:gap-2">
             <h3 className="text-[10px] md:text-sm font-bold dark:text-slate-300 text-slate-600 uppercase tracking-widest flex items-center gap-1.5 md:gap-2 w-max">
               <Clock className="w-3.5 h-3.5 md:w-4 md:h-4 dark:text-[#ef4444] text-[#b91c1c]" />
-              Class 11th Time Remaining
+              {studentClass === 'Dropper'
+                ? `${targetExam || 'Exam'} Drop Year`
+                : studentClass
+                  ? `Class ${studentClass}`
+                  : targetExam || 'Exam'}{' '}
+              Time Remaining
             </h3>
             <div className="flex flex-row items-center gap-3 md:gap-6 flex-wrap mt-0">
               <div className="flex items-baseline gap-1.5 md:gap-2">

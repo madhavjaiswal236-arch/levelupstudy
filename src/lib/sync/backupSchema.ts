@@ -43,6 +43,7 @@ const SENSITIVE_KEY_PREFIXES = [
   'levelup_active_',
   'levelup_legacy_owner',
   'levelup_legacy_migrated',
+  'levelup:entitlement:',
 ];
 
 const FORBIDDEN_PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);

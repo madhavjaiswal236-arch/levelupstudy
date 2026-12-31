@@ -48,9 +48,13 @@
     .lead { color: #cbd5e1; max-width: 640px; margin-bottom: 36px; font-size: 1.05rem; }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
       gap: 20px;
       margin-bottom: 36px;
+    }
+    @media (max-width: 640px) {
+      body { padding: 20px 14px; }
+      .card { padding: 22px 18px; }
     }
     .card {
       position: relative;
@@ -83,11 +87,11 @@
     .sub { font-size: 0.85rem; color: var(--text-muted); margin-bottom: 18px; }
     .price { display: flex; align-items: baseline; gap: 10px; margin-bottom: 20px; }
     .price strong { font-size: 2.6rem; font-weight: 900; line-height: 1; }
-    .price .old { color: #64748b; text-decoration: line-through; font-size: 1rem; }
+    .price .old { color: #94a3b8; text-decoration: line-through; font-size: 1rem; }
     .price span { color: var(--text-muted); font-size: 0.88rem; }
     ul { list-style: none; flex: 1; margin-bottom: 24px; }
     li { color: #e2e8f0; font-size: 0.92rem; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.05); }
-    li.muted { color: #64748b; }
+    li.muted { color: #94a3b8; }
     .cta {
       display: inline-block;
       text-align: center;
@@ -154,7 +158,7 @@
         <ul>
           <li>Multi-device Cloud Sync (30 days)</li>
           <li>Desktop Life OS 2027 Workspace</li>
-          <li>Analytics, BKT Mastery &amp; Coach</li>
+          <li>Analytics, Chapter Mastery &amp; Coach</li>
           <li>Tracker 360 (up to 30-day roadmap)</li>
           <li>AI Mentor (bring your own Gemini key)</li>
           <li>Google Calendar &amp; Tasks sync</li>
@@ -172,7 +176,7 @@
           <li>Multi-device Cloud Sync forever</li>
           <li>Full Tracker 360 roadmaps (up to 2 years)</li>
           <li>Desktop Life OS 2027 Workspace</li>
-          <li>Analytics, BKT Mastery &amp; Spaced Memory</li>
+          <li>Analytics, Chapter Mastery &amp; Revision Reminders</li>
           <li>AI Mentor (bring your own Gemini key)</li>
           <li>Google Calendar &amp; Tasks sync</li>
           <li>All future updates included</li>
@@ -200,6 +204,7 @@
         <a href="/">Launch App</a>
       </div>
       <p>&copy; 2026 LevelUp Study (Tracker 360) &bull; Developer: Madhav Jaiswal &bull; <a href="mailto:madhavjaiswal236@gmail.com">madhavjaiswal236@gmail.com</a></p>
+      <p style="margin-top: 8px; color: #cbd5e1; font-weight: 600;">Built with ❤️ by Madhav</p>
     </footer>
   </div>
 </body>

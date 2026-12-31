@@ -441,7 +441,7 @@ export function CoachAnalysisModal({ isOpen, onClose }: CoachAnalysisModalProps)
                 Daily Recovery Check-In
               </h2>
               <p className="text-sm dark:text-slate-400 text-slate-600 font-mono">
-                The Cognitive Mentor Engine gates all daily tactical advice through your sleep & screen telemetry.
+                Your daily study advice adjusts automatically based on your sleep and screen time.
               </p>
 
               <form onSubmit={handleSaveSleepAndScreen} className="space-y-5 text-left">
@@ -617,7 +617,7 @@ export function CoachAnalysisModal({ isOpen, onClose }: CoachAnalysisModalProps)
                   </span>
                 </div>
                 <div className="col-span-2 sm:col-span-1 dark:bg-slate-900/90 bg-slate-50 border dark:border-slate-800 border-slate-200 p-2.5 rounded-xl text-center">
-                  <span className="text-[10px] text-slate-500 uppercase block font-bold">Cognitive Yield</span>
+                  <span className="text-[10px] text-slate-500 uppercase block font-bold">Effective Hours</span>
                   <span className="text-sm sm:text-base font-black dark:text-cyan-400 text-cyan-600">
                     {displayReport.telemetry.cognitiveYieldToday}h
                   </span>

@@ -25,8 +25,8 @@ interface BacklogSimulatorProps {
 export const BacklogSimulator: React.FC<BacklogSimulatorProps> = ({ onClose }) => {
   const { backlogPlan, setBacklogPlan, todos, setTodos, saveStateToCloudNow } = useAppContext();
   const { maxRoadmapDays, entitlement, openPassModal } = useEntitlement();
-  const effectiveMaxRoadmapDays = Math.max(1, maxRoadmapDays || 30);
-  const isTrialCapped = entitlement.plan === 'pass_30d' && effectiveMaxRoadmapDays <= 30;
+  const isTrialCapped = entitlement.plan === 'pass_30d';
+  const effectiveMaxRoadmapDays = isTrialCapped ? Math.min(30, Math.max(1, maxRoadmapDays || 30)) : Math.max(1, maxRoadmapDays || 730);
 
   const [simDailyHours, setSimDailyHours] = useState<number>(
     () => +(Math.max(60, backlogPlan?.settings?.targetDailyMinutes || 360) / 60).toFixed(1)
@@ -156,14 +156,18 @@ export const BacklogSimulator: React.FC<BacklogSimulatorProps> = ({ onClose }) =
       openPassModal(`Your ₹${PASS_PLANS.pass_30d.amountInr} 30-Day Trial Pass caps Tracker 360 roadmaps at 30 days. Unlock full multi-month roadmaps forever with the ₹${PASS_PLANS.lifetime.amountInr} Lifetime Pass.`);
       return;
     }
-    const newDeadline = addDaysToDate(backlogPlan.settings.startDate, Math.min(days, effectiveMaxRoadmapDays - 1));
+    const newDeadline = addDaysToDate(backlogPlan.settings.startDate, Math.min(days, effectiveMaxRoadmapDays) - 1);
     setSimDeadline(newDeadline);
     setSimDailyHours(+(dailyReqMins / 60).toFixed(1));
   };
 
-  // Calculate day difference between current projected completion and simulated
-  const currentProjDate = new Date(backlogPlan.metrics.projectedCompletionDate).getTime();
-  const simProjDate = new Date(simMetrics.projectedCompletionDate).getTime();
+  // Calculate day difference between current projected completion and simulated (local noon avoids UTC shift)
+  const parseNoonMs = (raw: string) => {
+    const clean = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T12:00:00` : raw;
+    return new Date(clean).getTime();
+  };
+  const currentProjDate = parseNoonMs(backlogPlan.metrics.projectedCompletionDate);
+  const simProjDate = parseNoonMs(simMetrics.projectedCompletionDate);
   const daysSaved = Math.round((currentProjDate - simProjDate) / (1000 * 3600 * 24));
 
   const getStatusColor = (status: FeasibilityStatus) => {
@@ -178,12 +182,21 @@ export const BacklogSimulator: React.FC<BacklogSimulatorProps> = ({ onClose }) =
         return 'text-rose-400 bg-rose-500/10 border-rose-500/30';
       case 'IMPOSSIBLE':
         return 'text-red-500 bg-red-500/20 border-red-500/40';
+      case 'INCOMPLETE':
+        return 'text-rose-400 bg-rose-500/15 border-rose-500/35';
+      case 'EMPTY':
+        return 'text-slate-400 bg-slate-800/80 border-slate-700';
       default:
         return 'text-slate-400 bg-slate-800 border-slate-700';
     }
   };
 
   const handleApplyChanges = () => {
+    const maxAllowedDeadline = addDaysToDate(backlogPlan.settings.startDate, effectiveMaxRoadmapDays - 1);
+    if (isTrialCapped && simDeadline > maxAllowedDeadline) {
+      openPassModal(`Your ₹${PASS_PLANS.pass_30d.amountInr} 30-Day Trial Pass caps Tracker 360 roadmaps at 30 days. Unlock full multi-month roadmaps forever with the ₹${PASS_PLANS.lifetime.amountInr} Lifetime Pass.`);
+      return;
+    }
     const updatedPlan: BacklogPlan = {
       ...backlogPlan,
       settings: {
@@ -208,7 +221,12 @@ export const BacklogSimulator: React.FC<BacklogSimulatorProps> = ({ onClose }) =
     }
 
     if (!window.confirm("Apply the new schedule to this plan’s unfinished tasks?")) return;
-    const { syncedTodos: mergedTodos } = buildTodosFromRoadmapPreservingProgress(newRoadmap, updatedPlan.id, todos, { removeObsolete: true });
+    const { syncedTodos: mergedTodos } = buildTodosFromRoadmapPreservingProgress(
+      newRoadmap,
+      updatedPlan.id,
+      todos,
+      { removeObsolete: true, studyBlockStart: updatedPlan.settings.studyBlockStart },
+    );
 
     setBacklogPlan(updatedPlan);
     if (typeof window !== "undefined") {
@@ -331,7 +349,11 @@ export const BacklogSimulator: React.FC<BacklogSimulatorProps> = ({ onClose }) =
                         : 'border-slate-800/90 bg-slate-950/60 hover:border-slate-700 hover:bg-slate-900/60'
                     }`}
                   >
-                    {preset.isRecommended && (
+                    {preset.days > effectiveMaxRoadmapDays ? (
+                      <span className="absolute -top-2 right-2 px-1.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-300 font-black text-[9px] tracking-wide uppercase">
+                        ₹{PASS_PLANS.lifetime.amountInr} Lifetime Only
+                      </span>
+                    ) : preset.isRecommended && (
                       <span className="absolute -top-2 right-2 px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-[9px] tracking-wide uppercase">
                         🔥 Recommended
                       </span>
@@ -416,8 +438,19 @@ export const BacklogSimulator: React.FC<BacklogSimulatorProps> = ({ onClose }) =
                 </label>
                 <input
                   type="date"
+                  min={backlogPlan.settings.startDate}
+                  max={addDaysToDate(backlogPlan.settings.startDate, effectiveMaxRoadmapDays - 1)}
                   value={simDeadline}
-                  onChange={e => setSimDeadline(e.target.value)}
+                  onChange={e => {
+                    const next = e.target.value;
+                    const capDate = addDaysToDate(backlogPlan.settings.startDate, effectiveMaxRoadmapDays - 1);
+                    if (isTrialCapped && next > capDate) {
+                      openPassModal(`Your ₹${PASS_PLANS.pass_30d.amountInr} 30-Day Trial Pass caps roadmaps at 30 days. Upgrade to ₹${PASS_PLANS.lifetime.amountInr} Lifetime for longer deadlines.`);
+                      setSimDeadline(capDate);
+                      return;
+                    }
+                    setSimDeadline(next);
+                  }}
                   className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-sm text-white font-mono focus:border-amber-400 outline-none"
                 />
               </div>

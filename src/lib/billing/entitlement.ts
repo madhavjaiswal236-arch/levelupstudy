@@ -42,7 +42,7 @@ export const PASS_PLANS: Record<PassPlanId, PassPlanConfig> = {
       'Everything unlocked for 30 days',
       'Multi-device Cloud Sync',
       'Desktop Life OS 2027 Workspace',
-      'Analytics, BKT Mastery & Coach',
+      'Analytics, Chapter Mastery & Coach',
       'Tracker 360 (up to 30-day roadmap)',
       'AI Mentor (with your own Gemini key)',
     ],
@@ -63,7 +63,7 @@ export const PASS_PLANS: Record<PassPlanId, PassPlanConfig> = {
       'Full unlimited Tracker 360 roadmaps (up to 2 yrs)',
       'Multi-device Cloud Sync & Calendar sync',
       'Desktop Life OS 2027 Workspace',
-      'Full Analytics, BKT Mastery & Spaced Memory',
+      'Full Analytics, Chapter Mastery & Revision Reminders',
       'AI Mentor (with your own Gemini key)',
     ],
   },
@@ -187,7 +187,8 @@ export function evaluateEntitlement(
 
   if (options.offlineGrace) {
     const verifiedAt = record.verifiedAt ?? 0;
-    if (!verifiedAt || nowMs - verifiedAt > OFFLINE_GRACE_MS) {
+    const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+    if (!verifiedAt || verifiedAt > nowMs + MAX_CLOCK_SKEW_MS || nowMs - verifiedAt > OFFLINE_GRACE_MS) {
       return locked;
     }
   }

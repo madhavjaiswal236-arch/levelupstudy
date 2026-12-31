@@ -20,7 +20,25 @@ const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 let cachedFallbackProjectId: string | null = null;
 let cachedFallbackDatabaseId: string | null = null;
 let jwksCache: { keys: Array<Record<string, any>>; expiresAt: number } = { keys: [], expiresAt: 0 };
-let serviceTokenCache: { token: string; expiresAt: number } = { token: '', expiresAt: 0 };
+let serviceTokenCache: { key: string; token: string; expiresAt: number } = { key: '', token: '', expiresAt: 0 };
+
+export function isValidFirebaseUid(uid: unknown): uid is string {
+  return typeof uid === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(uid);
+}
+
+export function isValidRazorpayOrderId(id: unknown): id is string {
+  return typeof id === 'string' && /^(?:order|ord)_[A-Za-z0-9]{1,64}$/.test(id);
+}
+
+export function isValidRazorpayPaymentId(id: unknown): id is string {
+  return typeof id === 'string' && /^pay_[A-Za-z0-9]{1,64}$/.test(id);
+}
+
+function withTimeout(ms = 10_000): AbortSignal {
+  return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+    ? AbortSignal.timeout(ms)
+    : new AbortController().signal;
+}
 
 function loadFirebaseAppletDefaults(): { projectId: string; databaseId: string } {
   if (cachedFallbackProjectId !== null && cachedFallbackDatabaseId !== null) {
@@ -118,11 +136,11 @@ function base64UrlEncode(input: Buffer | string): string {
   return Buffer.from(input).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
-async function fetchJwks(fetchImpl: typeof fetch) {
-  if (jwksCache.keys.length > 0 && Date.now() < jwksCache.expiresAt) {
+async function fetchJwks(fetchImpl: typeof fetch, forceRefresh = false) {
+  if (!forceRefresh && jwksCache.keys.length > 0 && Date.now() < jwksCache.expiresAt) {
     return jwksCache.keys;
   }
-  const res = await fetchImpl(FIREBASE_JWKS_URL);
+  const res = await fetchImpl(FIREBASE_JWKS_URL, { signal: withTimeout(8_000) });
   if (!res.ok) throw new Error('Unable to fetch Firebase JWKS');
   const data = await res.json();
   const cc = res.headers.get('Cache-Control') || '';
@@ -156,12 +174,17 @@ export async function verifyFirebaseIdTokenFromHeader(
   const nowSec = Math.floor(Date.now() / 1000);
   if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
   if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) return null;
+  if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) return null;
   if (payload.aud !== projectId) return null;
   if (payload.iss !== `https://securetoken.googleapis.com/${projectId}`) return null;
-  if (typeof payload.sub !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(payload.sub)) return null;
+  if (!isValidFirebaseUid(payload.sub)) return null;
 
-  const keys = await fetchJwks(fetchImpl);
-  const jwk = keys.find((k) => k.kid === header.kid);
+  let keys = await fetchJwks(fetchImpl);
+  let jwk = keys.find((k) => k.kid === header.kid && k.kty === 'RSA');
+  if (!jwk) {
+    keys = await fetchJwks(fetchImpl, true);
+    jwk = keys.find((k) => k.kid === header.kid && k.kty === 'RSA');
+  }
   if (!jwk) return null;
 
   const pubKey = crypto.createPublicKey({ key: jwk as any, format: 'jwk' });
@@ -180,7 +203,8 @@ async function getServiceAccountAccessToken(
   cfg: ReturnType<typeof getRazorpayEnvConfig>,
   fetchImpl: typeof fetch = fetch,
 ): Promise<string> {
-  if (serviceTokenCache.token && Date.now() < serviceTokenCache.expiresAt) {
+  const cacheKey = `${cfg.clientEmail}::${cfg.projectId}`;
+  if (serviceTokenCache.key === cacheKey && serviceTokenCache.token && Date.now() < serviceTokenCache.expiresAt) {
     return serviceTokenCache.token;
   }
   if (!cfg.clientEmail || !cfg.privateKey) {
@@ -207,6 +231,7 @@ async function getServiceAccountAccessToken(
   const res = await fetchImpl(GOOGLE_TOKEN_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    signal: withTimeout(8_000),
     body: new URLSearchParams({
       grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
       assertion: `${signingInput}.${signature}`,
@@ -216,15 +241,35 @@ async function getServiceAccountAccessToken(
     throw new Error(`Service account OAuth failed (${res.status})`);
   }
   const data = await res.json();
+  if (typeof data?.access_token !== 'string' || !data.access_token) {
+    throw new Error('Service account OAuth returned an empty access token');
+  }
   serviceTokenCache = {
+    key: cacheKey,
     token: data.access_token,
     expiresAt: Date.now() + Math.max(60, (Number(data.expires_in) || 3600) - 120) * 1000,
   };
   return data.access_token;
 }
 
+function firestoreDocumentsBase(cfg: ReturnType<typeof getRazorpayEnvConfig>): string {
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(cfg.databaseId)}/documents`;
+}
+
+function entitlementDocPath(cfg: ReturnType<typeof getRazorpayEnvConfig>, uid: string): string {
+  return `projects/${cfg.projectId}/databases/${cfg.databaseId}/documents/entitlements/${uid}`;
+}
+
+function processedPaymentDocPath(cfg: ReturnType<typeof getRazorpayEnvConfig>, paymentId: string): string {
+  return `projects/${cfg.projectId}/databases/${cfg.databaseId}/documents/processedPayments/${paymentId}`;
+}
+
 function entitlementDocUrl(cfg: ReturnType<typeof getRazorpayEnvConfig>, uid: string): string {
-  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(cfg.databaseId)}/documents/entitlements/${encodeURIComponent(uid)}`;
+  return `${firestoreDocumentsBase(cfg)}/entitlements/${encodeURIComponent(uid)}`;
+}
+
+function processedPaymentDocUrl(cfg: ReturnType<typeof getRazorpayEnvConfig>, paymentId: string): string {
+  return `${firestoreDocumentsBase(cfg)}/processedPayments/${encodeURIComponent(paymentId)}`;
 }
 
 function parseFirestoreEntitlement(docJson: any) {
@@ -277,18 +322,41 @@ function toFirestoreFields(record: Record<string, any>) {
   return fields;
 }
 
+export function stripInternalEntitlementFields(record: Record<string, any> | null | undefined) {
+  if (!record) return { plan: 'none', active: false };
+  const { processedPaymentIds: _ignored, ...safe } = record;
+  return safe;
+}
+
+async function readEntitlementWithMeta(
+  uid: string,
+  cfg = getRazorpayEnvConfig(),
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ record: ReturnType<typeof parseFirestoreEntitlement>; updateTime: string | null }> {
+  const token = await getServiceAccountAccessToken(cfg, fetchImpl);
+  const res = await fetchImpl(entitlementDocUrl(cfg, uid), {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: withTimeout(8_000),
+  });
+  if (res.status === 404) return { record: null, updateTime: null };
+  if (!res.ok) throw new Error(`Firestore read failed (${res.status})`);
+  const json: any = await res.json();
+  return {
+    record: parseFirestoreEntitlement(json),
+    updateTime: typeof json?.updateTime === 'string' ? json.updateTime : null,
+  };
+}
+
 export async function readEntitlementFromFirestore(
   uid: string,
   cfg = getRazorpayEnvConfig(),
   fetchImpl: typeof fetch = fetch,
 ) {
-  const token = await getServiceAccountAccessToken(cfg, fetchImpl);
-  const res = await fetchImpl(entitlementDocUrl(cfg, uid), {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`Firestore read failed (${res.status})`);
-  return parseFirestoreEntitlement(await res.json());
+  if (!isValidFirebaseUid(uid)) {
+    throw new Error('Invalid UID');
+  }
+  const { record } = await readEntitlementWithMeta(uid, cfg, fetchImpl);
+  return record;
 }
 
 export async function grantEntitlementIdempotent(
@@ -304,8 +372,17 @@ export async function grantEntitlementIdempotent(
   fetchImpl: typeof fetch = fetch,
 ) {
   const { uid, plan, paymentId, orderId, source, nowMs = Date.now() } = params;
+  if (!isValidFirebaseUid(uid)) {
+    throw new Error('Invalid UID for entitlement grant.');
+  }
+  if (!SERVER_PLAN_CONFIG[plan]) {
+    throw new Error('Invalid plan for entitlement grant.');
+  }
+  if (!isValidRazorpayPaymentId(paymentId)) {
+    throw new Error('Invalid payment ID for entitlement grant.');
+  }
   if (!cfg.firebaseAdminConfigured) {
-    if (cfg.isTestMode) {
+    if (cfg.isTestMode && process.env.NODE_ENV !== 'production') {
       const next = computeNextEntitlement(null, plan, nowMs);
       return {
         entitlement: {
@@ -328,39 +405,144 @@ export async function grantEntitlementIdempotent(
     throw err;
   }
 
-  const existing = await readEntitlementFromFirestore(uid, cfg, fetchImpl);
-  const processed = Array.isArray(existing?.processedPaymentIds) ? [...existing.processedPaymentIds] : [];
-  if (paymentId && (existing?.lastPaymentId === paymentId || processed.includes(paymentId))) {
-    return { entitlement: existing, alreadyProcessed: true, persisted: true };
-  }
-
-  const next = computeNextEntitlement(existing, plan, nowMs);
-  if (paymentId) processed.push(paymentId);
-
-  const record = {
-    uid,
-    plan: next.plan,
-    active: true,
-    expiresAt: next.expiresAt,
-    paidAt: nowMs,
-    updatedAt: nowMs,
-    paymentId,
-    orderId,
-    source,
-    processedPaymentIds: processed.slice(-50),
-  };
-
   const token = await getServiceAccountAccessToken(cfg, fetchImpl);
-  const res = await fetchImpl(entitlementDocUrl(cfg, uid), {
-    method: 'PATCH',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ fields: toFirestoreFields(record) }),
-  });
-  if (!res.ok) throw new Error(`Firestore write failed (${res.status})`);
-  return { entitlement: record, alreadyProcessed: false, persisted: true };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    // 1. Check immutable processedPayments marker (no 50-item truncation replay)
+    const markerRes = await fetchImpl(processedPaymentDocUrl(cfg, paymentId), {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: withTimeout(8_000),
+    });
+    if (markerRes.ok) {
+      const { record: existing } = await readEntitlementWithMeta(uid, cfg, fetchImpl);
+      return { entitlement: stripInternalEntitlementFields(existing), alreadyProcessed: true, persisted: true };
+    }
+    if (markerRes.status !== 404) {
+      throw new Error(`Firestore payment marker read failed (${markerRes.status})`);
+    }
+
+    const { record: existing, updateTime } = await readEntitlementWithMeta(uid, cfg, fetchImpl);
+    const processed = Array.isArray(existing?.processedPaymentIds) ? [...existing.processedPaymentIds] : [];
+    if (existing?.lastPaymentId === paymentId || processed.includes(paymentId)) {
+      return { entitlement: stripInternalEntitlementFields(existing), alreadyProcessed: true, persisted: true };
+    }
+
+    const next = computeNextEntitlement(existing, plan, nowMs);
+    const preservedLifetimeIds =
+      existing?.plan === 'lifetime' && existing.active !== false && plan !== 'lifetime';
+    processed.push(paymentId);
+
+    const record = {
+      uid,
+      plan: next.plan,
+      active: true,
+      expiresAt: next.expiresAt,
+      paidAt: preservedLifetimeIds ? (existing?.paidAt ?? nowMs) : nowMs,
+      updatedAt: nowMs,
+      paymentId: preservedLifetimeIds ? (existing?.paymentId || paymentId) : paymentId,
+      orderId: preservedLifetimeIds ? (existing?.orderId || orderId) : orderId,
+      source: preservedLifetimeIds ? (existing?.source || source) : source,
+      processedPaymentIds: processed.slice(-50),
+    };
+
+    // 2. Atomic Firestore commit with exists:false on processedPayments/{paymentId}
+    //    and updateTime/exists:false precondition on entitlements/{uid}
+    const commitRes = await fetchImpl(`${firestoreDocumentsBase(cfg)}:commit`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      signal: withTimeout(10_000),
+      body: JSON.stringify({
+        writes: [
+          {
+            update: {
+              name: processedPaymentDocPath(cfg, paymentId),
+              fields: {
+                uid: { stringValue: uid },
+                orderId: { stringValue: String(orderId || '') },
+                plan: { stringValue: plan },
+                source: { stringValue: source },
+                processedAt: { integerValue: String(Math.round(nowMs)) },
+              },
+            },
+            currentDocument: { exists: false },
+          },
+          {
+            update: {
+              name: entitlementDocPath(cfg, uid),
+              fields: toFirestoreFields(record),
+            },
+            currentDocument: updateTime ? { updateTime } : { exists: false },
+          },
+        ],
+      }),
+    });
+    if (commitRes.ok) {
+      return { entitlement: stripInternalEntitlementFields(record), alreadyProcessed: false, persisted: true };
+    }
+    if (commitRes.status === 409 || commitRes.status === 412 || commitRes.status === 400) {
+      // Check whether the other concurrent writer already committed this paymentId
+      const checkRes = await fetchImpl(processedPaymentDocUrl(cfg, paymentId), {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: withTimeout(8_000),
+      });
+      if (checkRes.ok) {
+        const { record: fresh } = await readEntitlementWithMeta(uid, cfg, fetchImpl);
+        return { entitlement: stripInternalEntitlementFields(fresh), alreadyProcessed: true, persisted: true };
+      }
+      if (attempt < 2) continue;
+    }
+    throw new Error(`Firestore atomic commit failed (${commitRes.status})`);
+  }
+  throw new Error('Concurrent entitlement update conflict; please retry.');
+}
+
+export async function revokeEntitlementForRefund(
+  params: { uid: string; paymentId: string; reason: string; nowMs?: number },
+  cfg = getRazorpayEnvConfig(),
+  fetchImpl: typeof fetch = fetch,
+) {
+  const { uid, paymentId, reason, nowMs = Date.now() } = params;
+  if (!isValidFirebaseUid(uid) || !isValidRazorpayPaymentId(paymentId)) {
+    throw new Error('Invalid UID or paymentId for refund revocation.');
+  }
+  if (!cfg.firebaseAdminConfigured) {
+    const err: any = new Error('Firebase Service Account credentials are required to process refund revocation.');
+    err.statusCode = 503;
+    throw err;
+  }
+  const token = await getServiceAccountAccessToken(cfg, fetchImpl);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { record: existing, updateTime } = await readEntitlementWithMeta(uid, cfg, fetchImpl);
+    if (!existing) return { revoked: false, reason: 'not_found' };
+    if (existing.active === false) return { revoked: false, reason: 'already_revoked' };
+    // Only revoke if this refunded payment is the active payment granting the entitlement
+    if (existing.paymentId !== paymentId && existing.lastPaymentId !== paymentId) {
+      return { revoked: false, reason: 'not_active_payment' };
+    }
+    const updatedFields = {
+      ...toFirestoreFields({ ...existing, uid, active: false, updatedAt: nowMs, source: reason }),
+      revokedAt: { integerValue: String(Math.round(nowMs)) },
+    };
+    const commitRes = await fetchImpl(`${firestoreDocumentsBase(cfg)}:commit`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      signal: withTimeout(10_000),
+      body: JSON.stringify({
+        writes: [
+          {
+            update: { name: entitlementDocPath(cfg, uid), fields: updatedFields },
+            currentDocument: updateTime ? { updateTime } : { exists: true },
+          },
+        ],
+      }),
+    });
+    if (commitRes.ok) return { revoked: true, uid, paymentId };
+    if ((commitRes.status === 409 || commitRes.status === 412) && attempt < 2) continue;
+    throw new Error(`Firestore refund revocation failed (${commitRes.status})`);
+  }
+  throw new Error('Concurrent refund revocation conflict.');
 }
 
 export function createRazorpayClient(cfg = getRazorpayEnvConfig()) {
@@ -428,6 +610,9 @@ export async function verifyAndGrantPassPayment(params: {
   if (!orderId || !paymentId || !signature) {
     return { status: 400, body: { error: 'Missing payment verification fields.' } };
   }
+  if (!isValidRazorpayOrderId(orderId) || !isValidRazorpayPaymentId(paymentId)) {
+    return { status: 400, body: { error: 'Invalid payment or order identifier.' } };
+  }
   if (!cfg.paymentsConfigured) {
     return { status: 503, body: { error: 'Razorpay credentials are not configured on the server.' } };
   }
@@ -455,11 +640,17 @@ export async function verifyAndGrantPassPayment(params: {
   if (payment?.order_id !== orderId) {
     return { status: 400, body: { error: 'Payment does not match order.' } };
   }
+  if (
+    (order?.currency != null && order.currency !== 'INR') ||
+    (order?.amount != null && Number(order.amount) !== planCfg.amountPaise)
+  ) {
+    return { status: 400, body: { error: 'Order amount mismatch.' } };
+  }
   if (payment?.currency !== 'INR' || Number(payment?.amount) !== planCfg.amountPaise) {
     return { status: 400, body: { error: 'Payment amount mismatch.' } };
   }
-  if (payment?.status !== 'captured' && payment?.status !== 'authorized') {
-    return { status: 400, body: { error: `Payment not completed (status: ${payment?.status}).` } };
+  if (payment?.status !== 'captured') {
+    return { status: 400, body: { error: `Payment not captured yet (status: ${payment?.status || 'unknown'}).` } };
   }
 
   const grantFn = params.grantImpl || grantEntitlementIdempotent;

@@ -27,11 +27,12 @@ function buildCspHeader(scriptNonce?: string): string {
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self' data:",
     "img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com https://lh3.googleusercontent.com https://cdn.razorpay.com",
-    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://oauth2.googleapis.com https://accounts.google.com https://levelupstudy.vercel.app https://*.workers.dev https://api.razorpay.com https://lumberjack.razorpay.com wss://*.firebaseio.com",
+    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://oauth2.googleapis.com https://accounts.google.com https://levelupstudy.vercel.app https://levelup-study-api.madhavjaiswal236.workers.dev https://api.razorpay.com https://lumberjack.razorpay.com wss://*.firebaseio.com",
     "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.google.com https://api.razorpay.com https://checkout.razorpay.com",
     "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",
+    "frame-ancestors 'self'",
     "form-action 'self' https://accounts.google.com https://api.razorpay.com",
   ].join('; ');
 }
@@ -432,6 +433,9 @@ function isAllowedOrigin(originUrl: string): boolean {
     const parsed = new URL(originUrl);
     const { protocol, hostname, port } = parsed;
     if (hostname === 'localhost' || hostname === '127.0.0.1') {
+      if (process.env.NODE_ENV === 'production' && process.env.ALLOW_LOCALHOST_ORIGINS !== 'true') {
+        return false;
+      }
       return protocol === 'http:' || protocol === 'https:' || protocol === 'capacitor:';
     }
     if (protocol !== 'https:') return false;
@@ -879,7 +883,7 @@ function isAllowedVercelGeminiModel(name: unknown): boolean {
 
 function sanitizeVercelPromptTags(text: string): string {
   return String(text || '').replace(
-    /<\s*(\/?)\s*(student_telemetry|student_focus|system_prompt|system)\s*>/gi,
+    /<\s*(\/?)\s*(student_telemetry|student_focus|system_prompt|system_rules|user_message|system)\b[^>]*>/gi,
     '[$1$2]',
   );
 }
@@ -985,6 +989,7 @@ export default async function handler(
 ) {
   try {
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', PERMISSIONS_POLICY_HEADER);
     res.setHeader('Content-Security-Policy', PRODUCTION_CSP_HEADER);
@@ -1057,7 +1062,7 @@ export default async function handler(
       });
     }
 
-    if (pathname.startsWith('/api/')) {
+    if (pathname.startsWith('/api/') && pathname.toLowerCase() !== '/api/payments/webhook') {
       const apiRl = checkRateLimit(req, 'api', API_GENERAL_RATE_LIMIT_MAX_REQUESTS);
       if (!apiRl.allowed) {
         res.setHeader('Retry-After', String(apiRl.retryAfterSec));
@@ -1366,7 +1371,7 @@ export default async function handler(
       const rzpKeyId = String(process.env.RAZORPAY_KEY_ID || '').trim();
       const rzpKeySecret = String(process.env.RAZORPAY_KEY_SECRET || '').trim();
       const rzpWebhookSecret = String(process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
-      const fbProjectId = String(process.env.FIREBASE_PROJECT_ID || '').trim() || 'o-auth-1';
+      const fbProjectId = String(process.env.FIREBASE_PROJECT_ID || '').trim();
       const fbDbId = String(process.env.FIREBASE_DATABASE_ID || '(default)').trim() || '(default)';
       const fbClientEmail = String(process.env.FIREBASE_CLIENT_EMAIL || '').trim();
       const fbPrivateKey = String(process.env.FIREBASE_PRIVATE_KEY || '').trim();
@@ -1377,6 +1382,12 @@ export default async function handler(
         lifetime: { amountPaise: 9900, durationMs: null },
       };
 
+      const isValidUid = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(v);
+      const isValidOrderId = (v: unknown): v is string => typeof v === 'string' && /^(?:order|ord)_[A-Za-z0-9]{1,64}$/.test(v);
+      const isValidPaymentId = (v: unknown): v is string => typeof v === 'string' && /^pay_[A-Za-z0-9]{1,64}$/.test(v);
+      const parseNumField = (f: any): number | null =>
+        f?.integerValue != null ? Number(f.integerValue) : f?.doubleValue != null ? Number(f.doubleValue) : null;
+
       const verifyHmacHex = (secret: string, msg: string, provided: string): boolean => {
         if (!secret || !/^[0-9a-f]{64}$/i.test(provided)) return false;
         const expected = crypto.createHmac('sha256', secret).update(msg).digest('hex');
@@ -1385,7 +1396,11 @@ export default async function handler(
         return a.length === b.length && crypto.timingSafeEqual(a, b);
       };
 
+      const jwksState = ((globalThis as any).__levelupVercelJwks ||= { keys: [] as any[], expiresAt: 0 });
+      const saState = ((globalThis as any).__levelupVercelSa ||= { key: '', token: '', expiresAt: 0 });
+
       const verifyFbBearer = async (): Promise<{ uid: string; email: string } | null> => {
+        if (!fbProjectId) return null;
         const header = String(req.headers.authorization || '');
         if (!header.startsWith('Bearer ')) return null;
         const parts = header.slice(7).trim().split('.');
@@ -1394,13 +1409,27 @@ export default async function handler(
         let h: any; let p: any;
         try { h = JSON.parse(b64u(parts[0]).toString('utf8')); p = JSON.parse(b64u(parts[1]).toString('utf8')); } catch { return null; }
         const nowSec = Math.floor(Date.now() / 1000);
-        if (h.alg !== 'RS256' || !h.kid || typeof p.exp !== 'number' || p.exp <= nowSec || typeof p.iat !== 'number' || p.iat > nowSec + 300) return null;
+        if (h.alg !== 'RS256' || typeof h.kid !== 'string' || typeof p.exp !== 'number' || p.exp <= nowSec || typeof p.iat !== 'number' || p.iat > nowSec + 300) return null;
+        if (typeof p.auth_time === 'number' && p.auth_time > nowSec + 300) return null;
         if (p.aud !== fbProjectId || p.iss !== `https://securetoken.googleapis.com/${fbProjectId}`) return null;
-        if (typeof p.sub !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(p.sub)) return null;
-        const jwksRes = await fetch('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com', { signal: createVercelAbortSignal(8000) });
-        if (!jwksRes.ok) return null;
-        const jwks: any = await jwksRes.json();
-        const jwk = Array.isArray(jwks?.keys) ? jwks.keys.find((k: any) => k.kid === h.kid) : null;
+        if (!isValidUid(p.sub)) return null;
+        const loadKeys = async (force = false) => {
+          if (!force && jwksState.keys.length > 0 && Date.now() < jwksState.expiresAt) return jwksState.keys;
+          const jwksRes = await fetch('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com', { signal: createVercelAbortSignal(8000) });
+          if (!jwksRes.ok) return [];
+          const jwks: any = await jwksRes.json();
+          const cc = jwksRes.headers.get('cache-control') || '';
+          const m = cc.match(/max-age=(\d+)/i);
+          jwksState.keys = Array.isArray(jwks?.keys) ? jwks.keys : [];
+          jwksState.expiresAt = Date.now() + (m ? Math.max(300, Number(m[1])) : 3600) * 1000;
+          return jwksState.keys;
+        };
+        let keys = await loadKeys(false);
+        let jwk = keys.find((k: any) => k.kid === h.kid && k.kty === 'RSA');
+        if (!jwk) {
+          keys = await loadKeys(true);
+          jwk = keys.find((k: any) => k.kid === h.kid && k.kty === 'RSA');
+        }
         if (!jwk) return null;
         const pub = crypto.createPublicKey({ key: jwk, format: 'jwk' });
         const v = crypto.createVerify('RSA-SHA256');
@@ -1411,6 +1440,8 @@ export default async function handler(
       };
 
       const getSaToken = async (): Promise<string> => {
+        const cacheKey = `${fbClientEmail}::${fbProjectId}`;
+        if (saState.key === cacheKey && saState.token && Date.now() < saState.expiresAt) return saState.token;
         const b64u = (x: Buffer | string) => Buffer.from(x).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
         const nowSec = Math.floor(Date.now() / 1000);
         const input = `${b64u(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))}.${b64u(JSON.stringify({ iss: fbClientEmail, scope: 'https://www.googleapis.com/auth/datastore', aud: 'https://oauth2.googleapis.com/token', iat: nowSec, exp: nowSec + 3600 }))}`;
@@ -1425,14 +1456,36 @@ export default async function handler(
         });
         if (!tRes.ok) throw new Error('Service account OAuth failed');
         const td: any = await tRes.json();
+        if (typeof td?.access_token !== 'string' || !td.access_token) throw new Error('Empty service account token');
+        saState.key = cacheKey;
+        saState.token = td.access_token;
+        saState.expiresAt = Date.now() + Math.max(60, (Number(td.expires_in) || 3600) - 120) * 1000;
         return td.access_token;
       };
 
+      const fsDocsBase = () => `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(fbProjectId)}/databases/${encodeURIComponent(fbDbId)}/documents`;
+      const entDocPath = (uid: string) => `projects/${fbProjectId}/databases/${fbDbId}/documents/entitlements/${uid}`;
+      const payDocPath = (pid: string) => `projects/${fbProjectId}/databases/${fbDbId}/documents/processedPayments/${pid}`;
+
+      const parseEntFields = (uid: string, f: any) => ({
+        uid,
+        plan: f?.plan?.stringValue || 'none',
+        active: f?.active ? Boolean(f.active.booleanValue) : true,
+        expiresAt: parseNumField(f?.expiresAt),
+        paidAt: parseNumField(f?.paidAt),
+        paymentId: f?.paymentId?.stringValue || null,
+        orderId: f?.orderId?.stringValue || null,
+        source: f?.source?.stringValue || null,
+      });
+
       const writeEntitlement = async (uid: string, plan: string, paymentId: string, orderId: string, source: string) => {
+        if (!isValidUid(uid) || !isValidPaymentId(paymentId) || !PLAN_AMOUNTS[plan]) {
+          throw new Error('Invalid entitlement parameters.');
+        }
         const nowMs = Date.now();
         const cfg = PLAN_AMOUNTS[plan];
         if (!fbAdminReady) {
-          if (isTestMode) {
+          if (isTestMode && process.env.NODE_ENV !== 'production') {
             return {
               entitlement: {
                 uid, plan, active: true, paidAt: nowMs, updatedAt: nowMs,
@@ -1443,62 +1496,145 @@ export default async function handler(
               persisted: false,
             };
           }
-          throw Object.assign(new Error('Firebase Service Account credentials required in live mode.'), { statusCode: 503 });
+          throw Object.assign(new Error('Firebase Service Account credentials required.'), { statusCode: 503 });
         }
         const saToken = await getSaToken();
-        const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(fbProjectId)}/databases/${encodeURIComponent(fbDbId)}/documents/entitlements/${encodeURIComponent(uid)}`;
-        const curRes = await fetch(docUrl, { headers: { Authorization: `Bearer ${saToken}` }, signal: createVercelAbortSignal(8000) });
-        const curFields = curRes.ok ? ((await curRes.json()) as any)?.fields : null;
-        const processed: string[] = Array.isArray(curFields?.processedPaymentIds?.arrayValue?.values)
-          ? curFields.processedPaymentIds.arrayValue.values.map((v: any) => v?.stringValue).filter(Boolean)
-          : [];
-        if (paymentId && (curFields?.lastPaymentId?.stringValue === paymentId || processed.includes(paymentId))) {
-          return { entitlement: { uid, plan: curFields.plan?.stringValue || plan, active: curFields.active ? Boolean(curFields.active.booleanValue) : true, expiresAt: curFields.expiresAt?.integerValue != null ? Number(curFields.expiresAt.integerValue) : null, paymentId }, alreadyProcessed: true, persisted: true };
+        const docUrl = `${fsDocsBase()}/entitlements/${encodeURIComponent(uid)}`;
+        const markerUrl = `${fsDocsBase()}/processedPayments/${encodeURIComponent(paymentId)}`;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const markerRes = await fetch(markerUrl, { headers: { Authorization: `Bearer ${saToken}` }, signal: createVercelAbortSignal(8000) });
+          if (markerRes.ok) {
+            const curR = await fetch(docUrl, { headers: { Authorization: `Bearer ${saToken}` }, signal: createVercelAbortSignal(8000) });
+            if (!curR.ok && curR.status !== 404) throw new Error('Firestore entitlement read failed');
+            const f = curR.ok ? ((await curR.json()) as any)?.fields : null;
+            return { entitlement: f ? parseEntFields(uid, f) : { plan: 'none', active: false }, alreadyProcessed: true, persisted: true };
+          }
+          if (markerRes.status !== 404) throw new Error('Firestore marker read failed');
+
+          const curRes = await fetch(docUrl, { headers: { Authorization: `Bearer ${saToken}` }, signal: createVercelAbortSignal(8000) });
+          if (!curRes.ok && curRes.status !== 404) throw new Error('Firestore entitlement read failed');
+          const curJson: any = curRes.ok ? await curRes.json() : null;
+          const curFields = curJson?.fields || null;
+          const updateTime = typeof curJson?.updateTime === 'string' ? curJson.updateTime : null;
+          const processed: string[] = Array.isArray(curFields?.processedPaymentIds?.arrayValue?.values)
+            ? curFields.processedPaymentIds.arrayValue.values.map((v: any) => v?.stringValue).filter(Boolean)
+            : [];
+          if (curFields?.lastPaymentId?.stringValue === paymentId || processed.includes(paymentId)) {
+            return { entitlement: parseEntFields(uid, curFields), alreadyProcessed: true, persisted: true };
+          }
+          const prevPlan = curFields?.plan?.stringValue;
+          const prevActive = curFields?.active ? Boolean(curFields.active.booleanValue) : true;
+          const prevExp = parseNumField(curFields?.expiresAt) ?? 0;
+          const preservedLifetimeIds = prevPlan === 'lifetime' && prevActive && plan !== 'lifetime';
+          const finalPlan = prevPlan === 'lifetime' && prevActive ? 'lifetime' : plan;
+          const finalExp = finalPlan === 'lifetime' ? null : Math.max(nowMs, prevPlan === 'pass_30d' && prevActive ? prevExp : 0) + PLAN_AMOUNTS.pass_30d.durationMs!;
+          const effectivePaymentId = preservedLifetimeIds ? (curFields?.paymentId?.stringValue || paymentId) : paymentId;
+          const effectiveOrderId = preservedLifetimeIds ? (curFields?.orderId?.stringValue || orderId) : orderId;
+          const effectivePaidAt = preservedLifetimeIds ? (parseNumField(curFields?.paidAt) ?? nowMs) : nowMs;
+          const effectiveSource = preservedLifetimeIds ? (curFields?.source?.stringValue || source) : source;
+          processed.push(paymentId);
+          const commitRes = await fetch(`${fsDocsBase()}:commit`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${saToken}`, 'Content-Type': 'application/json' },
+            signal: createVercelAbortSignal(10000),
+            body: JSON.stringify({
+              writes: [
+                {
+                  update: {
+                    name: payDocPath(paymentId),
+                    fields: {
+                      uid: { stringValue: uid },
+                      orderId: { stringValue: orderId },
+                      plan: { stringValue: plan },
+                      source: { stringValue: source },
+                      processedAt: { integerValue: String(Math.round(nowMs)) },
+                    },
+                  },
+                  currentDocument: { exists: false },
+                },
+                {
+                  update: {
+                    name: entDocPath(uid),
+                    fields: {
+                      uid: { stringValue: uid },
+                      plan: { stringValue: finalPlan },
+                      active: { booleanValue: true },
+                      expiresAt: finalExp == null ? { nullValue: null } : { integerValue: String(Math.round(finalExp)) },
+                      paidAt: { integerValue: String(Math.round(effectivePaidAt)) },
+                      updatedAt: { integerValue: String(Math.round(nowMs)) },
+                      paymentId: { stringValue: effectivePaymentId },
+                      orderId: { stringValue: effectiveOrderId },
+                      lastPaymentId: { stringValue: effectivePaymentId },
+                      source: { stringValue: effectiveSource },
+                      processedPaymentIds: { arrayValue: { values: processed.slice(-50).map((id) => ({ stringValue: id })) } },
+                    },
+                  },
+                  currentDocument: updateTime ? { updateTime } : { exists: false },
+                },
+              ],
+            }),
+          });
+          if (commitRes.ok) {
+            return { entitlement: { uid, plan: finalPlan, active: true, expiresAt: finalExp, paidAt: effectivePaidAt, updatedAt: nowMs, paymentId: effectivePaymentId, orderId: effectiveOrderId, source: effectiveSource }, alreadyProcessed: false, persisted: true };
+          }
+          if ((commitRes.status === 409 || commitRes.status === 412 || commitRes.status === 400) && attempt < 2) continue;
+          throw new Error('Firestore entitlement write failed');
         }
-        const prevPlan = curFields?.plan?.stringValue;
-        const prevActive = curFields?.active ? Boolean(curFields.active.booleanValue) : true;
-        const prevExp = curFields?.expiresAt?.integerValue != null ? Number(curFields.expiresAt.integerValue) : 0;
-        const finalPlan = prevPlan === 'lifetime' && prevActive ? 'lifetime' : plan;
-        const finalExp = finalPlan === 'lifetime' ? null : Math.max(nowMs, prevPlan === 'pass_30d' && prevActive ? prevExp : 0) + PLAN_AMOUNTS.pass_30d.durationMs!;
-        if (paymentId) processed.push(paymentId);
-        const wRes = await fetch(docUrl, {
-          method: 'PATCH',
-          headers: { Authorization: `Bearer ${saToken}`, 'Content-Type': 'application/json' },
-          signal: createVercelAbortSignal(8000),
-          body: JSON.stringify({
-            fields: {
-              uid: { stringValue: uid },
-              plan: { stringValue: finalPlan },
-              active: { booleanValue: true },
-              expiresAt: finalExp == null ? { nullValue: null } : { integerValue: String(Math.round(finalExp)) },
-              paidAt: { integerValue: String(Math.round(nowMs)) },
-              updatedAt: { integerValue: String(Math.round(nowMs)) },
-              paymentId: { stringValue: paymentId },
-              orderId: { stringValue: orderId },
-              lastPaymentId: { stringValue: paymentId },
-              source: { stringValue: source },
-              processedPaymentIds: { arrayValue: { values: processed.slice(-50).map((id) => ({ stringValue: id })) } },
-            },
-          }),
-        });
-        if (!wRes.ok) throw new Error('Firestore entitlement write failed');
-        return { entitlement: { uid, plan: finalPlan, active: true, expiresAt: finalExp, paidAt: nowMs, updatedAt: nowMs, paymentId, orderId, source }, alreadyProcessed: false, persisted: true };
+        throw new Error('Concurrent entitlement update conflict');
+      };
+
+      const revokeEntitlement = async (uid: string, paymentId: string, reason: string) => {
+        if (!fbAdminReady) throw Object.assign(new Error('Firebase Service Account required'), { statusCode: 503 });
+        const saToken = await getSaToken();
+        const docUrl = `${fsDocsBase()}/entitlements/${encodeURIComponent(uid)}`;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const curRes = await fetch(docUrl, { headers: { Authorization: `Bearer ${saToken}` }, signal: createVercelAbortSignal(8000) });
+          if (curRes.status === 404) return { revoked: false, reason: 'not_found' };
+          if (!curRes.ok) throw new Error('Firestore read failed');
+          const curJson: any = await curRes.json();
+          const f = curJson?.fields;
+          if (!f || (f.active && !f.active.booleanValue)) return { revoked: false, reason: 'already_revoked' };
+          if (f.paymentId?.stringValue !== paymentId && f.lastPaymentId?.stringValue !== paymentId) {
+            return { revoked: false, reason: 'not_active_payment' };
+          }
+          const nowMs = Date.now();
+          const commitRes = await fetch(`${fsDocsBase()}:commit`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${saToken}`, 'Content-Type': 'application/json' },
+            signal: createVercelAbortSignal(10000),
+            body: JSON.stringify({
+              writes: [{
+                update: {
+                  name: entDocPath(uid),
+                  fields: { ...f, active: { booleanValue: false }, updatedAt: { integerValue: String(nowMs) }, revokedAt: { integerValue: String(nowMs) }, source: { stringValue: reason } },
+                },
+                currentDocument: typeof curJson?.updateTime === 'string' ? { updateTime: curJson.updateTime } : { exists: true },
+              }],
+            }),
+          });
+          if (commitRes.ok) return { revoked: true, uid, paymentId };
+          if ((commitRes.status === 409 || commitRes.status === 412) && attempt < 2) continue;
+          throw new Error('Firestore revocation failed');
+        }
+        throw new Error('Concurrent revocation conflict');
       };
 
       if (req.method === 'GET' && pathname === '/api/payments/status') {
+        if (!fbProjectId) return sendJson(res, 503, { error: 'Firebase project not configured.' });
         const user = await verifyFbBearer();
         if (!user) return sendJson(res, 401, { error: 'Authentication required.' });
         if (!fbAdminReady) return sendJson(res, 200, { entitlement: { plan: 'none', active: false }, persisted: false });
         const saToken = await getSaToken();
-        const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(fbProjectId)}/databases/${encodeURIComponent(fbDbId)}/documents/entitlements/${encodeURIComponent(user.uid)}`;
+        const docUrl = `${fsDocsBase()}/entitlements/${encodeURIComponent(user.uid)}`;
         const snapRes = await fetch(docUrl, { headers: { Authorization: `Bearer ${saToken}` }, signal: createVercelAbortSignal(8000) });
         if (snapRes.status === 404) return sendJson(res, 200, { entitlement: { plan: 'none', active: false } });
+        if (!snapRes.ok) return sendJson(res, 500, { error: 'Unable to fetch pass status.' });
         const f = ((await snapRes.json()) as any)?.fields || {};
-        return sendJson(res, 200, { entitlement: { uid: user.uid, plan: f.plan?.stringValue || 'none', active: f.active ? Boolean(f.active.booleanValue) : true, expiresAt: f.expiresAt?.integerValue != null ? Number(f.expiresAt.integerValue) : null } });
+        return sendJson(res, 200, { entitlement: parseEntFields(user.uid, f) });
       }
 
       if (req.method === 'POST' && (pathname === '/api/payments/create-order' || pathname === '/api/create-order')) {
-        if (!rzpKeyId || !rzpKeySecret) return sendJson(res, 503, { error: 'Razorpay credentials are not configured.' });
+        if (!rzpKeyId || !rzpKeySecret || !fbProjectId) return sendJson(res, 503, { error: 'Payment server is not configured.' });
         const user = await verifyFbBearer();
         if (!user) return sendJson(res, 401, { error: 'Please sign in with Google first.' });
         const body = await readJsonBody(req);
@@ -1516,7 +1652,7 @@ export default async function handler(
       }
 
       if (req.method === 'POST' && (pathname === '/api/payments/verify' || pathname === '/api/verify-payment')) {
-        if (!rzpKeyId || !rzpKeySecret) return sendJson(res, 503, { error: 'Razorpay credentials are not configured.' });
+        if (!rzpKeyId || !rzpKeySecret || !fbProjectId) return sendJson(res, 503, { error: 'Payment server is not configured.' });
         const user = await verifyFbBearer();
         if (!user) return sendJson(res, 401, { error: 'Authentication required.' });
         const body = await readJsonBody(req);
@@ -1524,6 +1660,7 @@ export default async function handler(
         const paymentId = typeof body.razorpay_payment_id === 'string' ? body.razorpay_payment_id.trim() : '';
         const sig = typeof body.razorpay_signature === 'string' ? body.razorpay_signature.trim() : '';
         if (!orderId || !paymentId || !sig) return sendJson(res, 400, { error: 'Missing payment verification fields.' });
+        if (!isValidOrderId(orderId) || !isValidPaymentId(paymentId)) return sendJson(res, 400, { error: 'Invalid order or payment identifier.' });
         if (!verifyHmacHex(rzpKeySecret, `${orderId}|${paymentId}`, sig)) return sendJson(res, 400, { error: 'Invalid payment signature.' });
         const rzp = new Razorpay({ key_id: rzpKeyId, key_secret: rzpKeySecret });
         const [order, payment]: any[] = await Promise.all([rzp.orders.fetch(orderId), rzp.payments.fetch(paymentId)]);
@@ -1531,11 +1668,17 @@ export default async function handler(
         const planCfg = PLAN_AMOUNTS[notes.plan];
         if (!planCfg) return sendJson(res, 400, { error: 'Order is missing a valid pass plan.' });
         if (notes.uid !== user.uid) return sendJson(res, 403, { error: 'This payment belongs to a different account.' });
+        if (
+          (order?.currency != null && order.currency !== 'INR') ||
+          (order?.amount != null && Number(order.amount) !== planCfg.amountPaise)
+        ) {
+          return sendJson(res, 400, { error: 'Order amount mismatch.' });
+        }
         if (payment?.order_id !== orderId || payment?.currency !== 'INR' || Number(payment?.amount) !== planCfg.amountPaise) {
           return sendJson(res, 400, { error: 'Payment amount or order mismatch.' });
         }
-        if (payment?.status !== 'captured' && payment?.status !== 'authorized') {
-          return sendJson(res, 400, { error: `Payment not completed (status: ${payment?.status}).` });
+        if (payment?.status !== 'captured') {
+          return sendJson(res, 400, { error: `Payment not captured yet (status: ${payment?.status || 'unknown'}).` });
         }
         const granted = await writeEntitlement(user.uid, notes.plan, paymentId, orderId, 'razorpay_verify');
         return sendJson(res, 200, { ok: true, ...granted });
@@ -1543,33 +1686,88 @@ export default async function handler(
 
       if (req.method === 'POST' && pathname === '/api/payments/webhook') {
         if (!rzpWebhookSecret) return sendJson(res, 503, { error: 'Webhook secret not configured.' });
-        const rawBody = typeof (req as any).rawBody === 'string'
-          ? (req as any).rawBody
-          : typeof (req as any).body === 'string'
-            ? (req as any).body
-            : await new Promise<string>((resolve, reject) => {
-                const chunks: Buffer[] = [];
-                req.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
-                req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-                req.on('error', reject);
+        let rawBody: string;
+        if (typeof (req as any).rawBody === 'string') {
+          rawBody = (req as any).rawBody;
+        } else if (typeof (req as any).body === 'string') {
+          rawBody = (req as any).body;
+        } else if (Buffer.isBuffer((req as any).body)) {
+          rawBody = (req as any).body.toString('utf8');
+        } else if ((req as any).body && typeof (req as any).body === 'object') {
+          return sendJson(res, 400, { error: 'Raw webhook body unavailable for HMAC verification.' });
+        } else {
+          let totalBytes = 0;
+          try {
+            rawBody = await new Promise<string>((resolve, reject) => {
+              const chunks: Buffer[] = [];
+              req.on('data', (c) => {
+                const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+                totalBytes += buf.length;
+                if (totalBytes > MAX_JSON_BODY_BYTES) {
+                  reject(Object.assign(new Error('Payload too large'), { statusCode: 413 }));
+                  req.destroy();
+                  return;
+                }
+                chunks.push(buf);
               });
+              req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+              req.on('error', reject);
+            });
+          } catch (streamErr: any) {
+            if (streamErr?.statusCode === 413) return sendJson(res, 413, { error: 'Webhook payload too large.' });
+            return sendJson(res, 400, { error: 'Could not read webhook payload.' });
+          }
+        }
         const sig = String(req.headers['x-razorpay-signature'] || '');
         if (!verifyHmacHex(rzpWebhookSecret, rawBody, sig)) return sendJson(res, 400, { error: 'Invalid webhook signature.' });
-        const event = JSON.parse(rawBody);
-        if (event.event !== 'order.paid' && event.event !== 'payment.captured') {
-          return sendJson(res, 200, { ok: true, ignored: true, event: event.event });
+        let event: any;
+        try {
+          event = JSON.parse(rawBody);
+        } catch {
+          return sendJson(res, 400, { error: 'Invalid webhook JSON.' });
+        }
+        const eventName = String(event?.event || '');
+        if (eventName === 'payment.refunded' || eventName === 'refund.processed') {
+          const ent = event?.payload?.payment?.entity || event?.payload?.refund?.entity || {};
+          const paymentId = typeof ent.payment_id === 'string' ? ent.payment_id : typeof ent.id === 'string' ? ent.id : '';
+          const orderId = typeof ent.order_id === 'string' ? ent.order_id : '';
+          let uid = '';
+          if (isValidOrderId(orderId) && rzpKeyId && rzpKeySecret) {
+            const order: any = await new Razorpay({ key_id: rzpKeyId, key_secret: rzpKeySecret }).orders.fetch(orderId);
+            uid = typeof order?.notes?.uid === 'string' ? order.notes.uid.trim() : '';
+          }
+          if (!isValidUid(uid) || !isValidPaymentId(paymentId)) {
+            return sendJson(res, 200, { ok: true, ignored: true, reason: 'missing_metadata' });
+          }
+          const revoked = await revokeEntitlement(uid, paymentId, `razorpay_${eventName}`);
+          return sendJson(res, 200, { ok: true, ...revoked });
+        }
+        if (eventName !== 'order.paid' && eventName !== 'payment.captured') {
+          return sendJson(res, 200, { ok: true, ignored: true, event: eventName });
         }
         const payment = event?.payload?.payment?.entity || {};
-        let order = event?.payload?.order?.entity || null;
-        const orderId = payment.order_id || order?.id || '';
-        const paymentId = payment.id || '';
-        if ((!order || !order.notes?.uid) && orderId && rzpKeyId && rzpKeySecret) {
-          const rzp = new Razorpay({ key_id: rzpKeyId, key_secret: rzpKeySecret });
-          order = await rzp.orders.fetch(orderId);
+        const eventOrder = event?.payload?.order?.entity || null;
+        const orderId = typeof payment.order_id === 'string' && payment.order_id ? payment.order_id : typeof eventOrder?.id === 'string' ? eventOrder.id : '';
+        const paymentId = typeof payment.id === 'string' ? payment.id : '';
+        if (!isValidOrderId(orderId) || !isValidPaymentId(paymentId)) {
+          return sendJson(res, 400, { error: 'Webhook missing valid order or payment identifier.' });
         }
-        const notes = order?.notes || payment.notes || {};
+        if (eventOrder?.id && payment.order_id && payment.order_id !== eventOrder.id) {
+          return sendJson(res, 400, { error: 'Webhook order/payment mismatch.' });
+        }
+        if (payment.status !== 'captured') {
+          return sendJson(res, 200, { ok: true, ignored: true, reason: 'payment_not_captured' });
+        }
+        let order = eventOrder;
+        if (rzpKeyId && rzpKeySecret) {
+          order = await new Razorpay({ key_id: rzpKeyId, key_secret: rzpKeySecret }).orders.fetch(orderId);
+        }
+        if (eventName === 'order.paid' && order?.status && order.status !== 'paid') {
+          return sendJson(res, 200, { ok: true, ignored: true, reason: 'order_not_paid' });
+        }
+        const notes = order?.notes || {};
         const planCfg = PLAN_AMOUNTS[notes.plan];
-        if (!notes.uid || !planCfg || payment.currency !== 'INR' || Number(payment.amount) !== planCfg.amountPaise) {
+        if (!isValidUid(notes.uid) || !planCfg || payment.currency !== 'INR' || Number(payment.amount) !== planCfg.amountPaise) {
           return sendJson(res, 400, { error: 'Webhook metadata or amount mismatch.' });
         }
         const granted = await writeEntitlement(String(notes.uid), String(notes.plan), paymentId, orderId, 'razorpay_webhook');
@@ -1627,7 +1825,8 @@ export default async function handler(
       const isNativeCapacitor =
         Boolean(configuredNativeSecret) &&
         !hasBrowserOriginHeaders &&
-        providedNativeSecret === configuredNativeSecret;
+        providedNativeSecret.length === configuredNativeSecret.length &&
+        crypto.timingSafeEqual(Buffer.from(providedNativeSecret, 'utf8'), Buffer.from(configuredNativeSecret, 'utf8'));
 
       if (!code) {
         return sendJson(res, 400, { error: 'Missing or invalid authorization code' });
@@ -1694,12 +1893,13 @@ export default async function handler(
         });
       }
 
+      const hasBrowserOriginHeaders = Boolean(req.headers.origin || req.headers.referer);
       const cookieHeader = typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined;
       const cookies = parseCookies(cookieHeader);
       const cookieRefreshToken = cookies[REFRESH_COOKIE_NAME]
         ? openRefreshToken(cookies[REFRESH_COOKIE_NAME], getCookieSecretMaterial(activeClient))
         : null;
-      const effectiveRefreshToken = cookieRefreshToken || bodyRefreshToken;
+      const effectiveRefreshToken = cookieRefreshToken || (!hasBrowserOriginHeaders ? bodyRefreshToken : '');
 
       if (!effectiveRefreshToken) {
         return sendJson(res, 401, { error: 'Missing or expired Google session cookie' });

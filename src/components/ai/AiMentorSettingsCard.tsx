@@ -159,7 +159,7 @@ export function AiMentorSettingsCard() {
                 Gemini AI Mentor &amp; Floating Chatbot
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-                Connect your own Gemini API key to synthesize all 80+ offline telemetry metrics into daily David Goggins coaching and open the draggable AI Mentor chatbot.
+                Connect your own Gemini API key to turn your 80+ offline study stats into daily David Goggins coaching and open the draggable AI Mentor chatbot.
               </p>
               <div className="flex items-center flex-wrap gap-x-2 gap-y-1 mt-1.5 text-xs text-slate-500 dark:text-slate-400">
                 <span className={hasSavedKey && enabled ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-slate-600 dark:text-slate-300 font-medium'}>

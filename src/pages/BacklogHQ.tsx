@@ -90,8 +90,8 @@ import { PASS_PLANS } from '@/lib/billing/entitlement';
 
 export default function BacklogHQ() {
   const { maxRoadmapDays, entitlement, openPassModal } = useEntitlement();
-  const effectiveMaxRoadmapDays = Math.max(1, maxRoadmapDays || 30);
-  const isTrialCapped = entitlement.plan === 'pass_30d' && effectiveMaxRoadmapDays <= 30;
+  const isTrialCapped = entitlement.plan === 'pass_30d';
+  const effectiveMaxRoadmapDays = isTrialCapped ? Math.min(30, Math.max(1, maxRoadmapDays || 30)) : Math.max(1, maxRoadmapDays || 730);
   const {
     backlogPlan,
     setBacklogPlan,
@@ -428,108 +428,11 @@ export default function BacklogHQ() {
     return addDaysToDate(todayStr, 75);
   });
 
-  const handleQuickCreatePlan = (preset: '60day' | '90day' | 'custom', customDeadlineDate?: string) => {
-    let days = 60;
-    let deadline = '';
-    let targetDailyMinutes = 240;
-    let buffer = 3;
-
-    if (preset === 'custom') {
-      deadline = customDeadlineDate || customTargetDate;
-      const todayTime = new Date(todayStr).getTime();
-      const targetTime = deadline ? new Date(deadline).getTime() : NaN;
-      days = Number.isFinite(targetTime)
-        ? Math.max(14, Math.round((targetTime - todayTime) / (1000 * 3600 * 24)))
-        : 75;
-      if (!Number.isFinite(targetTime)) {
-        deadline = addDaysToDate(todayStr, days);
-      }
-      buffer = Math.min(10, Math.max(2, Math.round(days * 0.06)));
-      targetDailyMinutes = Math.min(360, Math.max(120, Math.round((280 * 60) / days)));
-    } else if (preset === '90day') {
-      days = 90;
-      targetDailyMinutes = 210;
-      buffer = 5;
-      deadline = addDaysToDate(todayStr, days);
-    } else {
-      days = 60;
-      targetDailyMinutes = 240;
-      buffer = 3;
-      deadline = addDaysToDate(todayStr, days);
-    }
-
-    const targetDailyLectures = 2;
-
-    const newSettings: BacklogPlanSettings = {
-      startDate: todayStr,
-      deadlineDate: deadline,
-      capacityMode: 'hours',
-      targetDailyMinutes,
-      targetDailyLectures,
-      revisionEnabled: true,
-      revisionAfterEveryNLectures: 6,
-      revisionDurationMinutes: 60,
-      testEnabled: true,
-      testAfterChapterCompletion: true,
-      testDurationMinutes: 90,
-      bufferDays: buffer,
-      studyBlockStart: "06:00",
-      studyBlockEnd: "22:00"
-    };
-
-    const newSubjects = DEFAULT_SUBJECTS;
-    const metrics = calculateMetrics(newSubjects, newSettings, undefined, effectiveMaxRoadmapDays);
-    const newPlan: BacklogPlan = {
-      id: `plan_${Date.now()}`,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      subjects: newSubjects,
-      settings: newSettings,
-      metrics
-    };
-
-    const roadmap = generateRoadmap(newPlan, undefined, effectiveMaxRoadmapDays);
-    newPlan.roadmap = roadmap;
-    if (!canApplyRoadmap(newPlan)) {
-      if (isTrialCapped && newPlan.metrics?.unscheduledReason === 'HORIZON') {
-        openPassModal(`Your workload exceeds the 30-day Trial roadmap cap. Reduce chapters or unlock the ₹${PASS_PLANS.lifetime.amountInr} Lifetime Pass for full roadmaps.`);
-      } else {
-        window.alert("Not all tasks fit. Increase the study block or adjust the workload before applying this plan.");
-      }
-      return;
-    }
-
-    const newTodos = generateTodosFromRoadmap(roadmap, newPlan.id);
-    if (newTodos.length === 0) {
-      showSyncStatus('Add at least one chapter with lectures before launching a roadmap.', 'error');
-      return;
-    }
-    if (backlogPlan && !window.confirm("Replace this plan’s unfinished tasks? Completed work and existing Calendar events will be kept.")) return;
-    setBacklogPlan(newPlan);
-    const liveTodos = todosRef.current;
-    const tasksToClear = liveTodos.filter(t => !t.isDeleted && !t.completed && t.isBacklogTask && backlogPlan?.id && t.backlogPlanId === backlogPlan.id);
-    const nowMs = Date.now();
-    const tombstonedIds = new Set(tasksToClear.map((t) => String(t.id)));
-    const preserved = liveTodos.filter((t) => !t.isDeleted && !tombstonedIds.has(String(t.id)));
-    const existingTombstones = liveTodos.filter((t) => t.isDeleted);
-    const newTombstones = tasksToClear.map((t) => ({
-      ...t,
-      isDeleted: true,
-      deletedAt: nowMs,
-      updatedAt: nowMs,
-    }));
-    const updatedTodos = [...preserved, ...newTodos, ...existingTombstones, ...newTombstones];
-    const { finalPendingTasks } = prunePendingTasksForRoadmap(
-      pendingTasksRef.current, backlogPlan?.id || "", nowMs, true
-    );
-    setTodos(updatedTodos);
-    setPendingTasks(finalPendingTasks);
-
-    try {
-      localStorage.setItem(getActiveBacklogPlanKey(), JSON.stringify(newPlan));
-    } catch (e) {}
-
-    saveStateToCloudNow({ backlogPlan: newPlan, todos: updatedTodos, pendingTasks: finalPendingTasks });
+  const handleQuickCreatePlan = (_preset: '60day' | '90day' | 'custom', _customDeadlineDate?: string) => {
+    // DEFAULT_SUBJECTS start with 0 selected lectures so committing them directly always creates an EMPTY plan.
+    // Launch the guided wizard so students pick their real pending chapters & lectures within their plan horizon.
+    showSyncStatus('Select your pending chapters and lectures in the wizard to generate your roadmap.', 'success');
+    setShowWizard(true);
   };
 
   // Today's Backlog Tasks from context
@@ -675,6 +578,7 @@ export default function BacklogHQ() {
       ...backlogPlan,
       updatedAt: new Date().toISOString(),
       subjects: updatedSubjects,
+      originalSubjects: updatedSubjects,
       metrics: newMetrics
     };
 
@@ -704,7 +608,7 @@ export default function BacklogHQ() {
       newRoadmap,
       updatedPlan.id,
       todosRef.current,
-      { todayStr, nowMs, removeObsolete: true }
+      { todayStr, nowMs, removeObsolete: true, studyBlockStart: updatedPlan.settings.studyBlockStart }
     );
     const { finalPendingTasks } = prunePendingTasksForRoadmap(
       pendingTasksRef.current, updatedPlan.id, nowMs, false
@@ -1641,12 +1545,9 @@ export default function BacklogHQ() {
                                 (todo) =>
                                   !todo.isDeleted &&
                                   todo.isBacklogTask &&
-                                  (!backlogPlan || !todo.backlogPlanId || todo.backlogPlanId === backlogPlan.id) &&
+                                  (!backlogPlan || todo.backlogPlanId === backlogPlan.id) &&
                                   (String(todo.id) === String(t.id) ||
-                                    getTaskSignature(todo) === targetSig ||
-                                    (todo.text &&
-                                      todo.text.trim().toLowerCase() === t.title.trim().toLowerCase() &&
-                                      todo.dateScheduled === day.date))
+                                    getTaskSignature(todo) === targetSig)
                               );
                               const isCompleted = Boolean(matchingTodo?.completed);
 

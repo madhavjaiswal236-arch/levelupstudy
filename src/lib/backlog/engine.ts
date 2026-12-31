@@ -59,10 +59,10 @@ export function addDaysToDate(dateStr: string, daysToAdd: number): string {
     }
     return dateStr;
   }
-  const date = new Date(y, m - 1, d + daysToAdd);
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
+  const date = new Date(Date.UTC(y, m - 1, d + daysToAdd, 12, 0, 0));
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(date.getUTCDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
 }
 
@@ -124,7 +124,9 @@ export function calculateMetrics(
   const buffer = Math.min(calendarDays - 1, Math.max(0, Math.floor(finiteOr(settings.bufferDays, 0))));
   const availableStudyDays = Math.max(1, calendarDays - buffer);
   const projectedCompletionDate = packed.days.at(-1)?.date || settings.startDate;
-  const slack = (Date.parse(settings.deadlineDate + 'T12:00:00Z') - Date.parse(projectedCompletionDate + 'T12:00:00Z')) / 86400000;
+  const cleanDeadline = settings.deadlineDate.includes('T') ? settings.deadlineDate.split('T')[0] : settings.deadlineDate;
+  const cleanProjected = projectedCompletionDate.includes('T') ? projectedCompletionDate.split('T')[0] : projectedCompletionDate;
+  const slack = (Date.parse(cleanDeadline + 'T12:00:00Z') - Date.parse(cleanProjected + 'T12:00:00Z')) / 86400000;
   const bufferDaysRemaining = finiteOr(slack, 0);
   const ratio = packed.days.length / availableStudyDays;
   let feasibilityStatus: FeasibilityStatus;
@@ -399,8 +401,19 @@ export function packRoadmap(
   }
   while (days.length && !days.at(-1)!.tasks.length) days.pop();
   const unscheduled = subjectQueues.flatMap(queue => queue.tasks);
+  // Detect if the remaining head item exceeds capacity on every day even when horizon < 7 days
+  const hasOversizedHeadItem = (() => {
+    const heads = subjectQueues.filter(q => q.tasks.length > 0).map(q => q.tasks[0].durationMinutes);
+    if (!heads.length) return false;
+    const smallestHead = Math.min(...heads);
+    let maxWeeklyCap = 0;
+    for (let i = 0; i < 7; i++) {
+      maxWeeklyCap = Math.max(maxWeeklyCap, dayCapacity(settings, addDaysToDate(settings.startDate, i)));
+    }
+    return smallestHead > Math.min(maxWeeklyCap, windowMinutes);
+  })();
   const reason: BacklogPlanMetrics['unscheduledReason'] = overInputLimit ? 'INPUT_LIMIT'
-    : unscheduled.length ? (emptyDays === 7 ? 'CAPACITY' : 'HORIZON') : undefined;
+    : unscheduled.length ? (emptyDays === 7 || hasOversizedHeadItem ? 'CAPACITY' : 'HORIZON') : undefined;
   return { days, unscheduled, reason, spareMinutes };
 }
 
@@ -486,14 +499,15 @@ export function simulatePlan(
   overrides: {
     targetDailyMinutes?: number;
     deadlineDate?: string;
-  }
+  },
+  maxHorizonDays: number = MAX_PLAN_HORIZON_DAYS
 ) {
   const tempSettings: BacklogPlanSettings = {
     ...plan.settings,
     ...overrides
   };
 
-  const metrics = calculateMetrics(plan.subjects, tempSettings);
+  const metrics = calculateMetrics(plan.subjects, tempSettings, undefined, maxHorizonDays);
   return {
     metrics,
     daysSaved: plan.metrics.calendarDays - metrics.calendarDays,
@@ -625,17 +639,19 @@ export function reconstructPlanFromTodos(todos: Todo[]): BacklogPlan | null {
   const diffDays = calculateDateDiffDays(startDate, deadlineDate);
   const targetDailyMinutes = Math.min(600, Math.max(60, Math.round(totalMinutes / Math.max(1, diffDays))));
 
+  const anyHasRevision = backlogTasks.some(t => t.backlogTaskType === 'revision' || t.type === 'Revision');
+  const anyHasTest = backlogTasks.some(t => t.backlogTaskType === 'test' || t.type === 'Test');
   const settings: BacklogPlanSettings = {
     startDate,
     deadlineDate,
     capacityMode: 'hours',
     targetDailyMinutes,
     targetDailyLectures: Math.max(1, Math.round(targetDailyMinutes / 105)),
-    revisionEnabled: true,
+    revisionEnabled: anyHasRevision,
     revisionAfterEveryNLectures: 6,
     revisionDurationMinutes: 45,
-    testEnabled: true,
-    testAfterChapterCompletion: true,
+    testEnabled: anyHasTest,
+    testAfterChapterCompletion: anyHasTest,
     testDurationMinutes: 90,
     bufferDays: Math.max(1, Math.round(diffDays * 0.1))
   };

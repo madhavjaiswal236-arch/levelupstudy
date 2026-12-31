@@ -848,10 +848,11 @@ function normalizeParsedLocalState(parsed: any) {
   let loadedHoursToday = parsed.hoursStudiedToday || 0;
   let loadedStreak = parsed.streakDays || 0;
 
-  if (effectiveLastStudyDate && effectiveLastStudyDate < todayKey) {
+  const normalizedLastStudyDate = getStandardDateKey(effectiveLastStudyDate);
+  if (normalizedLastStudyDate && normalizedLastStudyDate < todayKey) {
     const { updatedHistory } = reconcilePerDayHistory(
       loadedHistory,
-      effectiveLastStudyDate,
+      normalizedLastStudyDate,
       todayKey,
       loadedXpToday,
       loadedHoursToday
@@ -1227,26 +1228,26 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
   const [appStartDate, setAppStartDateState] = useState<string>(boot.state.appStartDate);
 
   const setAppStartDate = useCallback((val: string | ((prev: string) => string)) => {
-    setAppStartDateState((prev) => {
-      const nextVal = typeof val === "function" ? val(prev) : val;
-      const key = getStandardDateKey(nextVal) || nextVal;
-      try {
-        if (typeof window !== "undefined") {
-          localStorage.setItem(getActiveAppStartDateKey(), key);
-          const raw = localStorage.getItem(getScopedStorageKeys(activeUidRef.current).primary);
-          if (raw) {
-            try {
-              const p = JSON.parse(raw);
-              p.appStartDate = key;
-              safePersistLocalState(p, undefined, { uid: activeUidRef.current });
-            } catch (err) {}
-          }
+    const prev = latestStateRef.current.appStartDate || "";
+    const nextVal = typeof val === "function" ? val(prev) : val;
+    const key = getStandardDateKey(nextVal) || nextVal;
+    setAppStartDateState(key);
+    latestStateRef.current = { ...latestStateRef.current, appStartDate: key };
+    try {
+      if (typeof window !== "undefined") {
+        localStorage.setItem(getActiveAppStartDateKey(), key);
+        const raw = localStorage.getItem(getScopedStorageKeys(activeUidRef.current).primary);
+        if (raw) {
+          try {
+            const p = JSON.parse(raw);
+            p.appStartDate = key;
+            safePersistLocalState(p, undefined, { uid: activeUidRef.current });
+          } catch (err) {}
         }
-      } catch (e) {}
-      queueMicrotask(() => {
-        saveStateToCloudNowRef.current?.({ appStartDate: key });
-      });
-      return key;
+      }
+    } catch (e) {}
+    queueMicrotask(() => {
+      saveStateToCloudNowRef.current?.({ appStartDate: key });
     });
   }, []);
   const [activeBoost, setActiveBoost] = useState<{
@@ -1701,8 +1702,13 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
     }
   }, []);
 
+  const hasMountedSaveEffectRef = useRef(false);
   useEffect(() => {
     if (!isLoaded || isStorageCorruptedRef.current || isResettingRef.current) return;
+    if (!hasMountedSaveEffectRef.current) {
+      hasMountedSaveEffectRef.current = true;
+      return;
+    }
 
     const now = Date.now();
     const cameFromRemote = isRemoteSyncingRef.current;
@@ -2065,7 +2071,11 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
       return;
     }
 
-    const unsubscribe = subscribeToCloudUserData(firebaseUser.uid, (cloudData, metadata) => {
+    const expectedUid = firebaseUser.uid;
+    let cancelled = false;
+    const unsubscribe = subscribeToCloudUserData(expectedUid, (cloudData, metadata) => {
+      if (cancelled || activeUidRef.current !== expectedUid) return;
+      if (auth.currentUser?.uid && auth.currentUser.uid !== expectedUid) return;
       if (metadata?.hasPendingWrites) {
         return;
       }
@@ -2091,7 +2101,7 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
       if (mergedJson !== lastSavedLocalJsonRef.current) {
         beginRemoteSyncApply();
         applyStateSnapshot(mergedState);
-        const persisted = safePersistLocalState(mergedState, mergedJson);
+        const persisted = safePersistLocalState(mergedState, mergedJson, { uid: expectedUid });
         if (persisted) lastSavedLocalJsonRef.current = persisted;
       }
 
@@ -2102,12 +2112,13 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
         lastSyncTimestampRef.current = mergedState.lastSyncTimestamp;
       }
 
-      if (needsCloudUpload && firebaseUser?.uid && hasSyncEvidence(mergedState)) {
-        saveUserDataToCloud(firebaseUser.uid, mergedState, true).catch(() => {});
+      if (needsCloudUpload && hasSyncEvidence(mergedState) && activeUidRef.current === expectedUid) {
+        saveUserDataToCloud(expectedUid, mergedState, true).catch(() => {});
       }
     });
 
     return () => {
+      cancelled = true;
       if (typeof unsubscribe === "function") {
         unsubscribe();
       }
@@ -2157,7 +2168,7 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
     };
     latestStateRef.current = stateToSave;
     const jsonString = JSON.stringify(stateToSave);
-    const persisted = safePersistLocalState(stateToSave, jsonString, { immediateBackup: true });
+    const persisted = safePersistLocalState(stateToSave, jsonString, { uid: activeUidRef.current, immediateBackup: true });
     if (persisted) {
       lastSavedLocalJsonRef.current = persisted;
     }
@@ -2288,20 +2299,15 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
         if (subList) {
           const chapIndex = subList.findIndex(
             (c: any) =>
-              c.name.toLowerCase() === targetTask.chapter!.toLowerCase() ||
-              c.name.toLowerCase().includes(targetTask.chapter!.toLowerCase()) ||
-              targetTask.chapter!.toLowerCase().includes(c.name.toLowerCase())
+              c.name.trim().toLowerCase() === targetTask.chapter!.trim().toLowerCase()
           );
           if (chapIndex !== -1) {
             const oldChap = subList[chapIndex];
             const newLastLec = Math.max(oldChap.lastLectureNumber || 0, targetTask.lectureNumber || 1);
-            const newLecCount = Math.max(oldChap.lectures || 0, newLastLec);
-
             const updatedSubject = [...subList];
             updatedSubject[chapIndex] = {
               ...oldChap,
               lastLectureNumber: newLastLec,
-              lectures: newLecCount,
             };
 
             const nextSyllabus = { ...prevSyllabus, [subjectKey]: updatedSubject };
@@ -2326,8 +2332,13 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
     }
   }, [saveStateToCloudNow]);
 
-  // Check and update streak on load or when logging session
-  const updateStreak = useCallback((overrideSleep?: number, overrideScreen?: number) => {
+  // Check and update streak on load or when logging session.
+  // Returns true only when crossing from a previous logical day into today.
+  const updateStreak = useCallback((overrideSleep?: number, overrideScreen?: number): boolean => {
+    const parseLocalNoon = (raw: string): Date => {
+      const clean = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T12:00:00` : raw;
+      return new Date(clean);
+    };
     const todayObj = getLogicalDate();
     const today = getStandardDateKey(todayObj);
 
@@ -2340,18 +2351,18 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
         setLifeMetrics((prev) => {
           const dayNum = yesterdayObj.getDate();
           return prev.map((m) =>
-            (m.day === dayNum || m.date === yesterdayDateKey)
+            (m.date ? isSameLogicalDay(m.date, yesterdayDateKey) : m.day === dayNum)
               ? { ...m, sleep: overrideSleep ?? m.sleep, screenTime: overrideScreen ?? m.screenTime, date: yesterdayDateKey }
               : m,
           );
         });
       }
-      return;
+      return false;
     }
 
     const state = latestStateRef.current;
     if (lastStudyDateRef.current) {
-      const lastDate = new Date(lastStudyDateRef.current);
+      const lastDate = parseLocalNoon(lastStudyDateRef.current);
       const yesterday = getLogicalDate();
       yesterday.setDate(yesterday.getDate() - 1);
 
@@ -2607,12 +2618,25 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
       }
 
       setLoggedTasksToday([]);
-      // Keep tasks scheduled on other days, clear only those on the rolled-over day (or unscheduled ones)
+      // Tombstone rolled-over tasks from the previous day so Firestore sync does not resurrect them.
+      // Preserve tasks scheduled on other days AND brand-new unscheduled tasks created today.
+      const tombstoneTs = Date.now();
       setTodos((prev) =>
-        prev.filter((t) => {
-          if (!t.startTime) return false;
+        prev.map((t) => {
+          if (t.isDeleted) return t;
+          if (!t.startTime) {
+            const taskDayKey = t.dateScheduled
+              ? getStandardDateKey(t.dateScheduled)
+              : (t.updatedAt ? getStandardDateKey(new Date(t.updatedAt)) : "");
+            const shouldClearUnscheduled = !taskDayKey || taskDayKey !== today;
+            return shouldClearUnscheduled
+              ? { ...t, isDeleted: true, deletedAt: tombstoneTs, updatedAt: tombstoneTs }
+              : t;
+          }
           const taskDayStr = new Date(t.startTime).toDateString();
-          return taskDayStr !== lastDateStr;
+          return taskDayStr === lastDateStr
+            ? { ...t, isDeleted: true, deletedAt: tombstoneTs, updatedAt: tombstoneTs }
+            : t;
         }),
       );
       // -- END ROLLOVER LOGIC --
@@ -2630,10 +2654,10 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
 
     // Evaluate Boss Day logic
     if (state.lastBossDayDate !== today) {
-      const now = new Date(today).getTime();
+      const now = parseLocalNoon(today).getTime();
       const last7DaysEntries = (state.history || []).filter((h: PlayHistoryEntry) => {
         const daysDiff =
-          (now - new Date(h.date).getTime()) / (1000 * 3600 * 24);
+          (now - parseLocalNoon(h.date).getTime()) / (1000 * 3600 * 24);
         return daysDiff <= 7 && daysDiff > 0;
       });
 
@@ -2668,10 +2692,11 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
         setBossDayTargetXp(newTargetXp);
       }
     }
+    return true;
   }, []);
 
   const completeRollover = useCallback((sleepInput: number, screenTimeInput: number, feedback?: string) => {
-    updateStreak(sleepInput, screenTimeInput);
+    const didRollover = updateStreak(sleepInput, screenTimeInput);
 
     const yesterdayObj = getLogicalDate();
     yesterdayObj.setDate(yesterdayObj.getDate() - 1);
@@ -2680,10 +2705,12 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
 
     setLifeMetrics((prev) => {
       const dayNum = yesterdayObj.getDate();
-      const exists = prev.some((m) => m.day === dayNum || (m.date && m.date === yesterdayDateKey));
+      const isMatch = (m: LifeMetric) =>
+        m.date ? isSameLogicalDay(m.date, yesterdayDateKey) : m.day === dayNum;
+      const exists = prev.some(isMatch);
       if (exists) {
         return prev.map((m) =>
-          (m.day === dayNum || m.date === yesterdayDateKey)
+          isMatch(m)
             ? { ...m, sleep: sleepInput, screenTime: screenTimeInput, date: yesterdayDateKey }
             : m,
         );
@@ -2703,7 +2730,7 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
           screenTime: screenTimeInput,
           aiFeedback: feedback || updated[idx].aiFeedback || undefined,
         };
-      } else {
+      } else if (didRollover) {
         const state = latestStateRef.current;
         const yesterdayDateStr = getLocalDateString(yesterdayObj);
         const dayTodos = (state.todos || []).filter(
@@ -2735,7 +2762,9 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
     setLastSyncTimestamp(now);
     hasUnsavedLocalChangesRef.current = true;
     lastLocalMutationTimeRef.current = now;
-    pendingRolloverSaveRef.current = true;
+    if (didRollover) {
+      pendingRolloverSaveRef.current = true;
+    }
   }, [updateStreak]);
 
   const getStreakMultiplier = useCallback(() => {
@@ -3184,6 +3213,9 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
 
     try {
       const res = await fetchUserDataDirectlyFromFirestore(currentUid);
+      if (activeUidRef.current !== currentUid) {
+        return { success: false, message: "Account changed during sync. Please try again." };
+      }
       if (!res.success || !res.data) {
         return {
           success: false,
@@ -3193,20 +3225,24 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
 
       const cloudData = res.data;
       const currentLocal = getReliableLocalState();
-      const { mergedState } = reconcileState(currentLocal, cloudData);
+      const { mergedState, needsCloudUpload } = reconcileState(currentLocal, cloudData);
 
       beginRemoteSyncApply();
       applyStateSnapshot(mergedState);
 
       latestStateRef.current = mergedState;
       const jsonString = JSON.stringify(mergedState);
-      const persisted = safePersistLocalState(mergedState, jsonString, { immediateBackup: true });
+      const persisted = safePersistLocalState(mergedState, jsonString, { uid: currentUid, immediateBackup: true });
       if (persisted) {
         lastSavedLocalJsonRef.current = persisted;
       }
 
-      lastSavedCloudJsonRef.current = jsonString;
-      hasUnsavedLocalChangesRef.current = false;
+      if (needsCloudUpload && hasSyncEvidence(mergedState)) {
+        hasUnsavedLocalChangesRef.current = true;
+      } else {
+        lastSavedCloudJsonRef.current = jsonString;
+        hasUnsavedLocalChangesRef.current = false;
+      }
       setIsCloudSyncComplete(true);
 
       const tasksCount = (mergedState.todos || []).length;
@@ -3445,8 +3481,12 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
             localStorage.setItem(scopedKeys.scheduleProfile, JSON.stringify(mergedState.scheduleProfile));
           }
           if (mergedState.extendedSettings || data.extendedSettings || data.app_settings_extended) {
-            const extJson = JSON.stringify(mergedState.extendedSettings || data.extendedSettings || data.app_settings_extended);
+            const extObj = mergedState.extendedSettings || data.extendedSettings || data.app_settings_extended;
+            const extJson = JSON.stringify(extObj);
             localStorage.setItem(scopedKeys.extendedSettings, extJson);
+            if (extObj && typeof extObj.rolloverTime === "string") {
+              setCachedRolloverTime(extObj.rolloverTime);
+            }
           }
           if (mergedState.appStartDate || data.appStartDate) {
             localStorage.setItem(scopedKeys.appStartDate, mergedState.appStartDate || data.appStartDate);
@@ -3483,13 +3523,13 @@ function ProfileProvider({ children, user, hasToken: initialToken }: {
 
       latestStateRef.current = mergedState;
       const jsonString = JSON.stringify(mergedState);
-      const persisted = safePersistLocalState(mergedState, jsonString, { immediateBackup: true });
+      const persisted = safePersistLocalState(mergedState, jsonString, { uid: activeUidRef.current, immediateBackup: true });
       if (persisted) {
         lastSavedLocalJsonRef.current = persisted;
       }
 
       // If user is logged into Firebase with an active pass, push the cloned state to Firestore
-      if (firebaseUser?.uid && hasCloudSyncRef.current && hasSyncEvidence(mergedState)) {
+      if (firebaseUser?.uid && hasCloudSyncRef.current && isCloudSyncComplete && hasSyncEvidence(mergedState)) {
         hasUnsavedLocalChangesRef.current = true;
         saveUserDataToCloud(firebaseUser.uid, mergedState, true)
           .then((ok) => {

@@ -20,14 +20,33 @@ const ENTITLEMENT_CACHE_PREFIX = 'levelup:entitlement:';
 function readCachedEntitlement(uid: string): EntitlementRecord | null {
   try {
     if (typeof localStorage === 'undefined' || !uid) return null;
-    const raw = localStorage.getItem(`${ENTITLEMENT_CACHE_PREFIX}${uid}`);
+    const key = `${ENTITLEMENT_CACHE_PREFIX}${uid}`;
+    const raw = localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed || parsed.uid !== uid) return null;
-    return parseEntitlementRecord(parsed, uid);
+    if (!parsed || parsed.uid !== uid) {
+      localStorage.removeItem(key);
+      return null;
+    }
+    const record = parseEntitlementRecord(parsed, uid);
+    if (!record) {
+      localStorage.removeItem(key);
+      return null;
+    }
+    // Evict stale/expired offline-grace entries immediately
+    const graceCheck = evaluateEntitlement(record, Date.now(), { offlineGrace: true });
+    if (!graceCheck.isActive) {
+      localStorage.removeItem(key);
+      return null;
+    }
+    return record;
   } catch {
     return null;
   }
+}
+
+function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
 function writeCachedEntitlement(uid: string, record: EntitlementRecord | null): void {
@@ -112,18 +131,34 @@ export function EntitlementProvider({ children }: { children: React.ReactNode })
   const [busyPlan, setBusyPlan] = useState<PassPlanId | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [isUnpersistedUnlock, setIsUnpersistedUnlock] = useState(false);
   const activeUidRef = useRef<string | null>(auth.currentUser?.uid || null);
+  const unpersistedUnlockUidRef = useRef<string | null>(null);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
-      activeUidRef.current = nextUser?.uid || null;
+      const nextUid = nextUser?.uid || null;
+      const uidChanged = nextUid !== activeUidRef.current;
+      activeUidRef.current = nextUid;
       setUser(nextUser);
+      if (!uidChanged) return;
+
       setError(null);
       setSuccessMessage(null);
-      if (!nextUser) {
+      setPassModalOpen(false);
+      setPassModalReason(null);
+      unpersistedUnlockUidRef.current = null;
+      setIsUnpersistedUnlock(false);
+
+      if (!nextUid) {
         setRecord(null);
         setStatusOverride(null);
+      } else if (isBrowserOffline()) {
+        const cached = readCachedEntitlement(nextUid);
+        setRecord(cached);
+        setStatusOverride(cached ? 'offline_grace' : 'loading');
       } else {
+        setRecord(null);
         setStatusOverride('loading');
       }
     });
@@ -144,23 +179,49 @@ export function EntitlementProvider({ children }: { children: React.ReactNode })
         const parsed = snap.exists()
           ? parseEntitlementRecord(snap.data() as Record<string, unknown>, uid)
           : null;
-        const withVerified = parsed ? { ...parsed, verifiedAt: Date.now() } : null;
+        if (!parsed && unpersistedUnlockUidRef.current === uid) {
+          // Keep in-memory test-mode unlock active instead of wiping it on missing Firestore doc
+          setStatusOverride(null);
+          return;
+        }
+        const fromCache = Boolean(snap.metadata?.fromCache);
+        if (fromCache && !parsed) {
+          const cached = readCachedEntitlement(uid);
+          if (cached) {
+            setRecord(cached);
+            setStatusOverride('offline_grace');
+            setNowTick(Date.now());
+            return;
+          }
+        }
+        const withVerified = parsed
+          ? { ...parsed, verifiedAt: fromCache ? (parsed.verifiedAt ?? 0) : Date.now() }
+          : null;
+        if (parsed) {
+          unpersistedUnlockUidRef.current = null;
+          setIsUnpersistedUnlock(false);
+        }
         setRecord(withVerified);
-        setStatusOverride(null);
+        setStatusOverride(fromCache ? 'offline_grace' : null);
         setNowTick(Date.now());
-        writeCachedEntitlement(uid, withVerified);
+        if (!fromCache) {
+          writeCachedEntitlement(uid, withVerified);
+        }
       },
       (err: any) => {
         if (cancelled || activeUidRef.current !== uid) return;
         const code = String(err?.code || '');
         if (code === 'permission-denied') {
+          unpersistedUnlockUidRef.current = null;
+          setIsUnpersistedUnlock(false);
           setRecord(null);
           setStatusOverride(null);
           writeCachedEntitlement(uid, null);
           return;
         }
         // Only grant offline grace when network is unavailable and we have a recent verified pass
-        const cached = readCachedEntitlement(uid);
+        const allowGrace = code === 'unavailable' || isBrowserOffline();
+        const cached = allowGrace ? readCachedEntitlement(uid) : null;
         if (cached) {
           setRecord(cached);
           setStatusOverride('offline_grace');
@@ -178,11 +239,12 @@ export function EntitlementProvider({ children }: { children: React.ReactNode })
     };
   }, [user?.uid]);
 
-  // Re-evaluate expiry every 60s so a 30-day pass locks promptly when its window ends
+  // Re-evaluate expiry every 60s only while a time-limited 30-day pass is held
   useEffect(() => {
+    if (record?.plan !== 'pass_30d') return;
     const id = window.setInterval(() => setNowTick(Date.now()), 60_000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [record?.plan]);
 
   const entitlement = useMemo<EvaluatedEntitlement>(() => {
     if (!user?.uid) return LOCKED_DEFAULT;
@@ -195,7 +257,7 @@ export function EntitlementProvider({ children }: { children: React.ReactNode })
   }, [user?.uid, record, statusOverride, nowTick]);
 
   const hasProAccess = !paywallEnforced || entitlement.isActive;
-  const hasCloudSync = Boolean(user?.uid) && hasProAccess;
+  const hasCloudSync = Boolean(user?.uid) && hasProAccess && !isUnpersistedUnlock;
   const maxRoadmapDays = getMaxRoadmapDays(entitlement, paywallEnforced);
   const isEntitlementResolved = !user?.uid || statusOverride !== 'loading';
 
@@ -248,6 +310,10 @@ export function EntitlementProvider({ children }: { children: React.ReactNode })
       const fresh = await fetchEntitlementFromServer(uid);
       if (activeUidRef.current !== uid) return;
       const withVerified = fresh ? { ...fresh, verifiedAt: Date.now() } : null;
+      if (fresh) {
+        unpersistedUnlockUidRef.current = null;
+        setIsUnpersistedUnlock(false);
+      }
       setRecord(withVerified);
       setStatusOverride(null);
       setNowTick(Date.now());
@@ -263,9 +329,13 @@ export function EntitlementProvider({ children }: { children: React.ReactNode })
         setError('No active pass found on this Google account yet. If you just paid, wait 10 seconds and tap refresh again.');
       }
     } catch (err: any) {
-      setError(err?.message || 'Could not reach server to check pass status.');
+      if (activeUidRef.current === uid) {
+        setError(err?.message || 'Could not reach server to check pass status.');
+      }
     } finally {
-      setIsBusy(false);
+      if (activeUidRef.current === uid) {
+        setIsBusy(false);
+      }
     }
   }, []);
 
@@ -281,30 +351,38 @@ export function EntitlementProvider({ children }: { children: React.ReactNode })
     setSuccessMessage(null);
     try {
       const { entitlement: granted, persisted } = await startRazorpayPassCheckout(plan);
-      if (activeUidRef.current === uid) {
-        const withVerified = { ...granted, verifiedAt: Date.now() };
-        setRecord(withVerified);
-        setStatusOverride(null);
-        setNowTick(Date.now());
-        if (persisted) {
-          writeCachedEntitlement(uid, withVerified);
-        }
-        setSuccessMessage(
-          !persisted
-            ? 'Test payment verified! Add Firebase Service Account keys to persist across reloads.'
-            : granted.plan === 'lifetime'
-              ? 'Welcome! Lifetime Founding Pass unlocked forever.'
-              : 'Unlocked! Your 30-Day Trial Pass is now active.',
-        );
+      if (activeUidRef.current !== uid) return false;
+      const withVerified = { ...granted, verifiedAt: Date.now() };
+      if (persisted) {
+        unpersistedUnlockUidRef.current = null;
+        setIsUnpersistedUnlock(false);
+        writeCachedEntitlement(uid, withVerified);
+      } else {
+        unpersistedUnlockUidRef.current = uid;
+        setIsUnpersistedUnlock(true);
       }
+      setRecord(withVerified);
+      setStatusOverride(null);
+      setNowTick(Date.now());
+      setSuccessMessage(
+        !persisted
+          ? 'Test payment verified! Add Firebase Service Account keys to persist across reloads.'
+          : granted.plan === 'lifetime'
+            ? 'Welcome! Lifetime Founding Pass unlocked forever.'
+            : 'Unlocked! Your 30-Day Trial Pass is now active.',
+      );
       return true;
     } catch (err: any) {
-      const msg = String(err?.message || 'Payment could not be completed.');
-      if (msg !== 'Payment cancelled.') setError(msg);
+      if (activeUidRef.current === uid) {
+        const msg = String(err?.message || 'Payment could not be completed.');
+        if (msg !== 'Payment cancelled.') setError(msg);
+      }
       return false;
     } finally {
-      setIsBusy(false);
-      setBusyPlan(null);
+      if (activeUidRef.current === uid) {
+        setIsBusy(false);
+        setBusyPlan(null);
+      }
     }
   }, [signInForPass]);
 

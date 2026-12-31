@@ -122,21 +122,21 @@ export function SpacedMemoryWidget({ onStartPracticeSession, className = "" }: S
           <div>
             <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
               <h3 className="text-xs sm:text-base font-black text-slate-900 dark:text-white uppercase tracking-wider">
-                Spaced Memory Consolidation
+                Due for Revision
               </h3>
               <span className="px-1.5 py-0.5 rounded text-[9px] sm:text-[10px] font-mono font-bold bg-purple-500/10 text-purple-600 dark:text-purple-300 border border-purple-500/20">
-                Half-Life Model
+                Smart Memory
               </span>
             </div>
             <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Chapters with P(L) ≥ 0.35 where retrievability has decayed below R &lt; 0.65
+              Previously studied chapters whose recall score has dropped below 65%
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5 text-[11px] sm:text-xs font-mono self-start sm:self-auto">
-          <span className="text-slate-500">Threshold:</span>
-          <span className="font-bold text-amber-600 dark:text-amber-400">R &lt; 65%</span>
+          <span className="text-slate-500">Target:</span>
+          <span className="font-bold text-amber-600 dark:text-amber-400">65%+ recall</span>
         </div>
       </div>
 
@@ -144,10 +144,10 @@ export function SpacedMemoryWidget({ onStartPracticeSession, className = "" }: S
         <div className="py-5 sm:py-6 text-center rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-dashed border-slate-200 dark:border-slate-800 px-3">
           <CheckCircle2 className="w-6 h-6 sm:w-8 sm:h-8 text-emerald-500 mx-auto mb-1.5 sm:mb-2 opacity-80" />
           <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
-            All Knowledge Traces Consolidated
+            All Chapters Fresh
           </p>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
-            No mastered chapters have decayed below the 65% retrievability threshold today. Keep logging practice sessions to expand retention curves.
+            No studied chapters need urgent revision today. Keep logging practice sessions to keep your memory strong.
           </p>
         </div>
       ) : (
@@ -177,7 +177,7 @@ export function SpacedMemoryWidget({ onStartPracticeSession, className = "" }: S
                         {m.subject}
                       </span>
                       <span className="text-[9px] sm:text-[10px] font-mono text-rose-500 font-bold bg-rose-500/10 px-1.5 sm:px-2 py-0.5 rounded-full border border-rose-500/20 flex items-center gap-1">
-                        <AlertCircle className="w-2.5 h-2.5" /> R: {rPct}%
+                        <AlertCircle className="w-2.5 h-2.5" /> Recall: {rPct}%
                       </span>
                     </div>
 
@@ -188,7 +188,7 @@ export function SpacedMemoryWidget({ onStartPracticeSession, className = "" }: S
                     {/* Retrievability progress bar */}
                     <div className="space-y-1 mb-2.5">
                       <div className="flex justify-between text-[9px] sm:text-[10px] font-mono text-slate-500">
-                        <span>Retrievability: {rPct}%</span>
+                        <span>Recall: {rPct}%</span>
                         <span>Mastery: {pLPct}%</span>
                       </div>
                       <div className="w-full bg-slate-200 dark:bg-slate-800 h-1.5 rounded-full overflow-hidden">
@@ -202,7 +202,7 @@ export function SpacedMemoryWidget({ onStartPracticeSession, className = "" }: S
                     </div>
 
                     <div className="text-[9px] sm:text-[10px] font-mono text-slate-500 dark:text-slate-400 space-y-0.5 mb-2.5">
-                      <div>Half-Life: {m.halfLifeDays.toFixed(1)} days</div>
+                      <div>Memory lasts: {m.halfLifeDays.toFixed(1)} days</div>
                       <div>Last active: {m.lastRetrievalDate || "Stale"}</div>
                     </div>
                   </div>

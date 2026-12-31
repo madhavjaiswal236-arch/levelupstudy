@@ -59,8 +59,8 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
   const { backlogPlan } = useAppContext();
   const { todos, setBacklogPlan, setTodos, saveStateToCloudNow, scheduleProfile, setScheduleProfile } = useAppContext();
   const { maxRoadmapDays, entitlement, openPassModal } = useEntitlement();
-  const effectiveMaxRoadmapDays = Math.max(1, maxRoadmapDays || 30);
-  const isTrialCapped = entitlement.plan === 'pass_30d' && effectiveMaxRoadmapDays <= 30;
+  const isTrialCapped = entitlement.plan === 'pass_30d';
+  const effectiveMaxRoadmapDays = isTrialCapped ? Math.min(30, Math.max(1, maxRoadmapDays || 30)) : Math.max(1, maxRoadmapDays || 730);
 
   // Wizard Steps: 1. Setup Chapters & Lectures -> 2. Review Backlog -> 3. Capacity & Rotation -> 4. Roadmap & Commit
   const [step, setStep] = useState<number>(1);
@@ -296,7 +296,7 @@ export const BacklogWizard: React.FC<BacklogWizardProps> = ({ onComplete, onCanc
       openPassModal(`Your ₹${PASS_PLANS.pass_30d.amountInr} 30-Day Trial Pass caps Tracker 360 roadmaps at 30 days. Unlock full multi-month roadmaps forever with the ₹${PASS_PLANS.lifetime.amountInr} Lifetime Pass.`);
       return;
     }
-    const newDeadline = addDaysToDate(startDate, Math.min(days, effectiveMaxRoadmapDays - 1));
+    const newDeadline = addDaysToDate(startDate, Math.min(days, effectiveMaxRoadmapDays) - 1);
     setDeadlineDate(newDeadline);
     const hrs = +(dailyReqMins / 60).toFixed(1);
     setDailyHours(hrs);

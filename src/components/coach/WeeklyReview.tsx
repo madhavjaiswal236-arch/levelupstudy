@@ -159,14 +159,14 @@ export function WeeklyReview({ isOpen, onClose }: WeeklyReviewProps) {
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white uppercase tracking-wider">
-                Sunday SRL Review Ritual
+                Weekly Study Review
               </h2>
               <span className="text-[10px] uppercase font-mono font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
-                Self-Regulated Learning
+                Weekly Check-in
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Weekly cybernetic audit: telemetry review, forethought capacity check, and implementation intentions.
+              Look back at your past 7 days, check your energy, and plan next week's focus.
             </p>
           </div>
         </div>
@@ -175,7 +175,7 @@ export function WeeklyReview({ isOpen, onClose }: WeeklyReviewProps) {
           {/* Section 1: 7-Day Telemetry Strip */}
           <div>
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2 flex items-center gap-1.5">
-              <Calendar className="w-3.5 h-3.5 text-indigo-400" /> Past 7 Days Telemetry
+              <Calendar className="w-3.5 h-3.5 text-indigo-400" /> Past 7 Days Summary
             </h3>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-center">

@@ -3,6 +3,24 @@ import { AlertTriangle, RefreshCw } from 'lucide-react';
 
 interface Props {
   children?: ReactNode;
+  inline?: boolean;
+}
+
+function clearAccountSessionKeys(): void {
+  try {
+    const uid = localStorage.getItem("levelup_active_uid") || localStorage.getItem("levelup_active_namespace") || "guest";
+    const prefix = uid && uid !== "guest" ? `${uid}_` : "guest_";
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (k && (k.startsWith(prefix) || k === "missedDayInputs")) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => sessionStorage.removeItem(k));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 interface State {
@@ -31,8 +49,11 @@ export class ErrorBoundary extends Component<Props, State> {
 
   public render() {
     if (this.state.hasError) {
+      const wrapperClass = this.props.inline
+        ? "min-h-[55vh] rounded-3xl border border-rose-500/25 dark:bg-[#060b13] bg-slate-50 flex flex-col items-center justify-center p-6 text-center"
+        : "fixed inset-0 dark:bg-[#060b13] bg-slate-50 flex flex-col items-center justify-center p-6 text-center z-[10000]";
       return (
-        <div className="fixed inset-0 dark:bg-[#060b13] bg-slate-50 flex flex-col items-center justify-center p-6 text-center z-[10000]">
+        <div className={wrapperClass}>
           <AlertTriangle className="w-16 h-16 dark:text-rose-400 text-rose-700 mb-6 drop-shadow-md animate-bounce" />
           <h1 className="text-2xl sm:text-3xl font-black dark:text-white text-slate-900 tracking-widest uppercase mb-4">
             System Interface Interrupted
@@ -77,7 +98,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 } catch (e) {
                   console.error("Auto repair error:", e);
                 }
-                sessionStorage.clear();
+                clearAccountSessionKeys();
                 window.location.reload();
               }}
               className="flex items-center gap-2 bg-emerald-600/30 hover:bg-emerald-600/40 dark:text-emerald-300 text-emerald-800 px-5 py-2.5 rounded-lg border border-emerald-500/40 font-mono font-bold text-sm transition-all shadow-md"
@@ -95,7 +116,7 @@ export class ErrorBoundary extends Component<Props, State> {
             <button
               onClick={() => {
                 try {
-                  sessionStorage.clear();
+                  clearAccountSessionKeys();
                   const uid = localStorage.getItem("levelup_active_uid") || localStorage.getItem("levelup_active_namespace") || "guest";
                   const candidates = [uid && uid !== "guest" ? `jee_tracker_state_${uid}` : "jee_tracker_state_guest", "jee_tracker_state"];
                   const key = candidates.find((k) => Boolean(localStorage.getItem(k)));
@@ -104,7 +125,12 @@ export class ErrorBoundary extends Component<Props, State> {
                     if (stateStr) {
                       const parsed = JSON.parse(stateStr);
                       if (Array.isArray(parsed.todos)) {
-                        parsed.todos = parsed.todos.filter((t: any) => t && !String(t.startTime).includes("NaN"));
+                        const now = Date.now();
+                        parsed.todos = parsed.todos.map((t: any) =>
+                          t && String(t.startTime).includes("NaN")
+                            ? { ...t, isDeleted: true, deletedAt: now, updatedAt: now }
+                            : t,
+                        );
                         localStorage.setItem(key, JSON.stringify(parsed));
                       }
                     }

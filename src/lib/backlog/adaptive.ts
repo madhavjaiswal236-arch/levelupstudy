@@ -34,13 +34,15 @@ export function recalculateRoadmap(
   plan: BacklogPlan,
   currentTodos: Todo[],
   todayDateStr?: string,
-  preferredStrategy?: 'SMOOTH' | 'WEEKEND_CATCHUP' | 'EXTEND_DEADLINE'
+  preferredStrategy?: 'SMOOTH' | 'WEEKEND_CATCHUP' | 'EXTEND_DEADLINE',
+  maxHorizonDays?: number
 ): {
   updatedPlan: BacklogPlan;
   newTodos: Todo[];
   diff: RecalculationDiff;
 } {
   const referenceDate = todayDateStr || getLocalDateString();
+  const effectiveHorizon = typeof maxHorizonDays === 'number' && maxHorizonDays > 0 ? maxHorizonDays : undefined;
   currentTodos = bindLegacyTasks(currentTodos, plan.id, plan.roadmap || []);
   const missedTasks = detectMissedBacklogTasks(currentTodos, plan.id, referenceDate);
   const missedMinutes = missedTasks.reduce((acc, t) => acc + (t.durationMinutes || 60), 0);
@@ -59,7 +61,13 @@ export function recalculateRoadmap(
     // Extend deadline by the required days to keep workload completely flat
     const extraDaysNeeded = Math.ceil(missedMinutes / Math.max(30, plan.settings.targetDailyMinutes));
     if (extraDaysNeeded > 0) {
-      effectiveDeadline = addDaysToDate(effectiveDeadline > referenceDate ? effectiveDeadline : referenceDate, extraDaysNeeded);
+      const candidate = addDaysToDate(effectiveDeadline > referenceDate ? effectiveDeadline : referenceDate, extraDaysNeeded);
+      if (effectiveHorizon) {
+        const capDate = addDaysToDate(referenceDate, effectiveHorizon - 1);
+        effectiveDeadline = candidate > capDate ? capDate : candidate;
+      } else {
+        effectiveDeadline = candidate;
+      }
     }
   }
 
@@ -120,7 +128,7 @@ export function recalculateRoadmap(
     };
   });
 
-  const newMetrics = calculateMetrics(sourceSubjects, updatedSettings, completedSignatures);
+  const newMetrics = calculateMetrics(sourceSubjects, updatedSettings, completedSignatures, effectiveHorizon);
   const updatedPlan: BacklogPlan = {
     ...plan,
     subjects: updatedSubjects,
@@ -131,7 +139,7 @@ export function recalculateRoadmap(
   };
 
   // Filter the original queue before packing so practice, revisions and tests keep their identities.
-  updatedPlan.roadmap = generateRoadmap({ ...updatedPlan, subjects: sourceSubjects }, completedSignatures);
+  updatedPlan.roadmap = generateRoadmap({ ...updatedPlan, subjects: sourceSubjects }, completedSignatures, effectiveHorizon);
   const mergedTodos = canApplyRoadmap(updatedPlan)
     ? buildTodosFromRoadmapPreservingProgress(updatedPlan.roadmap, plan.id, currentTodos, {
         studyBlockStart: updatedSettings.studyBlockStart,
