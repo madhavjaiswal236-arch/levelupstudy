@@ -64,6 +64,7 @@ const Protocols = React.memo(function Protocols() {
  const { canAccess, openPassModal } = useEntitlement();
  const hasLifeOsAccess = canAccess('life_os');
  const [isLifeOsOpen, setIsLifeOsOpen] = useState(false);
+ const [lifeOsInitialView, setLifeOsInitialView] = useState<string>('today');
 
  useEffect(() => {
    if ((!isDesktopWorkspace || !hasLifeOsAccess) && isLifeOsOpen) {
@@ -615,6 +616,15 @@ const Protocols = React.memo(function Protocols() {
            openPassModal('Unlock Life OS 2027 desktop sanctuary alongside Cloud Sync, Tracker 360, and Analytics.');
            return;
          }
+         setLifeOsInitialView('today');
+         setIsLifeOsOpen(true);
+       }}
+       onEnterBrain={() => {
+         if (!hasLifeOsAccess) {
+           openPassModal('Unlock Life OS 2027 desktop sanctuary alongside Cloud Sync, Tracker 360, and Analytics.');
+           return;
+         }
+         setLifeOsInitialView('brain');
          setIsLifeOsOpen(true);
        }}
      />
@@ -623,6 +633,8 @@ const Protocols = React.memo(function Protocols() {
          isOpen={isLifeOsOpen}
          namespace={activeNamespace}
          payload={lifeOsBundle.payload}
+         initialView={lifeOsInitialView}
+         playIntro={true}
          onClose={() => {
            setIsLifeOsOpen(false);
            const pending = pendingProgressRef.current;

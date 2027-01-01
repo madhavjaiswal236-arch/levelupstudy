@@ -78,6 +78,7 @@ const TARGET_CLIENT_ID =
 
 const KNOWN_TARGET_REDIRECT_URIS = [
   'https://ais-dev-2euhcrau4rvk3hkgfjrppb-413884331750.asia-southeast1.run.app/api/auth/callback',
+  'https://levelupstudy.vercel.app/api/auth/google/callback',
   'https://levelupstudy.vercel.app',
   'https://levelupstudy.vercel.app/__/auth/handler',
 ];
@@ -305,6 +306,12 @@ googleAuthRouter.post('/exchange', async (req: express.Request, res: express.Res
 
     // Seal refresh token into an AES-256-GCM encrypted HttpOnly cookie for web sessions (FORT-006)
     const cookieSecret = tokens.refresh_token ? tryGetCookieSecretMaterial(activeClient) : null;
+    const hasRefreshCookie = Boolean(tokens.refresh_token && cookieSecret);
+    const refreshCookieReason = hasRefreshCookie
+      ? null
+      : !tokens.refresh_token
+        ? 'no_google_refresh_token'
+        : 'missing_session_secret';
     if (tokens.refresh_token && cookieSecret) {
       const sealed = sealRefreshToken(tokens.refresh_token, cookieSecret);
       res.setHeader('Set-Cookie', buildRefreshCookieHeader(sealed, getIsSecureRequest(req)));
@@ -316,7 +323,8 @@ googleAuthRouter.post('/exchange', async (req: express.Request, res: express.Res
       access_token: tokens.access_token,
       // Never expose refresh_token to browser JavaScript on web (FORT-006)
       ...(isNativeCapacitor && tokens.refresh_token ? { refresh_token: tokens.refresh_token } : {}),
-      has_refresh_cookie: Boolean(tokens.refresh_token && cookieSecret),
+      has_refresh_cookie: hasRefreshCookie,
+      refresh_cookie_reason: refreshCookieReason,
       id_token: tokens.id_token || null,
       expires_in: tokens.expiry_date ? Math.max(60, Math.floor((tokens.expiry_date - Date.now()) / 1000)) : 3599,
       scope: tokens.scope,
@@ -357,6 +365,15 @@ googleAuthRouter.post('/refresh', async (req: express.Request, res: express.Resp
         : '');
 
     if (!effectiveRefreshToken) {
+      const hasRawCookie = Boolean(cookies[REFRESH_COOKIE_NAME]);
+      if (!cookieSecret) {
+        return res.status(hasRawCookie ? 503 : 401).json({
+          error: hasRawCookie
+            ? 'Server SESSION_SECRET is missing or invalid; cannot decrypt Google session cookie'
+            : 'Missing or expired Google session cookie',
+          details: 'missing_session_secret',
+        });
+      }
       return res.status(401).json({ error: 'Missing or expired Google session cookie' });
     }
 
@@ -370,6 +387,11 @@ googleAuthRouter.post('/refresh', async (req: express.Request, res: express.Resp
       return res.status(401).json({ error: 'Failed to obtain access token from Google' });
     }
 
+    // Rolling 180-day cookie renewal on each successful cookie refresh so active users stay signed in
+    if (cookieRefreshToken && cookies[REFRESH_COOKIE_NAME]) {
+      res.setHeader('Set-Cookie', buildRefreshCookieHeader(cookies[REFRESH_COOKIE_NAME], getIsSecureRequest(req)));
+    }
+
     const expiryDate = oauth2Client.credentials?.expiry_date;
     const expiresIn = expiryDate ? Math.max(60, Math.floor((expiryDate - Date.now()) / 1000)) : 3599;
 
@@ -379,13 +401,17 @@ googleAuthRouter.post('/refresh', async (req: express.Request, res: express.Resp
     });
   } catch (error: any) {
     const errCode = typeof error?.response?.data?.error === 'string' ? error.response.data.error : '';
-    if (errCode === 'invalid_grant' || String(error?.message || '').includes('invalid_grant')) {
+    const isRevoked = errCode === 'invalid_grant' || String(error?.message || '').includes('invalid_grant');
+    if (isRevoked) {
       res.setHeader('Set-Cookie', buildClearRefreshCookieHeader(getIsSecureRequest(req)));
     }
-    console.error('Google token refresh error:', errCode || 'oauth_refresh_failed');
-    return res.status(401).json({
-      error: 'Failed to refresh token with Google',
-      details: errCode || 'oauth_refresh_failed',
+    const status = isRevoked || errCode === 'invalid_request' || errCode === 'unauthorized_client' ? 401 : 503;
+    console.error('Google token refresh error:', errCode || 'oauth_refresh_failed', status);
+    return res.status(status).json({
+      error: isRevoked
+        ? 'Google Calendar session expired or was revoked'
+        : 'Temporarily unable to refresh Google session',
+      details: errCode || (isRevoked ? 'invalid_grant' : 'transient_refresh_error'),
     });
   }
 });

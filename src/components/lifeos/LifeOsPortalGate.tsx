@@ -22,6 +22,7 @@ import type { LifeOsAlignmentSummary } from '@/lib/lifeos/types';
 interface LifeOsPortalGateProps {
   summary: LifeOsAlignmentSummary;
   onEnter: () => void;
+  onEnterBrain?: () => void;
   playerName?: string;
   locked?: boolean;
 }
@@ -45,9 +46,22 @@ function describeArc(cx: number, cy: number, r: number, startAngle: number, endA
   return `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${r} ${r} 0 ${largeArc} 0 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
 }
 
+let lifeOsShellPrefetched = false;
+function prefetchLifeOsShell() {
+  if (lifeOsShellPrefetched || typeof document === 'undefined') return;
+  lifeOsShellPrefetched = true;
+  ['/life-os/index.html', '/life-os/styles/life-os.css', '/life-os/styles/locked-in-merge.css'].forEach((href) => {
+    const link = document.createElement('link');
+    link.rel = 'prefetch';
+    link.href = href;
+    document.head.appendChild(link);
+  });
+}
+
 export const LifeOsPortalGate = React.memo(function LifeOsPortalGate({
   summary,
   onEnter,
+  onEnterBrain,
   playerName,
   locked = false,
 }: LifeOsPortalGateProps) {
@@ -114,33 +128,35 @@ export const LifeOsPortalGate = React.memo(function LifeOsPortalGate({
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
       aria-label="Life OS 2027 Desktop Workspace Entrance"
-      className="group relative overflow-hidden rounded-[28px] border border-[#ff9a52]/25 bg-[#0c0806] text-white shadow-[0_28px_80px_-24px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,228,204,0.28)]"
+      onPointerEnter={prefetchLifeOsShell}
+      onFocus={prefetchLifeOsShell}
+      className="group relative overflow-hidden rounded-[28px] border border-[#8ec5ff]/25 bg-[#070a0e] text-white shadow-[0_28px_80px_-24px_rgba(0,0,0,0.8),inset_0_1px_0_rgba(220,238,255,0.28)]"
       style={{ minHeight: '340px' }}
     >
-      {/* Real Life OS 2027 dusk campfire background photo */}
+      {/* Guts moonlight backdrop matching Life OS default theme */}
       <div
         aria-hidden="true"
-        className="absolute inset-0 bg-cover bg-[50%_30%] transition-transform duration-1000 ease-out group-hover:scale-[1.035]"
-        style={{ backgroundImage: "url('/life-os/assets/photo-desktop.jpg')" }}
+        className="absolute inset-0 bg-cover bg-[60%_38%] transition-transform duration-1000 ease-out group-hover:scale-[1.035]"
+        style={{ backgroundImage: "url('/life-os/assets/li/guts.jpg')" }}
       />
 
-      {/* Architectural dark obsidian & warm ember scrim */}
+      {/* Deep obsidian & moonlight-blue scrim */}
       <div
         aria-hidden="true"
         className="absolute inset-0"
         style={{
           background:
-            'linear-gradient(105deg, rgba(11,7,5,0.95) 0%, rgba(14,9,7,0.86) 44%, rgba(12,7,5,0.58) 76%, rgba(8,5,4,0.76) 100%)',
+            'linear-gradient(105deg, rgba(6,9,14,0.95) 0%, rgba(9,14,22,0.82) 45%, rgba(7,11,18,0.52) 76%, rgba(5,8,13,0.78) 100%)',
         }}
       />
 
-      {/* Warm campfire glow radiating beneath the alignment aperture */}
+      {/* Cool moonlight aura beneath alignment aperture */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute -right-24 -bottom-24 h-[420px] w-[420px] rounded-full opacity-70 transition-opacity duration-700 group-hover:opacity-95"
         style={{
           background:
-            'radial-gradient(circle, rgba(255,106,34,0.34) 0%, rgba(255,88,22,0.08) 52%, transparent 74%)',
+            'radial-gradient(circle, rgba(77,151,230,0.34) 0%, rgba(40,82,127,0.12) 52%, transparent 74%)',
         }}
       />
 
@@ -286,6 +302,18 @@ export const LifeOsPortalGate = React.memo(function LifeOsPortalGate({
                 <ArrowUpRight className="relative z-10 h-5 w-5 transition-transform duration-300 group-hover/cta:translate-x-0.5 group-hover/cta:-translate-y-0.5" />
               )}
             </motion.button>
+
+            {onEnterBrain && !locked && (
+              <button
+                type="button"
+                id="enter-brain-galaxy-btn"
+                onClick={onEnterBrain}
+                className="inline-flex items-center gap-2 rounded-2xl border border-[#8ec5ff]/35 bg-[#0b1320]/80 px-5 py-3.5 text-[14px] font-semibold text-[#e4f2ff] backdrop-blur-md transition-colors hover:bg-[#142236] cursor-pointer"
+              >
+                <Sparkles className="h-4 w-4 text-[#8ec5ff]" />
+                Brain Galaxy
+              </button>
+            )}
 
             <div className="flex flex-col text-xs leading-snug text-[#fff2e8]/65">
               <span className="font-medium text-[#fff2e8]/85 tabular-nums">

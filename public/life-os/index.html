@@ -6,10 +6,13 @@
 <meta name="theme-color" content="#0a0706">
 <meta name="color-scheme" content="dark">
 <meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';">
 <title>Life OS 2027</title>
 <link rel="stylesheet" href="./styles/life-os.css">
+<link rel="stylesheet" href="./styles/locked-in-merge.css">
 </head>
 <body>
+<canvas id="li-intro" aria-hidden="true"></canvas>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs id="defs"></defs></svg>
 <div class="scene" aria-hidden="true">
   <div class="photo" id="photo"></div>
@@ -41,6 +44,7 @@
 <script src="./js/05_train.js"></script>
 <script src="./js/06_fuel.js"></script>
 <script src="./js/07_kit.js"></script>
+<script src="./js/08b_lockedin_core.js"></script>
 <script src="./js/08_store.js"></script>
 <script src="./js/09_glass.js"></script>
 <script src="./js/10_water.js"></script>
@@ -60,6 +64,14 @@
 <script src="./js/24_week.js"></script>
 <script src="./js/25_more.js"></script>
 <script src="./js/26_food_progress.js"></script>
+<script src="./js/26f_themes_intro.js"></script>
+<script src="./js/26b_vitals_recomp.js"></script>
+<script src="./js/26c_mind_arcade.js"></script>
+<script src="./js/26d_money.js"></script>
+<script src="./js/26e_brain.js"></script>
+<script src="./js/26g_interview.js"></script>
+<script src="./js/26h_lockedin_today.js"></script>
+<script src="./js/26i_merge_wire.js"></script>
 <script src="./js/27_bridge.js"></script>
 <script src="./js/28_boot.js"></script>
 </body>

@@ -21,11 +21,15 @@ import {
   ArrowRight,
   Menu,
   BrainCircuit,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from "lucide-react";
 import { SpacedMemoryWidget } from "./coach/SpacedMemoryWidget";
 import {
   getAccessToken,
   getAccessTokenSync,
+  getLastOfflineLinkWarning,
+  getLastRefreshFailureKind,
   getRefreshToken,
   googleSignIn,
   refreshGoogleToken,
@@ -55,7 +59,7 @@ import {
   parseISO,
   addMonths,
 } from "date-fns";
-import { predictNextLecture, getLocalDateString } from "../lib/utils";
+import { predictNextLecture, getLocalDateString, profileSessionKey } from "../lib/utils";
 import { formatLocalISO, getActiveStudyBlock, calculateNextAvailableStudySlot } from "../lib/studyBlock";
 import {
   syncScheduleWithRoadmap,
@@ -67,18 +71,60 @@ import { addDaysToDate } from "../lib/backlog/engine";
 
 const COLORS: Record<string, string> = {
   Physics:
-    "bg-indigo-100 border border-indigo-300 text-indigo-900 shadow-sm dark:border-indigo-500/50 dark:text-indigo-200 dark:bg-indigo-900/60 hover:border-indigo-500 hover:shadow-lg hover:shadow-indigo-500/30 dark:hover:shadow-indigo-500/50 hover:scale-[1.02] transition-all duration-300",
+    "bg-indigo-100 border border-indigo-300 text-indigo-900 shadow-sm dark:border-indigo-500/50 dark:text-indigo-200 dark:bg-indigo-900/60 hover:border-indigo-500 hover:shadow-lg hover:shadow-indigo-500/25 transition-colors duration-200",
   Chemistry:
-    "bg-emerald-100 border border-emerald-300 text-emerald-900 shadow-sm dark:border-emerald-500/50 dark:text-emerald-200 dark:bg-emerald-900/60 hover:border-emerald-500 hover:shadow-lg hover:shadow-emerald-500/30 dark:hover:shadow-emerald-500/50 hover:scale-[1.02] transition-all duration-300",
+    "bg-emerald-100 border border-emerald-300 text-emerald-900 shadow-sm dark:border-emerald-500/50 dark:text-emerald-200 dark:bg-emerald-900/60 hover:border-emerald-500 hover:shadow-lg hover:shadow-emerald-500/25 transition-colors duration-200",
   Mathematics:
-    "bg-amber-100 border border-amber-300 text-amber-900 shadow-sm dark:border-amber-500/50 dark:text-amber-200 dark:bg-amber-900/60 hover:border-amber-500 hover:shadow-lg hover:shadow-amber-500/30 dark:hover:shadow-amber-500/50 hover:scale-[1.02] transition-all duration-300",
+    "bg-amber-100 border border-amber-300 text-amber-900 shadow-sm dark:border-amber-500/50 dark:text-amber-200 dark:bg-amber-900/60 hover:border-amber-500 hover:shadow-lg hover:shadow-amber-500/25 transition-colors duration-200",
   Personal:
-    "bg-rose-100 border border-rose-300 text-rose-900 shadow-sm dark:border-rose-500/50 dark:text-rose-200 dark:bg-rose-900/60 hover:border-rose-500 hover:shadow-lg hover:shadow-rose-500/30 dark:hover:shadow-rose-500/50 hover:scale-[1.02] transition-all duration-300",
+    "bg-rose-100 border border-rose-300 text-rose-900 shadow-sm dark:border-rose-500/50 dark:text-rose-200 dark:bg-rose-900/60 hover:border-rose-500 hover:shadow-lg hover:shadow-rose-500/25 transition-colors duration-200",
   "Google Calendar":
-    "bg-sky-100 border border-sky-400 text-sky-900 shadow-sm dark:border-sky-500/50 dark:text-sky-200 dark:bg-sky-900/60 hover:border-sky-500 hover:shadow-lg hover:shadow-sky-500/30 hover:scale-[1.02] transition-all duration-300",
+    "bg-sky-100 border border-sky-400 text-sky-900 shadow-sm dark:border-sky-500/50 dark:text-sky-200 dark:bg-sky-900/60 hover:border-sky-500 hover:shadow-lg hover:shadow-sky-500/25 transition-colors duration-200",
   Default:
-    "bg-slate-100 border border-slate-300 text-slate-900 shadow-sm dark:border-slate-500/50 dark:text-slate-200 dark:bg-slate-800/60 hover:border-slate-500 hover:shadow-lg hover:shadow-slate-500/30 dark:hover:shadow-slate-500/50 hover:scale-[1.02] transition-all duration-300",
+    "bg-slate-100 border border-slate-300 text-slate-900 shadow-sm dark:border-slate-500/50 dark:text-slate-200 dark:bg-slate-800/60 hover:border-slate-500 hover:shadow-lg hover:shadow-slate-500/25 transition-colors duration-200",
 };
+
+function layoutDayOverlaps<T extends { id: string | number; start: Date; end: Date }>(
+  dayEvents: T[],
+): Map<string | number, { col: number; totalCols: number }> {
+  const result = new Map<string | number, { col: number; totalCols: number }>();
+  if (!dayEvents.length) return result;
+  const sorted = [...dayEvents].sort(
+    (a, b) => a.start.getTime() - b.start.getTime() || b.end.getTime() - a.end.getTime(),
+  );
+  let cluster: T[] = [];
+  let clusterEnd = -Infinity;
+  let colEnds: number[] = [];
+
+  const flush = () => {
+    const total = Math.max(1, colEnds.length);
+    for (const ev of cluster) {
+      const existing = result.get(ev.id);
+      if (existing) existing.totalCols = total;
+    }
+    cluster = [];
+    colEnds = [];
+    clusterEnd = -Infinity;
+  };
+
+  for (const ev of sorted) {
+    const s = ev.start.getTime();
+    const e = Math.max(s + 15 * 60000, ev.end.getTime());
+    if (cluster.length > 0 && s >= clusterEnd) flush();
+    let placedCol = colEnds.findIndex((endMs) => endMs <= s);
+    if (placedCol === -1) {
+      placedCol = colEnds.length;
+      colEnds.push(e);
+    } else {
+      colEnds[placedCol] = e;
+    }
+    result.set(ev.id, { col: placedCol, totalCols: 1 });
+    cluster.push(ev);
+    if (e > clusterEnd) clusterEnd = e;
+  }
+  if (cluster.length > 0) flush();
+  return result;
+}
 
 const safeParseDate = (val: any): Date | null => {
   if (!val) return null;
@@ -195,13 +241,14 @@ export function StudyCalendar({
     };
   }, []);
 
-  // Clear remote Google Calendar events immediately on logout / token revocation (FORT-001)
+  // Clear remote Google Calendar events immediately on logout (FORT-001).
+  // Do NOT wipe events simply because the short-lived 1h access token hit its 5-min refresh buffer.
   useEffect(() => {
-    if (!firebaseUser || (!hasToken && !getAccessTokenSync())) {
+    if (!firebaseUser) {
       setGoogleEvents([]);
       setCalendarSyncHealth(isOnline ? "disconnected" : "offline");
     }
-  }, [firebaseUser, hasToken, isOnline]);
+  }, [firebaseUser, isOnline]);
 
   const [toastMessage, setToastMessage] = useState("");
 
@@ -236,6 +283,23 @@ export function StudyCalendar({
   const [currentDate, setCurrentDate] = useState(new Date());
   const [now, setNow] = useState(new Date());
   const [showMobileSidebar, setShowMobileSidebar] = useState(false);
+  const [showDesktopSidebar, setShowDesktopSidebar] = useState<boolean>(() => {
+    try {
+      if (typeof window === "undefined") return true;
+      return localStorage.getItem(profileSessionKey("calendar_sidebar_open")) !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const toggleDesktopSidebar = useCallback(() => {
+    setShowDesktopSidebar((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(profileSessionKey("calendar_sidebar_open"), next ? "1" : "0");
+      } catch {}
+      return next;
+    });
+  }, []);
   const [showSpacedMemory, setShowSpacedMemory] = useState(false);
 
   const dragInitialScroll = useRef(0);
@@ -243,6 +307,10 @@ export function StudyCalendar({
   const hasMovedRef = useRef(false);
   const justDraggedRef = useRef(false);
   const visualSelectionRef = useRef<HTMLDivElement | null>(null);
+  const dragCreateLabelRef = useRef<HTMLDivElement | null>(null);
+  const dragDropPreviewRef = useRef<HTMLDivElement | null>(null);
+  const dragDropPreviewLabelRef = useRef<HTMLDivElement | null>(null);
+  const dragOriginGhostRef = useRef<HTMLDivElement | null>(null);
   const isSyncingRef = useRef(false);
   const autoSyncTimerRef = useRef<any>(null);
   const inFlightTaskIdsRef = useRef<Set<string | number>>(new Set());
@@ -284,7 +352,20 @@ export function StudyCalendar({
 
         if (!detailed.complete) {
           const errLower = (detailed.error || "").toLowerCase();
-          if (errLower.includes("not connected") || errLower.includes("no google access token")) {
+          const failureKind = getLastRefreshFailureKind();
+          if ((typeof navigator !== "undefined" && !navigator.onLine) || failureKind === "network") {
+            setCalendarSyncHealth("offline");
+            setLastSyncErrorMsg("Offline — Calendar will sync automatically once connected.");
+          } else if (failureKind === "transient") {
+            setCalendarSyncHealth("error");
+            setLastSyncErrorMsg("Temporarily unable to refresh Google session — retrying automatically.");
+          } else if (failureKind === "missing_session_secret") {
+            setCalendarSyncHealth("reconnect");
+            setLastSyncErrorMsg(
+              getLastOfflineLinkWarning() ||
+                "Server SESSION_SECRET (32+ chars) is missing or invalid in production."
+            );
+          } else if (errLower.includes("not connected") || errLower.includes("no google access token")) {
             setCalendarSyncHealth("disconnected");
           } else if (errLower.includes("expired") || errLower.includes("401")) {
             setCalendarSyncHealth("reconnect");
@@ -296,6 +377,7 @@ export function StudyCalendar({
           return;
         }
 
+        setHasToken(true);
         setCalendarSyncHealth("synced");
         setLastSyncErrorMsg("");
         const events = detailed.events;
@@ -366,11 +448,16 @@ export function StudyCalendar({
     const handleFocus = () => {
       sync();
     };
+    const handleOnline = () => {
+      sync();
+    };
     window.addEventListener("focus", handleFocus);
+    window.addEventListener("online", handleOnline);
     return () => {
       isMounted = false;
       clearInterval(interval);
       window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("online", handleOnline);
     };
   }, [setTodos, backlogPlan, firebaseUser, hasToken]);
 
@@ -493,6 +580,29 @@ export function StudyCalendar({
   const [isScrollingTimeline, setIsScrollingTimeline] = useState(false);
   const [timelinePreviewText, setTimelinePreviewText] = useState("");
   const scrollTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+
+  // Keep calendar header scrollbar gutter pixel-aligned with the scrollable timeline body
+  useEffect(() => {
+    if (view === "Month" || typeof window === "undefined") return;
+    const syncHeaderGutter = () => {
+      const container = document.getElementById("calendar-scroll-container");
+      const header = document.getElementById("calendar-header-scroll");
+      if (!container || !header) return;
+      const scrollbarWidth = Math.max(0, container.offsetWidth - container.clientWidth);
+      header.style.paddingRight = `${scrollbarWidth}px`;
+    };
+    syncHeaderGutter();
+    const t = window.setTimeout(syncHeaderGutter, 120);
+    window.addEventListener("resize", syncHeaderGutter);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncHeaderGutter) : null;
+    const containerEl = document.getElementById("calendar-scroll-container");
+    if (ro && containerEl) ro.observe(containerEl);
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener("resize", syncHeaderGutter);
+      ro?.disconnect();
+    };
+  }, [view, visibleDays.length, showDesktopSidebar]);
 
   const handleTimelineScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     const container = e.currentTarget;
@@ -696,7 +806,12 @@ export function StudyCalendar({
         const token = loginRes.accessToken || (await getAccessToken());
         setHasToken(Boolean(token));
         if (token) {
-          showToast("Google Calendar connected! Your schedule will now sync silently.", "success");
+          const offlineWarning = getLastOfflineLinkWarning();
+          if (offlineWarning) {
+            showToast(offlineWarning, "info");
+          } else {
+            showToast("Google Calendar connected! Your schedule will now sync silently.", "success");
+          }
           handleCalendarSync();
         } else {
           showToast("Google account signed in! Grant Calendar permission if needed to sync.", "info");
@@ -1322,9 +1437,13 @@ export function StudyCalendar({
           {hours.map((hour) => (
             <div
               key={hour}
-              className="h-20 text-xs text-slate-500 flex justify-center pr-2 pt-2 relative border-b border-slate-100 dark:border-white/5 border-dashed"
+              className="h-20 text-[11px] font-medium tabular-nums text-slate-500 flex justify-end pr-2 relative border-b border-slate-100 dark:border-white/5 border-dashed"
             >
-              <span className="relative -top-2.5 bg-white dark:bg-[#121212] px-1">
+              <span
+                className={`bg-white dark:bg-[#121212] px-1 leading-none ${
+                  hour === 0 ? "translate-y-1" : "-translate-y-1/2"
+                } h-fit`}
+              >
                 {hour === 12
                   ? "12 PM"
                   : hour > 12
@@ -1337,13 +1456,13 @@ export function StudyCalendar({
           ))}
           {/* Supreme Time Capsule */}
           <div
-            className="absolute left-0 w-full flex justify-center items-center z-[50] pointer-events-none"
+            className="absolute left-0 w-full flex justify-center items-center z-[56] pointer-events-none"
             style={{
               top: `${(currentLocalTime.getHours() + currentLocalTime.getMinutes() / 60) * 80}px`,
               transform: "translateY(-50%)",
             }}
           >
-            <div className="bg-indigo-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full shadow-[0_4px_12px_rgba(79,70,229,0.9)] border border-indigo-400/30">
+            <div className="bg-indigo-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full shadow-[0_4px_12px_rgba(79,70,229,0.9)] border border-indigo-400/30 tabular-nums">
               {safeFormat(currentLocalTime, "h:mm a")}
             </div>
           </div>
@@ -1361,15 +1480,31 @@ export function StudyCalendar({
               minHeight: `${hours.length * 80}px`,
             }}
           >
-            {/* Supreme Line (Current Time) */}
-            <div
-              className="absolute w-full h-[2px] bg-indigo-600 z-[45] pointer-events-none shadow-[0_4px_12px_rgba(79,70,229,0.9)]"
-              style={{
-                top: `${(currentLocalTime.getHours() + currentLocalTime.getMinutes() / 60) * 80}px`,
-              }}
-            >
-              <div className="w-2.5 h-2.5 rounded-full bg-indigo-500 absolute -left-[5px] -top-[4px] shadow-[0_0_10px_rgba(79,70,229,1)]" />
-            </div>
+            {/* Current Time Line (highlights today's column beneath event cards so it never slices text) */}
+            {(() => {
+              const todayColIdx = visibleDays.findIndex((vd) => isSameDay(vd, currentLocalTime));
+              const lineTop = (currentLocalTime.getHours() + currentLocalTime.getMinutes() / 60) * 80;
+              return (
+                <>
+                  <div
+                    className="absolute left-0 right-0 h-[1px] bg-indigo-500/30 z-[32] pointer-events-none"
+                    style={{ top: `${lineTop}px` }}
+                  />
+                  {todayColIdx !== -1 && (
+                    <div
+                      className="absolute h-[2px] bg-indigo-500 z-[38] pointer-events-none shadow-[0_0_10px_rgba(99,102,241,0.8)]"
+                      style={{
+                        top: `${lineTop}px`,
+                        left: `${todayColIdx * (100 / visibleDays.length)}%`,
+                        width: `${100 / visibleDays.length}%`,
+                      }}
+                    >
+                      <div className="w-2.5 h-2.5 rounded-full bg-indigo-500 absolute -left-[5px] -top-[4px] shadow-[0_0_10px_rgba(99,102,241,1)]" />
+                    </div>
+                  )}
+                </>
+              );
+            })()}
             {hours.map((hour) => (
               <div key={`grid-${hour}`}>
                 <div
@@ -1443,6 +1578,17 @@ export function StudyCalendar({
                     if (visualSelectionRef.current) {
                       visualSelectionRef.current.style.top = `${actualStart * 80}px`;
                       visualSelectionRef.current.style.height = `${(actualEnd - actualStart) * 80}px`;
+                      if (dragCreateLabelRef.current) {
+                        const fmt = (hr: number) => {
+                          const total = Math.round(hr * 60);
+                          const hh = Math.floor(total / 60);
+                          const mm = total % 60;
+                          const per = hh >= 12 ? "PM" : "AM";
+                          const dh = hh % 12 === 0 ? 12 : hh % 12;
+                          return `${dh}:${String(mm).padStart(2, "0")} ${per}`;
+                        };
+                        dragCreateLabelRef.current.textContent = `${fmt(actualStart)} – ${fmt(actualEnd)}`;
+                      }
                     }
                   };
 
@@ -1612,9 +1758,36 @@ export function StudyCalendar({
             {/* Drag Selection Visual */}
             <div
               ref={visualSelectionRef}
-              className="absolute bg-indigo-500/20 border-2 border-indigo-500 rounded-xl pointer-events-none z-40 shadow-sm"
+              className="absolute bg-indigo-500/20 border-2 border-dashed border-indigo-500 rounded-xl pointer-events-none z-40 shadow-sm flex items-start justify-end p-1.5"
+              style={{ display: "none" }}
+            >
+              <div
+                ref={dragCreateLabelRef}
+                className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-bold tabular-nums shadow"
+              />
+            </div>
+
+            {/* Drag-and-Drop Original Slot Ghost */}
+            <div
+              ref={dragOriginGhostRef}
+              aria-hidden="true"
+              className="absolute rounded-xl border-2 border-dashed border-slate-400/60 dark:border-white/25 bg-slate-200/35 dark:bg-white/[0.04] pointer-events-none z-[35]"
               style={{ display: "none" }}
             />
+
+            {/* Drag-and-Drop Live Landing Zone Preview */}
+            <div
+              ref={dragDropPreviewRef}
+              aria-hidden="true"
+              className="absolute rounded-xl border-2 border-dashed border-indigo-400 bg-indigo-500/15 dark:bg-indigo-400/15 pointer-events-none z-[68] shadow-[0_0_0_3px_rgba(99,102,241,0.18),0_12px_28px_rgba(79,70,229,0.28)] flex flex-col justify-end p-1 transition-[top,left] duration-75 ease-out"
+              style={{ display: "none" }}
+            >
+              <div
+                ref={dragDropPreviewLabelRef}
+                className="absolute -top-6 right-1.5 px-2.5 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold tracking-tight tabular-nums shadow-lg whitespace-nowrap border border-indigo-300/40"
+              />
+              <div className="h-[2px] w-full rounded-full bg-indigo-400/80" />
+            </div>
 
             {/* Modal Drag Selection Visual */}
             {dragSelection && !dragSelection.isDragging && (
@@ -1629,14 +1802,23 @@ export function StudyCalendar({
               />
             )}
 
-            {/* Events */}
-            {scheduledEvents
-              .filter((ev) => visibleDays.some((vd) => isSameDay(vd, ev.start)))
-              .map((ev) => {
+            {/* Events (with side-by-side overlap packing so no task is ever hidden behind another) */}
+            {(() => {
+              const visibleEvents = scheduledEvents.filter((ev) =>
+                visibleDays.some((vd) => isSameDay(vd, ev.start)),
+              );
+              const overlapMaps = visibleDays.map((vd) =>
+                layoutDayOverlaps(visibleEvents.filter((ev) => isSameDay(vd, ev.start))),
+              );
+              return visibleEvents.map((ev) => {
                 const dayIndex = visibleDays.findIndex((vd) =>
                   isSameDay(vd, ev.start),
                 );
                 if (dayIndex === -1) return null;
+                const lane = overlapMaps[dayIndex]?.get(ev.id) || { col: 0, totalCols: 1 };
+                const dayWidthPct = 100 / visibleDays.length;
+                const laneWidthPct = dayWidthPct / lane.totalCols;
+                const laneLeftPct = dayIndex * dayWidthPct + lane.col * laneWidthPct;
 
                 const startHour =
                   ev.start.getHours() + ev.start.getMinutes() / 60;
@@ -1709,6 +1891,7 @@ export function StudyCalendar({
                       let rafId: number | null = null;
                       let pendingClientX = startX;
                       let pendingClientY = startY;
+                      let pendingShiftKey = false;
 
                       // Cache grid geometry once at drag start to eliminate layout thrashing
                       const gridContainer = target.parentElement;
@@ -1716,6 +1899,33 @@ export function StudyCalendar({
                       let containerRect = container ? container.getBoundingClientRect() : null;
                       const numVisibleDays = Math.max(1, visibleDays.length);
                       let colWidth = gridRect ? gridRect.width / numVisibleDays : 100;
+                      const origTopPx = startHour * 80;
+                      const origHeightPx = Math.max(38, duration * 80 - 2);
+
+                      const updateDropPreview = (colIdx: number, deltaMins: number) => {
+                        const targetMins = Math.round(startHour * 60 + deltaMins);
+                        const h = Math.floor(targetMins / 60);
+                        const m = targetMins % 60;
+                        const tempStart = new Date(visibleDays[colIdx]);
+                        tempStart.setHours(h, m, 0, 0);
+                        const tempEnd = new Date(tempStart.getTime() + durationMilli);
+
+                        if (dragDropPreviewRef.current) {
+                          dragDropPreviewRef.current.style.display = "flex";
+                          dragDropPreviewRef.current.style.left = `calc(${colIdx * (100 / numVisibleDays)}% + 3px)`;
+                          dragDropPreviewRef.current.style.width = `calc(${100 / numVisibleDays}% - 6px)`;
+                          dragDropPreviewRef.current.style.top = `${(targetMins / 60) * 80}px`;
+                          dragDropPreviewRef.current.style.height = `${origHeightPx}px`;
+                        }
+                        if (dragDropPreviewLabelRef.current) {
+                          const dayLbl = numVisibleDays > 1 ? `${safeFormat(tempStart, "EEE d")} · ` : "";
+                          dragDropPreviewLabelRef.current.textContent = `Drop → ${dayLbl}${safeFormat(tempStart, "h:mm a")} – ${safeFormat(tempEnd, "h:mm a")}`;
+                        }
+                        const timeEl = target.querySelector('[data-time-display="true"]');
+                        if (timeEl) {
+                          timeEl.textContent = `${safeFormat(tempStart, "h:mm a")} → ${safeFormat(tempEnd, "h:mm a")}`;
+                        }
+                      };
 
                       const renderDragFrame = () => {
                         rafId = null;
@@ -1729,7 +1939,9 @@ export function StudyCalendar({
 
                         const rawDeltaMins = deltaY / (80 / 60);
                         const currentStartMins = startHour * 60 + rawDeltaMins;
-                        const snappedStartMins = Math.round(currentStartMins);
+                        // Snap cleanly to 15-min grid slots; hold Shift for 1-minute precision
+                        const snapUnit = pendingShiftKey ? 1 : 15;
+                        const snappedStartMins = Math.round(currentStartMins / snapUnit) * snapUnit;
                         let newDeltaMins = snappedStartMins - Math.round(startHour * 60);
 
                         const origStartMins = startHour * 60;
@@ -1761,26 +1973,16 @@ export function StudyCalendar({
                         if (newDeltaMins !== lastDeltaMins || hasMoved) {
                           lastDeltaMins = newDeltaMins;
 
-                          // Hardware-accelerated translate3d with zero transition delay
+                          // Hardware-accelerated translate3d following exact snapped preview slot
                           target.style.transform = `translate3d(0, ${newDeltaMins * (80 / 60)}px, 0)`;
-
-                          // Update time text inside event card directly for instant visual feedback
-                          const timeEl = target.querySelector('[data-time-display="true"]');
-                          if (timeEl) {
-                            const targetMins = Math.round(startHour * 60 + newDeltaMins);
-                            const h = Math.floor(targetMins / 60);
-                            const m = targetMins % 60;
-                            const tempStart = new Date(visibleDays[currentDayIndex]);
-                            tempStart.setHours(h, m, 0, 0);
-                            const tempEnd = new Date(tempStart.getTime() + durationMilli);
-                            timeEl.innerHTML = `${safeFormat(tempStart, "h:mm a")} <span class="mx-0.5 opacity-60">→</span> ${safeFormat(tempEnd, "h:mm a")}`;
-                          }
+                          updateDropPreview(currentDayIndex, newDeltaMins);
                         }
                       };
 
-                      const scheduleUpdate = (clientX: number, clientY: number) => {
+                      const scheduleUpdate = (clientX: number, clientY: number, shiftKey = false) => {
                         pendingClientX = clientX;
                         pendingClientY = clientY;
+                        pendingShiftKey = shiftKey;
                         if (!rafId) {
                           rafId = requestAnimationFrame(renderDragFrame);
                         }
@@ -1798,8 +2000,18 @@ export function StudyCalendar({
                             // Disable CSS transition on target immediately for 120fps direct tracking
                             target.style.transition = "none";
                             target.style.willChange = "transform, left";
-                            target.style.zIndex = "60";
-                            target.style.boxShadow = "0 20px 25px -5px rgb(0 0 0 / 0.3), 0 8px 10px -6px rgb(0 0 0 / 0.3)";
+                            target.style.zIndex = "65";
+                            target.style.opacity = "0.9";
+                            target.style.boxShadow = "0 20px 30px -5px rgb(0 0 0 / 0.35), 0 8px 12px -6px rgb(0 0 0 / 0.3)";
+
+                            // Show faded dashed ghost at the card's original position
+                            if (dragOriginGhostRef.current) {
+                              dragOriginGhostRef.current.style.display = "block";
+                              dragOriginGhostRef.current.style.left = `calc(${laneLeftPct}% + 3px)`;
+                              dragOriginGhostRef.current.style.width = `calc(${laneWidthPct}% - 6px)`;
+                              dragOriginGhostRef.current.style.top = `${origTopPx}px`;
+                              dragOriginGhostRef.current.style.height = `${origHeightPx}px`;
+                            }
 
                             if (gridContainer) {
                               gridRect = gridContainer.getBoundingClientRect();
@@ -1808,6 +2020,7 @@ export function StudyCalendar({
                             if (container) {
                               containerRect = container.getBoundingClientRect();
                             }
+                            updateDropPreview(currentDayIndex, lastDeltaMins);
 
                             try {
                               if (target.setPointerCapture) {
@@ -1821,7 +2034,7 @@ export function StudyCalendar({
                           }
                         }
 
-                        scheduleUpdate(moveEvent.clientX, moveEvent.clientY);
+                        scheduleUpdate(moveEvent.clientX, moveEvent.clientY, moveEvent.shiftKey);
 
                         if (container && containerRect) {
                           const topEdge = containerRect.top + 60;
@@ -1867,11 +2080,14 @@ export function StudyCalendar({
                           scrollInterval = null;
                         }
 
-                        // Restore styles
+                        // Restore styles & hide landing zone / origin ghost overlays
                         target.style.transition = "";
                         target.style.willChange = "";
                         target.style.zIndex = "";
+                        target.style.opacity = "";
                         target.style.boxShadow = "";
+                        if (dragDropPreviewRef.current) dragDropPreviewRef.current.style.display = "none";
+                        if (dragOriginGhostRef.current) dragOriginGhostRef.current.style.display = "none";
                         document.body.classList.remove("is-dragging");
 
                         try {
@@ -1895,10 +2111,10 @@ export function StudyCalendar({
                           handlePointerUp as EventListener,
                         );
 
-                        // Reset transform while keeping target column width/left intact
+                        // Reset inline positioning so React's overlap lane geometry always stays authoritative
                         target.style.transform = "";
-                        target.style.left = `calc(${currentDayIndex * (100 / numVisibleDays)}% + 3px)`;
-                        target.style.width = `calc(${100 / numVisibleDays}% - 6px)`;
+                        target.style.left = "";
+                        target.style.width = "";
 
                         if (hasMoved && isDragging) {
                           setUnsyncedChanges(true);
@@ -2013,8 +2229,8 @@ export function StudyCalendar({
                     data-calendar-event="true"
                     className={`absolute rounded-xl px-2.5 py-1.5 overflow-hidden cursor-grab active:cursor-grabbing border ${colorClass} ${dragEventId === ev.id ? "opacity-80 shadow-2xl z-50 ring-2 ring-indigo-500" : "z-40 shadow-sm"} group touch-none select-none no-swipe`}
                     style={{
-                      left: `calc(${dayIndex * (100 / visibleDays.length)}% + 3px)`,
-                      width: `calc(${100 / visibleDays.length}% - 6px)`,
+                      left: `calc(${laneLeftPct}% + 3px)`,
+                      width: `calc(${laneWidthPct}% - 6px)`,
                       top: `${displayStartHour * 80}px`,
                       height: `${Math.max(38, displayDuration * 80 - 2)}px`,
                     }}
@@ -2309,8 +2525,8 @@ export function StudyCalendar({
                           let newDurationMins =
                             originalDurationMins + rawDeltaMins;
 
-                          if (newDurationMins < 5) newDurationMins = 5; // Minimum 5 minutes
-                          newDurationMins = Math.round(newDurationMins); // Exact minute precision
+                          if (newDurationMins < 15) newDurationMins = 15; // Minimum 15 minutes matching scheduler
+                          newDurationMins = Math.round(newDurationMins / 5) * 5; // Clean 5-minute resize increments
 
                           const maxDurationMins = (24 - startHour) * 60;
                           if (newDurationMins > maxDurationMins)
@@ -2332,7 +2548,7 @@ export function StudyCalendar({
                               const tempEnd = new Date(
                                 ev.start.getTime() + newDurationMins * 60000,
                               );
-                              timeEl.innerHTML = `${format(ev.start, "h:mm a")} <span class="mx-0.5 text-slate-400">→</span> ${format(tempEnd, "h:mm a")}`;
+                              timeEl.textContent = `${format(ev.start, "h:mm a")} → ${format(tempEnd, "h:mm a")}`;
                             }
                             const durationEl = eventCard?.querySelector(
                               '[data-duration-display="true"]',
@@ -2352,11 +2568,7 @@ export function StudyCalendar({
                                           ? 50
                                           : 40),
                               );
-                              durationEl.innerHTML = `
-                            <svg class="w-2.5 h-2.5 inline-block mr-1 align-middle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-top: -2px;"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                            ${h > 0 ? `${h}h ` : ""}${m}m
-                            <span class="font-bold text-yellow-600 dark:text-yellow-400 ml-1">+${xp} XP</span>
-                          `;
+                              durationEl.textContent = `${h > 0 ? `${h}h ` : ""}${m}m · +${xp} XP`;
                             }
                           }
                         };
@@ -2540,7 +2752,8 @@ export function StudyCalendar({
                     </div>
                   </div>
                 );
-              })}
+              });
+            })()}
           </div>
         </div>
       </div>
@@ -2615,8 +2828,9 @@ export function StudyCalendar({
     }
 
     return (
-      <div className="flex-1 flex flex-col bg-slate-50 dark:bg-[#121212] overflow-y-auto">
-        <div className="grid grid-cols-7 border-b border-slate-200 dark:border-white/5 bg-white dark:bg-[#1a1a1a]">
+      <div className="flex-1 flex flex-col bg-slate-50 dark:bg-[#121212] overflow-auto">
+        <div className="min-w-[560px] flex-1 flex flex-col">
+        <div className="grid grid-cols-7 border-b border-slate-200 dark:border-white/5 bg-white dark:bg-[#1a1a1a] sticky top-0 z-10">
           {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => (
             <div
               key={day}
@@ -2660,6 +2874,7 @@ export function StudyCalendar({
               </div>
             );
           })}
+        </div>
         </div>
       </div>
     );
@@ -3486,52 +3701,92 @@ export function StudyCalendar({
           )}
         </AnimatePresence>
 
-        {/* Desktop Sidebar */}
-        <div className="hidden md:flex w-64 border-r border-slate-200 dark:border-white/5 flex-col flex-shrink-0 dark:bg-[#070b12] bg-slate-50 order-2 md:order-1 h-full min-h-0">
-          <div className="p-6 pb-2 flex-shrink-0">
-            <h1 className="text-xl font-bold flex items-center gap-2 tracking-tight text-indigo-600 dark:text-indigo-400">
-              <CalendarIcon className="w-5 h-5" />
-              Schedule
-            </h1>
-          </div>
-          <div className="p-6 flex-1 overflow-y-auto space-y-6 custom-calendar-scrollbar min-h-0">
-            {renderSidebarContents("desktop")}
-          </div>
-        </div>
+        {/* Desktop Sidebar (Collapsible) */}
+        <AnimatePresence initial={false}>
+          {showDesktopSidebar && (
+            <motion.aside
+              key="desktop-calendar-sidebar"
+              initial={{ width: 0, opacity: 0 }}
+              animate={{ width: 256, opacity: 1 }}
+              exit={{ width: 0, opacity: 0 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              aria-label="Schedule Sidebar"
+              className="hidden md:flex border-r border-slate-200 dark:border-white/5 flex-col flex-shrink-0 dark:bg-[#070b12] bg-slate-50 order-2 md:order-1 h-full min-h-0 overflow-hidden"
+            >
+              <div className="w-64 flex flex-col h-full min-h-0">
+                <div className="p-6 pb-2 flex items-center justify-between flex-shrink-0">
+                  <h1 className="text-xl font-bold flex items-center gap-2 tracking-tight text-indigo-600 dark:text-indigo-400">
+                    <CalendarIcon className="w-5 h-5" />
+                    Schedule
+                  </h1>
+                  <button
+                    type="button"
+                    onClick={toggleDesktopSidebar}
+                    aria-label="Close Schedule Sidebar"
+                    title="Collapse Sidebar"
+                    className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors"
+                  >
+                    <PanelLeftClose className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="p-5 pt-3 flex-1 overflow-y-auto space-y-5 custom-calendar-scrollbar [scrollbar-width:thin] [scrollbar-color:rgba(148,163,184,0.28)_transparent] min-h-0">
+                  {renderSidebarContents("desktop")}
+                </div>
+              </div>
+            </motion.aside>
+          )}
+        </AnimatePresence>
 
         {/* Main Content Area */}
-        <div className="flex-1 flex flex-col bg-white dark:bg-[#121212] order-1 md:order-2 h-full min-h-0">
+        <div className="flex-1 flex flex-col bg-white dark:bg-[#121212] order-1 md:order-2 h-full min-h-0 min-w-0">
           {/* Header */}
-          <div className="min-h-[80px] py-4 md:py-0 border-b border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between px-4 md:px-6 bg-white dark:bg-[#1A1A1A] gap-4 shrink-0">
-            <div className="flex items-center gap-2 md:gap-4">
+          <div className="min-h-[68px] py-2.5 px-3 md:px-4 border-b border-slate-200 dark:border-white/10 flex flex-wrap lg:flex-nowrap items-center justify-between bg-white dark:bg-[#1A1A1A] gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 md:gap-2 min-w-0">
               <button
+                type="button"
                 onClick={() => setShowMobileSidebar(true)}
-                className="md:hidden p-2 bg-slate-100 dark:bg-white/5 rounded-lg hover:bg-slate-200 dark:hover:bg-white/10 transition-colors mr-1"
+                aria-label="Open Schedule Sidebar"
+                aria-expanded={showMobileSidebar}
+                className="md:hidden p-2 bg-slate-100 dark:bg-white/5 rounded-lg hover:bg-slate-200 dark:hover:bg-white/10 transition-colors"
                 title="Open Schedule Sidebar"
               >
                 <Menu className="w-5 h-5 text-slate-600 dark:text-slate-300" />
               </button>
               <button
+                type="button"
+                onClick={toggleDesktopSidebar}
+                aria-label={showDesktopSidebar ? "Close Schedule Sidebar" : "Open Schedule Sidebar"}
+                aria-expanded={showDesktopSidebar}
+                className="hidden md:inline-flex items-center justify-center p-2 bg-slate-100 dark:bg-white/5 rounded-lg hover:bg-slate-200 dark:hover:bg-white/10 text-slate-600 dark:text-slate-300 transition-colors shrink-0"
+                title={showDesktopSidebar ? "Hide Sidebar" : "Show Sidebar"}
+              >
+                {showDesktopSidebar ? (
+                  <PanelLeftClose className="w-4 h-4" />
+                ) : (
+                  <PanelLeftOpen className="w-4 h-4" />
+                )}
+              </button>
+              <button
                 onClick={() => setCurrentDate(new Date())}
-                className="hidden sm:block px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-lg text-sm font-semibold hover:bg-slate-50 dark:hover:bg-white/5 transition-colors"
+                className="hidden sm:block px-3 py-1.5 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold hover:bg-slate-50 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0"
               >
                 Today
               </button>
-              <div className="flex gap-1">
+              <div className="flex gap-0.5 shrink-0">
                 <button
                   onClick={handlePrev}
-                  className="p-2 hover:bg-slate-100 dark:hover:bg-white/5 rounded-full"
+                  className="p-1.5 hover:bg-slate-100 dark:hover:bg-white/5 rounded-full"
                 >
-                  <ChevronLeft className="w-5 h-5" />
+                  <ChevronLeft className="w-4 h-4" />
                 </button>
                 <button
                   onClick={handleNext}
-                  className="p-2 hover:bg-slate-100 dark:hover:bg-white/5 rounded-full"
+                  className="p-1.5 hover:bg-slate-100 dark:hover:bg-white/5 rounded-full"
                 >
-                  <ChevronRight className="w-5 h-5" />
+                  <ChevronRight className="w-4 h-4" />
                 </button>
               </div>
-              <h2 className="text-lg md:text-xl font-semibold tracking-tight min-w-[150px]">
+              <h2 className="text-sm md:text-base xl:text-lg font-semibold tracking-tight whitespace-nowrap truncate">
                 {view === "Month"
                   ? safeFormat(currentDate, "MMMM yyyy")
                   : view === "Day"
@@ -3540,14 +3795,14 @@ export function StudyCalendar({
               </h2>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-1.5 xl:gap-2 shrink-0 flex-wrap lg:flex-nowrap">
               <button
                 onClick={() => setShowSpacedMemory(true)}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs md:text-sm font-bold bg-purple-600/20 text-purple-700 dark:text-purple-300 border border-purple-500/40 hover:bg-purple-600 hover:text-white transition-all shadow-sm"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-purple-600/20 text-purple-700 dark:text-purple-300 border border-purple-500/40 hover:bg-purple-600 hover:text-white transition-all shadow-sm whitespace-nowrap"
                 title="Spaced Memory Consolidation Queue"
               >
-                <BrainCircuit className="w-4 h-4 text-purple-500" />
-                <span className="hidden sm:inline">Spaced Review</span>
+                <BrainCircuit className="w-3.5 h-3.5 text-purple-500" />
+                <span className="hidden xl:inline">Spaced Review</span>
               </button>
               {!isOnline ? (
                 <span
@@ -3607,7 +3862,7 @@ export function StudyCalendar({
               <button
                 onClick={() => handleCalendarSync()}
                 disabled={isSyncing}
-                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-all shadow-md disabled:opacity-50 disabled:animate-none ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shadow-md whitespace-nowrap disabled:opacity-50 disabled:animate-none ${
                   unsyncedChanges
                     ? "bg-indigo-600 hover:bg-indigo-700 text-white animate-pulse"
                     : "bg-indigo-500/80 hover:bg-indigo-600 text-white shadow-[0_0_12px_rgba(79,70,229,0.5)]"
@@ -3615,12 +3870,12 @@ export function StudyCalendar({
               >
                 {isSyncing ? "Syncing..." : "Apply Timeline"}
               </button>
-              <div className="flex bg-slate-100 dark:bg-black/50 p-1 rounded-xl">
+              <div className="flex bg-slate-100 dark:bg-black/50 p-1 rounded-xl shrink-0">
                 {(["Day", "3 Days", "Week", "Month"] as const).map((v) => (
                   <button
                     key={v}
                     onClick={() => setView(v)}
-                    className={`px-3 py-1.5 rounded-lg text-xs md:text-sm font-medium transition-all ${view === v ? "bg-indigo-600 text-white shadow-md" : "text-slate-500 hover:text-slate-800 dark:hover:text-white"}`}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-all ${view === v ? "bg-indigo-600 text-white shadow-md" : "text-slate-500 hover:text-slate-800 dark:hover:text-white"}`}
                   >
                     {v}
                   </button>
@@ -3629,7 +3884,7 @@ export function StudyCalendar({
               {onClose && (
                 <button
                   onClick={onClose}
-                  className="p-2 md:px-3 md:py-2 bg-rose-500/10 dark:bg-rose-500/20 hover:bg-rose-600 hover:text-white text-rose-600 dark:text-rose-400 rounded-xl transition-all flex items-center justify-center shrink-0 ml-1 font-semibold gap-1.5 text-xs md:text-sm"
+                  className="p-1.5 md:px-2.5 md:py-1.5 bg-rose-500/10 dark:bg-rose-500/20 hover:bg-rose-600 hover:text-white text-rose-600 dark:text-rose-400 rounded-xl transition-all flex items-center justify-center shrink-0 font-semibold gap-1 text-xs whitespace-nowrap"
                   title="Close Fullscreen Calendar"
                 >
                   <X className="w-4 h-4" />

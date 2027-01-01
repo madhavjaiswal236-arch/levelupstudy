@@ -477,7 +477,86 @@ describe('End-to-end ₹9 Trial vs ₹99 Lifetime & security simulations', () =>
     expect(exRes.status).toBe(200);
     expect(exJson.refresh_token).toBeUndefined();
     expect(exJson.has_refresh_cookie).toBe(true);
+    expect(exJson.refresh_cookie_reason).toBeNull();
     expect(exRes.headers.get('Set-Cookie')).toContain('HttpOnly');
+
+    // Missing/short SESSION_SECRET reports refresh_cookie_reason instead of silently dropping offline persistence
+    const noSecretRes = await handleRequest(
+      new Request('https://w.test/api/auth/google/exchange', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://levelupstudy.vercel.app' },
+        body: JSON.stringify({ code: 'auth_code_2', code_verifier: 'pkce_456' }),
+      }),
+      { ...ENV, SESSION_SECRET: '' },
+      {
+        fetchImpl: async () => new Response(JSON.stringify({ access_token: 'acc_2', refresh_token: 'SECRET_RT_2', expires_in: 3600 }), { status: 200 }),
+      },
+    );
+    const noSecretJson: any = await noSecretRes.json();
+    expect(noSecretRes.status).toBe(200);
+    expect(noSecretJson.has_refresh_cookie).toBe(false);
+    expect(noSecretJson.refresh_cookie_reason).toBe('missing_session_secret');
+    expect(noSecretRes.headers.get('Set-Cookie')).toBeNull();
+
+    // Successful cookie refresh renews the rolling 180-day HttpOnly cookie
+    const setCookiePair = (exRes.headers.get('Set-Cookie') || '').split(';')[0];
+    const okRefreshRes = await handleRequest(
+      new Request('https://w.test/api/auth/google/refresh', {
+        method: 'POST',
+        headers: { Origin: 'https://levelupstudy.vercel.app', Cookie: setCookiePair, 'Content-Type': 'application/json' },
+        body: '{}',
+      }),
+      ENV,
+      {
+        fetchImpl: async () => new Response(JSON.stringify({ access_token: 'acc_refreshed', expires_in: 3600 }), { status: 200 }),
+      },
+    );
+    expect(okRefreshRes.status).toBe(200);
+    expect(okRefreshRes.headers.get('Set-Cookie')).toContain('HttpOnly');
+    expect(okRefreshRes.headers.get('Set-Cookie')).toContain('Max-Age=15552000');
+
+    // Cookie present but SESSION_SECRET missing/short returns 503 missing_session_secret (does not clear cookie)
+    const undecryptableRes = await handleRequest(
+      new Request('https://w.test/api/auth/google/refresh', {
+        method: 'POST',
+        headers: { Origin: 'https://levelupstudy.vercel.app', Cookie: setCookiePair, 'Content-Type': 'application/json' },
+        body: '{}',
+      }),
+      { ...ENV, SESSION_SECRET: '' },
+    );
+    const undecryptableJson: any = await undecryptableRes.json();
+    expect(undecryptableRes.status).toBe(503);
+    expect(undecryptableJson.details).toBe('missing_session_secret');
+    expect(undecryptableRes.headers.get('Set-Cookie')).toBeNull();
+
+    // Transient Google 5xx during refresh returns 503 (preserving cookie), while invalid_grant returns 401 and clears cookie
+    const transientRes = await handleRequest(
+      new Request('https://w.test/api/auth/google/refresh', {
+        method: 'POST',
+        headers: { Origin: 'https://levelupstudy.vercel.app', Cookie: setCookiePair, 'Content-Type': 'application/json' },
+        body: '{}',
+      }),
+      ENV,
+      {
+        fetchImpl: async () => new Response(JSON.stringify({ error: 'temporarily_unavailable' }), { status: 503 }),
+      },
+    );
+    expect(transientRes.status).toBe(503);
+    expect(transientRes.headers.get('Set-Cookie')).toBeNull();
+
+    const revokedRes = await handleRequest(
+      new Request('https://w.test/api/auth/google/refresh', {
+        method: 'POST',
+        headers: { Origin: 'https://levelupstudy.vercel.app', Cookie: setCookiePair, 'Content-Type': 'application/json' },
+        body: '{}',
+      }),
+      ENV,
+      {
+        fetchImpl: async () => new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 }),
+      },
+    );
+    expect(revokedRes.status).toBe(401);
+    expect(revokedRes.headers.get('Set-Cookie')).toContain('Max-Age=0');
 
     // AI chat preserves studentContext inside <student_telemetry> and strips leading model turn + injection tags
     let geminiPayload: any = null;

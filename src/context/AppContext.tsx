@@ -35,7 +35,7 @@ import React, {
   useMemo,
   useCallback,
 } from "react";
-import { initAuth } from "@/lib/firebase";
+import { initAuth, subscribeAccessToken } from "@/lib/firebase";
 import { BacklogPlan } from "@/lib/backlog/types";
 export type { BacklogPlan };
 import { reconstructPlanFromTodos } from "@/lib/backlog/engine";
@@ -1162,7 +1162,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (user) migrateLegacyUnscopedDataToNamespace(ns);
       setIdentity({ user, hasToken: Boolean(token) });
     });
-    return () => { live = false; unsubscribe?.(); };
+    const unsubscribeToken = subscribeAccessToken((nextToken) => {
+      if (!live) return;
+      const nextHasToken = Boolean(nextToken);
+      setIdentity((prev) => (prev && prev.hasToken !== nextHasToken ? { ...prev, hasToken: nextHasToken } : prev));
+    });
+    return () => { live = false; unsubscribe?.(); unsubscribeToken(); };
   }, []);
   if (!identity) return <div role="status" className="p-6">Loading study profile…</div>;
   return <ProfileProvider key={identity.user?.uid || "guest"} {...identity}>{children}</ProfileProvider>;

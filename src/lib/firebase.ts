@@ -499,7 +499,72 @@ export async function generatePkceChallenge(verifier: string): Promise<string | 
   }
 }
 
-let hasWebRefreshCookieHint = false;
+const WEB_OFFLINE_LINKED_HINT_KEY = 'google_calendar_offline_linked';
+let hasWebRefreshCookieHint =
+  typeof window !== 'undefined' && !Capacitor.isNativePlatform()
+    ? (() => {
+        try {
+          return localStorage.getItem(WEB_OFFLINE_LINKED_HINT_KEY) === '1';
+        } catch {
+          return false;
+        }
+      })()
+    : false;
+
+const setWebRefreshCookieHint = (linked: boolean) => {
+  hasWebRefreshCookieHint = linked;
+  if (typeof window === 'undefined' || Capacitor.isNativePlatform()) return;
+  try {
+    if (linked) localStorage.setItem(WEB_OFFLINE_LINKED_HINT_KEY, '1');
+    else localStorage.removeItem(WEB_OFFLINE_LINKED_HINT_KEY);
+  } catch {
+    // ignore storage errors
+  }
+};
+
+export type RefreshFailureKind =
+  | 'none'
+  | 'network'
+  | 'transient'
+  | 'revoked'
+  | 'missing_cookie'
+  | 'missing_session_secret';
+
+let lastOfflineLinkWarning: string | null = null;
+let lastRefreshFailureKind: RefreshFailureKind = 'none';
+const accessTokenListeners = new Set<(token: string | null, expiresAt: number) => void>();
+
+const notifyAccessTokenListeners = (token: string | null, expiresAt: number) => {
+  accessTokenListeners.forEach((listener) => {
+    try {
+      listener(token, expiresAt);
+    } catch {
+      // ignore subscriber errors
+    }
+  });
+};
+
+export const subscribeAccessToken = (
+  listener: (token: string | null, expiresAt: number) => void
+): (() => void) => {
+  accessTokenListeners.add(listener);
+  return () => {
+    accessTokenListeners.delete(listener);
+  };
+};
+
+export const getLastOfflineLinkWarning = (): string | null => lastOfflineLinkWarning;
+
+export const getLastRefreshFailureKind = (): RefreshFailureKind => lastRefreshFailureKind;
+
+export const getAccessTokenExpiresAt = (): number => cachedTokenExpiresAt;
+
+export const hasOfflineSessionCandidate = async (): Promise<boolean> => {
+  if (Capacitor.isNativePlatform()) {
+    return Boolean(await getRefreshToken());
+  }
+  return hasWebRefreshCookieHint;
+};
 
 export const persistRefreshToken = async (token: string | null) => {
   if (Capacitor.isNativePlatform()) {
@@ -518,7 +583,7 @@ export const persistRefreshToken = async (token: string | null) => {
     cachedRefreshToken = null;
     purgeLegacyWebTokenStorage();
     if (!token) {
-      hasWebRefreshCookieHint = false;
+      setWebRefreshCookieHint(false);
     }
   }
 };
@@ -543,6 +608,7 @@ let pendingSignInPromise: Promise<{ user: User; accessToken: string } | null> | 
 const persistOAuthToken = async (token: string | null, expiresAt: number) => {
   cachedAccessToken = token;
   cachedTokenExpiresAt = expiresAt;
+  notifyAccessTokenListeners(token, expiresAt);
   try {
     if (Capacitor.isNativePlatform()) {
       if (token) {
@@ -564,7 +630,7 @@ const persistOAuthToken = async (token: string | null, expiresAt: number) => {
 export const invalidateOAuthToken = async () => {
   await persistOAuthToken(null, 0);
   await persistRefreshToken(null);
-  hasWebRefreshCookieHint = false;
+  setWebRefreshCookieHint(false);
   if (typeof window !== 'undefined' && !Capacitor.isNativePlatform()) {
     try {
       await fetch(getApiBaseUrl() + '/api/auth/google/logout', {
@@ -884,7 +950,14 @@ export const refreshGoogleToken = async (options?: { forceRefresh?: boolean }): 
     try {
       // 1. If in-memory token is still fresh (with 30s safety buffer), return it immediately unless forced
       if (!forceRefresh && Date.now() < cachedTokenExpiresAt - 30000 && cachedAccessToken) {
+        lastRefreshFailureKind = 'none';
         return cachedAccessToken;
+      }
+
+      // Avoid disruptive native prompts or doomed requests while offline; caller retries on reconnect
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        lastRefreshFailureKind = 'network';
+        return null;
       }
 
       // 2. Native Android / iOS platform (Capacitor)
@@ -894,6 +967,8 @@ export const refreshGoogleToken = async (options?: { forceRefresh?: boolean }): 
             scopes: ['https://www.googleapis.com/auth/calendar', 'https://www.googleapis.com/auth/tasks'],
           });
           if (result.credential?.accessToken) {
+            lastRefreshFailureKind = 'none';
+            lastOfflineLinkWarning = null;
             const exp = Date.now() + 3500 * 1000;
             await persistOAuthToken(result.credential.accessToken, exp);
             return cachedAccessToken;
@@ -921,27 +996,53 @@ export const refreshGoogleToken = async (options?: { forceRefresh?: boolean }): 
           if (res.ok) {
             const data = await res.json();
             if (data.access_token) {
-              hasWebRefreshCookieHint = true;
+              lastRefreshFailureKind = 'none';
+              lastOfflineLinkWarning = null;
+              if (!isNative) setWebRefreshCookieHint(true);
               const exp = Date.now() + (data.expires_in || 3500) * 1000;
               await persistOAuthToken(data.access_token, exp);
               return data.access_token;
             }
+            lastRefreshFailureKind = 'transient';
           } else {
             const errData = await res.json().catch(() => ({}));
-            if (
-              res.status === 401 ||
-              errData?.details?.includes('invalid_grant') ||
-              errData?.error?.includes('invalid_grant')
+            const errDetails = String(errData?.details || '').toLowerCase();
+            const errText = `${errDetails} ${errData?.error || ''}`.toLowerCase();
+            if (errDetails === 'missing_session_secret') {
+              lastRefreshFailureKind = 'missing_session_secret';
+              lastOfflineLinkWarning =
+                'Server SESSION_SECRET (32+ chars) is missing or invalid in production; configure it and redeploy so Google Calendar stays signed in permanently.';
+              if (res.status === 401) {
+                setWebRefreshCookieHint(false);
+              }
+            } else if (
+              res.status === 401 &&
+              (errText.includes('invalid_grant') ||
+                errText.includes('revoked') ||
+                errText.includes('unauthorized_client'))
             ) {
-              hasWebRefreshCookieHint = false;
+              lastRefreshFailureKind = 'revoked';
+              setWebRefreshCookieHint(false);
               if (isNative) {
                 await persistRefreshToken(null);
               }
+            } else if (
+              res.status === 401 &&
+              errText.includes('missing or expired google session cookie')
+            ) {
+              lastRefreshFailureKind = 'missing_cookie';
+              setWebRefreshCookieHint(false);
+            } else {
+              // 503, 5xx, 429, or unknown transient failure — keep offline hint intact for automatic retry
+              lastRefreshFailureKind = 'transient';
             }
           }
         } catch (fetchErr) {
+          lastRefreshFailureKind = 'network';
           console.warn('Network error during background token refresh:', fetchErr);
         }
+      } else {
+        lastRefreshFailureKind = 'missing_cookie';
       }
 
       return null;
@@ -1002,11 +1103,25 @@ export const connectGoogleCalendarOffline = async (
     const data = await res.json();
     if (data.access_token) {
       const exp = Date.now() + (data.expires_in || 3500) * 1000;
+      lastRefreshFailureKind = 'none';
+      lastOfflineLinkWarning = null;
       await persistOAuthToken(data.access_token, exp);
-      if (isNative && data.refresh_token) {
-        await persistRefreshToken(data.refresh_token);
+      if (isNative) {
+        if (data.refresh_token) {
+          await persistRefreshToken(data.refresh_token);
+        } else {
+          lastOfflineLinkWarning =
+            'Connected for ~1 hour only: server did not issue a native offline refresh token for Android.';
+        }
       } else if (data.has_refresh_cookie) {
-        hasWebRefreshCookieHint = true;
+        setWebRefreshCookieHint(true);
+      } else if (data.refresh_cookie_reason === 'missing_session_secret') {
+        setWebRefreshCookieHint(false);
+        lastOfflineLinkWarning =
+          'Connected for ~1 hour only: set an independent SESSION_SECRET (32+ chars) in your server/Vercel environment variables and redeploy to keep Google Calendar signed in permanently.';
+      } else if (data.refresh_cookie_reason === 'no_google_refresh_token' && !hasWebRefreshCookieHint) {
+        lastOfflineLinkWarning =
+          'Connected for ~1 hour only: Google did not return an offline refresh token. Reconnect once and approve Calendar access to enable permanent login.';
       }
       if (data.client_id && typeof window !== 'undefined') {
         try {
@@ -1041,7 +1156,7 @@ export const connectGoogleCalendarOffline = async (
       }
 
       if (previousUid && fbUser && fbUser.uid !== previousUid) {
-        hasWebRefreshCookieHint = Boolean(data.has_refresh_cookie);
+        setWebRefreshCookieHint(Boolean(data.has_refresh_cookie));
       }
 
       return {

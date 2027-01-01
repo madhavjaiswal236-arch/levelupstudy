@@ -14,7 +14,7 @@ async function verifyEvent(calendarId: string, eventId: string, owner?: EventOwn
   const event = await res.json();
   return event.id === eventId && isOwnedCalendarEvent(event, owner);
 }
-import { getAccessToken, refreshGoogleToken, invalidateOAuthToken } from './firebase';
+import { getAccessToken, refreshGoogleToken } from './firebase';
 import { getActiveStudyBlock, calculateNextAvailableStudySlot, formatLocalISO } from './studyBlock';
 
 export const LEVELUP_CALENDAR_SUMMARY = 'LevelUp Study';
@@ -158,7 +158,6 @@ async function fetchGoogleApi(
           continue;
         } else {
           resetStudyCalendarCache();
-          await invalidateOAuthToken();
         }
       }
 
@@ -220,7 +219,6 @@ export async function getOrCreateStudyCalendarId(): Promise<string> {
       if (!listRes.ok) {
         if (listRes.status === 401) {
           resetStudyCalendarCache();
-          await invalidateOAuthToken();
           throw new Error('Google Calendar access token expired.');
         }
         throw new Error(`Unable to list Google Calendars (HTTP ${listRes.status}).`);
@@ -259,7 +257,6 @@ export async function getOrCreateStudyCalendarId(): Promise<string> {
       if (!createRes.ok) {
         if (createRes.status === 401) {
           resetStudyCalendarCache();
-          await invalidateOAuthToken();
           throw new Error('Google Calendar access token expired.');
         }
         const errText = await createRes.text().catch(() => '');
@@ -420,7 +417,6 @@ export async function createCalendarEvent(
       const errorText = await res.text();
       if (res.status === 401) {
         resetStudyCalendarCache();
-        await invalidateOAuthToken();
         throw new Error('Google Calendar access token expired.');
       }
       if (res.status === 404 && !isRetry) {
@@ -510,7 +506,6 @@ export async function createCalendarEventDirect(
     const errorText = await res.text();
     if (res.status === 401) {
       resetStudyCalendarCache();
-      await invalidateOAuthToken();
       throw new Error('Google Calendar access token expired.');
     }
     if (res.status === 404) {
@@ -592,7 +587,6 @@ export async function deleteCalendarEvent(eventId: string, owner?: EventOwner): 
     if (!res.ok && res.status !== 410 && res.status !== 404) {
       if (res.status === 401) {
         resetStudyCalendarCache();
-        await invalidateOAuthToken();
       }
       return false;
     }
@@ -649,7 +643,6 @@ export async function rescheduleCalendarEvents(
       if (!res.ok) {
         if (res.status === 401) {
           resetStudyCalendarCache();
-          await invalidateOAuthToken();
           throw new Error('Google Calendar access token expired.');
         }
         allOk = false;

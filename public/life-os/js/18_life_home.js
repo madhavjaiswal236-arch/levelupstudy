@@ -126,6 +126,7 @@
       draw(); A.onSheet(draw);
     }, 'score');
   }
+  A.explainDay = explain;
   function place(btn, l) { A.panel(btn, 'Counts for', function () { return h('div.poplist', { key: 'l' }, K.AREAS.filter(live).map(function (a) { return h('button.poprow' + (a === l.area ? '.sel' : ''), { type: 'button', key: a, onclick: function () { A.closePop(true); A.change(function (s) { var x = l.item ? A.findItem(l.item, s) : A.byId(s.habits, l.habit); if (x) x.area = a; }); } }, icon(a), h('span', { text: K.AREA_NAMES[a] })); })); }); }
 
   /* ================= cards ================= */

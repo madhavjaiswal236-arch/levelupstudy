@@ -34,8 +34,8 @@
     var d = localDefaults();
     return {
       v: VERSION,
-      profile: { name: '', setup: false, unit: d.unit, target: d.unit === 'oz' ? 64 * WP.parse.OZ : 2000, weekStart: d.weekStart, clock: d.clock, reminders: false, sound: false, glass: { oz: 8, ml: 250 }, sizes: { oz: [4, 16, 24], ml: [125, 500, 750] }, lengths: [25, 50, 90], weekView: 'week', weight: d.unit === 'oz' ? 'lb' : 'kg', dist: d.unit === 'oz' ? 'mi' : 'km', cal: null, pro: null, lift: null, chart: 'lift', cards: null, areas: {}, bookGoal: null, readGoal: null, money: null, sleepGoal: null },
-      items: [], water: {}, food: {}, scale: {}, habits: [], goals: [], focus: { sessions: [], active: null }, journal: {}, workout: WP.train.blank(), supps: [], books: [], streaks: [], people: [], money: { savings: [], bills: [], spent: {} }, sleep: {}
+      profile: { name: '', setup: false, unit: d.unit, target: d.unit === 'oz' ? 64 * WP.parse.OZ : 2000, weekStart: d.weekStart, clock: d.clock, reminders: false, sound: false, glass: { oz: 8, ml: 250 }, sizes: { oz: [4, 16, 24], ml: [125, 500, 750] }, lengths: [25, 50, 90], weekView: 'week', weight: d.unit === 'oz' ? 'lb' : 'kg', dist: d.unit === 'oz' ? 'mi' : 'km', cal: null, pro: null, lift: null, chart: 'lift', cards: null, areas: {}, bookGoal: null, readGoal: null, money: null, sleepGoal: null, theme: 'guts', bodyView: '3d', waterView: 'potion', openingOnLaunch: true, aim: '', cardioGoal: null, incGoal: null, topGoal: null, focusAreas: [], navOrder: null, pagesHidden: [], interviewDone: false, igFollowers: null },
+      items: [], water: {}, food: {}, scale: {}, habits: [], goals: [], focus: { sessions: [], active: null }, journal: {}, workout: WP.train.blank(), supps: [], books: [], streaks: [], people: [], money: { savings: [], bills: [], spent: {}, income: {}, skippedCsv: [] }, sleep: {}, vitals: {}, savedMeals: [], cardio: {}, meditation: {}, brainMix: {}, learn: { got: {}, made: [], best: {}, track: 'Mind' }, mainQuests: [{ n: '', now: '', to: '' }, { n: '', now: '', to: '' }, { n: '', now: '', to: '' }], dayLocks: {}
     };
   }
   function arr(x) { return Array.isArray(x) ? x : []; }
@@ -79,6 +79,20 @@
     WP.kit.AREAS.forEach(function (a) { if (obj(p.areas)[a] === false) b.profile.areas[a] = false; });
     b.profile.bookGoal = p.bookGoal >= 1 && p.bookGoal <= 1000 ? Math.round(p.bookGoal) : null; b.profile.readGoal = p.readGoal >= 1 && p.readGoal <= 1000 ? Math.round(p.readGoal) : null; b.profile.money = ['$', '\u20ac', '\u00a3', '\u20b9', ''].indexOf(p.money) >= 0 ? p.money : null; b.profile.sleepGoal = p.sleepGoal >= 60 && p.sleepGoal <= 960 ? Math.round(p.sleepGoal) : null;
     b.profile.reminders = !!p.reminders; b.profile.sound = !!p.sound;
+    var THEMES = ['guts', 'ship', 'twilight', 'empire', 'sierra', 'wave', 'vesuvius', 'campfire', 'custom'];
+    b.profile.theme = THEMES.indexOf(p.theme) >= 0 ? p.theme : 'guts';
+    b.profile.bodyView = p.bodyView === '2d' ? '2d' : '3d';
+    b.profile.waterView = p.waterView === 'glass' ? 'glass' : 'potion';
+    b.profile.openingOnLaunch = p.openingOnLaunch !== false;
+    b.profile.aim = ['fat', 'muscle', 'healthy'].indexOf(p.aim) >= 0 ? p.aim : '';
+    b.profile.cardioGoal = p.cardioGoal >= 10 && p.cardioGoal <= 2000 ? Math.round(+p.cardioGoal) : null;
+    b.profile.incGoal = p.incGoal > 0 && p.incGoal <= 1e8 ? Math.round(+p.incGoal * 100) / 100 : null;
+    b.profile.topGoal = p.topGoal > 0 && p.topGoal <= 1e8 ? Math.round(+p.topGoal * 100) / 100 : null;
+    b.profile.focusAreas = arr(p.focusAreas).filter(function (x) { return ['body', 'money', 'mind', 'calm', 'study'].indexOf(x) >= 0; });
+    b.profile.navOrder = Array.isArray(p.navOrder) ? p.navOrder.filter(function (x) { return typeof x === 'string'; }).slice(0, 12) : null;
+    b.profile.pagesHidden = arr(p.pagesHidden).filter(function (x) { return typeof x === 'string' && x !== 'today' && x !== 'settings'; }).slice(0, 12);
+    b.profile.interviewDone = !!p.interviewDone;
+    b.profile.igFollowers = p.igFollowers && p.igFollowers.n > 0 ? { n: Math.round(+p.igFollowers.n), at: +p.igFollowers.at || 0 } : null;
     b.items = arr(d.items).filter(function (x) { return x && typeof x.title === 'string' && x.id; }).map(function (x) {
       var it = { id: String(x.id), title: str(x.title, 500), date: D.isDateStr(x.date) ? x.date : null, time: mins(x.time), dur: x.dur > 0 && x.dur <= 1440 ? Math.round(x.dur) : null, done: !!x.done };
       if (x.doneAt) it.doneAt = D.isDateStr(x.doneAt) ? x.doneAt : null;
@@ -102,7 +116,20 @@
       var out = arr(list).filter(function (e) { return e && e.ml > 0 && e.ml <= 10000; }).map(function (e) { return { id: String(e.id || uid()), ml: +e.ml }; });
       return out.length ? out : null;
     });
-    b.food = dateMap(d.food, function (l) { return WP.fuel.cleanFood(l, uid); }); b.scale = dateMap(d.scale, WP.fuel.cleanScale);
+    b.food = dateMap(d.food, function (l) {
+      var clean = WP.fuel.cleanFood(l, uid);
+      var raw = arr(l);
+      return clean.map(function (f, i) {
+        var src = raw.filter(function (r) { return r && (r.id === f.id || r.name === f.name); })[0] || raw[i];
+        if (src && WP.li) {
+          var m = WP.li.cleanMicro(src.micro || src.x);
+          if (m) f.micro = m;
+          if (src.creatineG > 0 && src.creatineG <= 30) f.creatineG = Math.round(+src.creatineG * 10) / 10;
+          if (typeof src.mealId === 'string' && src.mealId) f.mealId = src.mealId.slice(0, 64);
+        }
+        return f;
+      });
+    }); b.scale = dateMap(d.scale, WP.fuel.cleanScale);
     b.habits = arr(d.habits).filter(function (h) { return h && typeof h.name === 'string' && h.id; }).map(function (h) {
       return { id: String(h.id), area: WP.kit.AREAS.indexOf(h.area) >= 0 ? h.area : undefined, name: str(h.name, 200), days: arr(h.days).filter(function (x) { return x >= 0 && x <= 6; }), created: D.isDateStr(h.created) ? h.created : D.fromDate(new Date()), log: dateMap(h.log, function (v) { return v ? 1 : null; }) };
     });
@@ -114,6 +141,82 @@
       return o;
     });
     var life = WP.kit.clean(d, uid, D.fromDate(new Date())); Object.keys(life).forEach(function (k) { b[k] = life[k]; });
+    // Preserve optional Locked In supplement label facts on supps
+    if (WP.li && Array.isArray(d.supps)) {
+      b.supps.forEach(function (s) {
+        var raw = d.supps.filter(function (x) { return x && x.id === s.id; })[0];
+        if (!raw) return;
+        if (typeof raw.serving === 'string') s.serving = raw.serving.slice(0, 40);
+        if (raw.nutrients && typeof raw.nutrients === 'object') {
+          var nm = WP.li.cleanMicro(raw.nutrients) || {};
+          if (raw.nutrients.kcal >= 0 && raw.nutrients.kcal <= 2000) nm.kcal = WP.li.r1(+raw.nutrients.kcal);
+          if (raw.nutrients.p >= 0 && raw.nutrients.p <= 200) nm.p = WP.li.r1(+raw.nutrients.p);
+          if (Object.keys(nm).length) s.nutrients = nm;
+        }
+        if (Array.isArray(raw.other)) {
+          s.other = raw.other.slice(0, 12).filter(function (q) { return q && q.n && isFinite(+q.amt); }).map(function (q) { return { n: str(q.n, 40), amt: +q.amt, u: str(q.u, 8) }; });
+        }
+      });
+    }
+    var dm = obj(d.money);
+    b.money.income = dateMap(dm.income, function (list) {
+      var out = arr(list).filter(function (x) { return x && isFinite(+x.amount) && +x.amount !== 0; }).map(function (x) {
+        return { id: String(x.id || uid()), name: str(x.name, 90) || 'Income', amount: Math.round(+x.amount * 100) / 100, source: x.source === 'csv' ? 'csv' : 'manual' };
+      });
+      return out.length ? out : null;
+    });
+    b.money.skippedCsv = arr(dm.skippedCsv).filter(function (x) { return typeof x === 'string'; }).slice(-300);
+    b.vitals = dateMap(d.vitals, function (v) {
+      v = obj(v); var o = {};
+      if (v.sleepScore >= 0 && v.sleepScore <= 100) o.sleepScore = Math.round(+v.sleepScore);
+      if (v.hrv >= 1 && v.hrv <= 300) o.hrv = Math.round(+v.hrv);
+      if (v.rhr >= 20 && v.rhr <= 200) o.rhr = Math.round(+v.rhr);
+      if (v.spo2 >= 50 && v.spo2 <= 100) o.spo2 = Math.round(+v.spo2);
+      if (v.stress >= 0 && v.stress <= 100) o.stress = Math.round(+v.stress);
+      if (v.steps >= 0 && v.steps <= 120000) o.steps = Math.round(+v.steps);
+      if (v.screen >= 0 && v.screen <= 1440) o.screen = Math.round(+v.screen);
+      if (v.mood >= 1 && v.mood <= 10) o.mood = Math.round(+v.mood);
+      return Object.keys(o).length ? o : null;
+    });
+    b.savedMeals = arr(d.savedMeals).filter(function (m) { return m && str(m.name, 80).trim(); }).slice(0, 40).map(function (m) {
+      return { id: String(m.id || uid()), name: str(m.name, 80), aliases: arr(m.aliases).map(function (a) { return str(a, 40); }).filter(Boolean).slice(0, 8), kcal: m.kcal >= 0 && m.kcal <= 6000 ? Math.round(+m.kcal) : null, pro: m.pro >= 0 && m.pro <= 500 ? Math.round(+m.pro * 10) / 10 : null, micro: WP.li ? WP.li.cleanMicro(m.micro) : null, creatineG: m.creatineG > 0 && m.creatineG <= 30 ? Math.round(+m.creatineG * 10) / 10 : 0 };
+    });
+    b.cardio = dateMap(d.cardio, function (list) {
+      var out = arr(list).filter(function (c) { return c && str(c.n, 80).trim(); }).map(function (c) {
+        var clean = WP.li ? WP.li.cardioIn(c) : { n: str(c.n, 80), min: +c.min || 0 };
+        clean.id = String(c.id || uid());
+        return clean;
+      });
+      return out.length ? out : null;
+    });
+    b.meditation = dateMap(d.meditation, function (list) {
+      var out = arr(list).filter(function (x) { return x && +x.min > 0 && +x.min <= 600; }).map(function (x) {
+        return { id: String(x.id || uid()), min: Math.round(+x.min * 10) / 10, at: +x.at || 0 };
+      });
+      return out.length ? out : null;
+    });
+    b.brainMix = dateMap(d.brainMix, function (r) {
+      r = obj(r);
+      if (!(r.score >= 0 && r.score <= 100 && r.rt > 0)) return null;
+      return { rt: Math.round(+r.rt), mem: Math.round(+r.mem || 0), acc: Math.max(0, Math.min(1, +r.acc || 0)), ft: Math.round(+r.ft || 0), score: Math.round(+r.score), dev: r.dev === 'touch' ? 'touch' : 'keys' };
+    });
+    var ln = obj(d.learn);
+    var got = {};
+    Object.keys(obj(ln.got)).forEach(function (k) {
+      var g = ln.got[k];
+      if (g && typeof g === 'object') got[k] = { d: D.isDateStr(g.d) ? g.d : D.fromDate(new Date()), n: Math.max(0, Math.round(+g.n || 0)), due: D.isDateStr(g.due) ? g.due : D.fromDate(new Date()), s: Math.max(0, Math.round(+g.s || 0)) };
+    });
+    b.learn = {
+      got: got,
+      made: arr(ln.made).slice(-80).filter(function (x) { return x && x.id && x.t; }),
+      best: obj(ln.best),
+      track: ['Biz', 'AI', 'Mind'].indexOf(ln.track) >= 0 ? ln.track : 'Mind'
+    };
+    b.mainQuests = [0, 1, 2].map(function (i) {
+      var q = obj(arr(d.mainQuests)[i]);
+      return { n: str(q.n, 100), now: str(q.now, 40), to: str(q.to, 40) };
+    });
+    b.dayLocks = dateMap(d.dayLocks, function (v) { return v ? 1 : null; });
     var f = obj(d.focus), a = f.active;
     b.focus.sessions = arr(f.sessions).filter(function (s) { return s && D.isDateStr(s.date) && s.minutes > 0; }).map(function (s) { return { id: String(s.id || uid()), date: s.date, minutes: Math.round(s.minutes), label: str(s.label, 300), at: +s.at || 0 }; });
     if (a && a.start > 0 && a.length > 0) b.focus.active = { start: +a.start, length: +a.length, pausedAt: a.pausedAt > 0 ? +a.pausedAt : null, paused: +a.paused || 0, itemId: a.itemId ? String(a.itemId) : null, label: str(a.label, 300) };
@@ -191,7 +294,7 @@
     try { d = JSON.parse(text); } catch (e) { throw new Error('That file could not be read as a planner backup.'); }
     if (!d || typeof d !== 'object' || !(d.app === 'life-os' && d.data) && !(d.profile && d.items)) throw new Error('That file is not a planner backup.');
     s = normalize(d.data || d); w = s.workout;
-    s._any = ['items', 'goals', 'habits', 'supps', 'books', 'streaks', 'people'].some(function (k) { return s[k].length; }) || ['water', 'food', 'scale', 'journal', 'sleep'].some(function (k) { return Object.keys(s[k]).length; }) || s.focus.sessions.length > 0 || w.sessions.length > 0 || w.plans.length > 0 || w.exercises.length > 0 || s.money.savings.length > 0 || s.money.bills.length > 0 || Object.keys(s.money.spent).length > 0;
+    s._any = ['items', 'goals', 'habits', 'supps', 'books', 'streaks', 'people', 'savedMeals'].some(function (k) { return s[k].length; }) || ['water', 'food', 'scale', 'journal', 'sleep', 'vitals', 'cardio', 'meditation', 'brainMix', 'dayLocks'].some(function (k) { return Object.keys(s[k]).length; }) || s.focus.sessions.length > 0 || w.sessions.length > 0 || w.plans.length > 0 || w.exercises.length > 0 || s.money.savings.length > 0 || s.money.bills.length > 0 || Object.keys(s.money.spent).length > 0 || Object.keys(s.money.income || {}).length > 0 || Object.keys(s.learn.got || {}).length > 0;
     return s;
   }
   function checkBackup(text) { var s = readBackup(text); if (!s._any) throw new Error('That backup has nothing in it, so nothing was changed.'); delete s._any; return s; }

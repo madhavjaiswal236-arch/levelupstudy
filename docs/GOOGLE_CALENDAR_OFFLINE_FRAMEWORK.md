@@ -41,19 +41,17 @@ sequenceDiagram
     Client->>Backend: POST /api/auth/google/exchange { code }
     Backend->>Google: POST https://oauth2.googleapis.com/token (code + client_secret)
     Google-->>Backend: Returns { access_token (1h), refresh_token (long-lived) }
-    Backend-->>Client: Returns tokens
-    Client->>Client: Stores access_token (1h) & refresh_token (permanently)
+    Backend->>Backend: Seals refresh_token in AES-256-GCM HttpOnly cookie (rolling 180d, FORT-006)
+    Backend-->>Client: Returns { access_token (1h), has_refresh_cookie: true }
+    Client->>Client: Keeps access_token in JS memory only (proactive refresh before expiry)
 
-    Note over Client,Calendar: Subsequent Normal Usage (Silent Refresh)
-    Client->>Calendar: fetchGoogleApi(/events) with Bearer access_token
-    Note over Calendar: 1 hour passes: Token expires
-    Calendar-->>Client: 401 Unauthorized
-    Client->>Backend: POST /api/auth/google/refresh { refresh_token }
+    Note over Client,Calendar: After Hours Offline or 1+ Hour Active
+    Client->>Client: Wakes / reconnects -> retries silently with backoff (3s -> 8s -> 20s -> 60s)
+    Client->>Backend: POST /api/auth/google/refresh (credentials: 'include')
     Backend->>Google: POST https://oauth2.googleapis.com/token (grant_type=refresh_token)
     Google-->>Backend: Returns new { access_token (1h) }
-    Backend-->>Client: Returns fresh access_token
-    Client->>Calendar: Retries request with new token (Success!)
-    Note over Student,Calendar: Student experienced ZERO interruptions or login prompts!
+    Backend-->>Client: Returns fresh access_token + renews rolling 180d HttpOnly cookie
+    Client->>Calendar: Syncs immediately with new token (Zero re-login!)
 ```
 
 ---
@@ -98,10 +96,12 @@ Add the two environment variables to your Vercel project:
 3. Add:
    - `GOOGLE_CLIENT_ID` = `your_google_client_id.apps.googleusercontent.com`
    - `GOOGLE_CLIENT_SECRET` = `your_google_client_secret`
-4. Redeploy. Your backend endpoints are live immediately at:
+   - `SESSION_SECRET` = an independent random string of **at least 32 characters** (different from `GOOGLE_CLIENT_SECRET`). **Required in production** so the server can encrypt and decrypt the `levelup_g_rt` HttpOnly refresh cookie — if missing or too short, sign-in still succeeds but sessions expire every 1 hour (`refresh_cookie_reason: "missing_session_secret"`).
+4. Redeploy (and reconnect Google once if `SESSION_SECRET` was just added or rotated). Your backend endpoints are live immediately at:
    - `/api/auth/google/config`
    - `/api/auth/google/exchange`
    - `/api/auth/google/refresh`
+   - `/api/auth/google/logout`
    - `/api/auth/google/callback`
 
 ### Option B: Cloudflare Worker (Multi-Cloud / Zero-Dependency Edge)

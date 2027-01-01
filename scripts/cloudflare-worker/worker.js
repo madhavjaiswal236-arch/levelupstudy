@@ -835,7 +835,22 @@ export async function handleRequest(request, env, deps = {}) {
         : null;
       const bodyRt = !hasBrowserOrigin && typeof body.refresh_token === 'string' ? body.refresh_token.trim() : '';
       const refreshToken = cookieRt || bodyRt;
-      if (!refreshToken) return jsonResponse({ error: 'Missing or expired Google session cookie' }, 401, corsHeaders);
+      if (!refreshToken) {
+        const hasRawCookie = Boolean(cookies[REFRESH_COOKIE_NAME]);
+        if (sessionSecret.length < 32) {
+          return jsonResponse(
+            {
+              error: hasRawCookie
+                ? 'Server SESSION_SECRET is missing or invalid; cannot decrypt Google session cookie'
+                : 'Missing or expired Google session cookie',
+              details: 'missing_session_secret',
+            },
+            hasRawCookie ? 503 : 401,
+            corsHeaders,
+          );
+        }
+        return jsonResponse({ error: 'Missing or expired Google session cookie' }, 401, corsHeaders);
+      }
       const tokenRes = await fetchImpl(GOOGLE_TOKEN_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -849,13 +864,30 @@ export async function handleRequest(request, env, deps = {}) {
       });
       const td = await tokenRes.json().catch(() => ({}));
       if (!tokenRes.ok || !td.access_token) {
-        return jsonResponse({ error: 'Failed to refresh Google access token' }, 401, corsHeaders);
+        const errCode = typeof td.error === 'string' ? td.error : '';
+        const isAuthFailure = errCode === 'invalid_grant' || errCode === 'invalid_request' || errCode === 'unauthorized_client';
+        const extraHeaders = errCode === 'invalid_grant'
+          ? { 'Set-Cookie': `${REFRESH_COOKIE_NAME}=; HttpOnly; Path=/api/auth/google; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; SameSite=None; Partitioned` }
+          : {};
+        return jsonResponse(
+          {
+            error: isAuthFailure ? 'Google Calendar session expired or was revoked' : 'Temporarily unable to refresh Google session',
+            details: errCode || (isAuthFailure ? 'invalid_grant' : `Google token endpoint HTTP ${tokenRes.status}`),
+          },
+          isAuthFailure ? 401 : 503,
+          corsHeaders,
+          extraHeaders,
+        );
       }
+      // Rolling 180-day cookie renewal on each successful cookie refresh so active users stay signed in
+      const refreshHeaders = cookieRt && cookies[REFRESH_COOKIE_NAME]
+        ? { 'Set-Cookie': buildRefreshCookie(cookies[REFRESH_COOKIE_NAME]) }
+        : {};
       return jsonResponse({
         access_token: td.access_token,
         expires_in: typeof td.expires_in === 'number' ? td.expires_in : 3599,
         scope: td.scope,
-      }, 200, corsHeaders);
+      }, 200, corsHeaders, refreshHeaders);
     } catch (err) {
       return jsonResponse({ error: err?.status ? err.message : 'Internal worker error' }, err?.status || 500, corsHeaders);
     }
@@ -898,17 +930,22 @@ export async function handleRequest(request, env, deps = {}) {
         constantTimeStrEq(request.headers.get('X-Native-Client-Secret') || '', String(env.NATIVE_CLIENT_SECRET).trim());
       const sessionSecret = String(env.SESSION_SECRET || '').trim();
       const extraHeaders = {};
-      let hasRefreshCookie = false;
-      if (td.refresh_token && sessionSecret.length >= 32) {
+      const hasRefreshCookie = Boolean(td.refresh_token && sessionSecret.length >= 32);
+      const refreshCookieReason = hasRefreshCookie
+        ? null
+        : !td.refresh_token
+          ? 'no_google_refresh_token'
+          : 'missing_session_secret';
+      if (hasRefreshCookie) {
         const sealed = await sealRefreshTokenWeb(td.refresh_token, sessionSecret);
         extraHeaders['Set-Cookie'] = buildRefreshCookie(sealed);
-        hasRefreshCookie = true;
       }
       // Never leak raw refresh_token to browser JavaScript
       return jsonResponse({
         access_token: td.access_token,
         ...(isNative && td.refresh_token ? { refresh_token: td.refresh_token } : {}),
         has_refresh_cookie: hasRefreshCookie,
+        refresh_cookie_reason: refreshCookieReason,
         id_token: td.id_token || null,
         expires_in: typeof td.expires_in === 'number' ? td.expires_in : 3599,
         scope: td.scope,

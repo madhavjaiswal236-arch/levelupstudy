@@ -12,6 +12,7 @@ const EXACT_SENSITIVE_KEYS = new Set([
   'google_oauth_code_verifier',
   'google_offline_redirect_uri',
   'google_offline_client_id',
+  'google_calendar_offline_linked',
   'auth_redirect_in_progress',
   'refresh_token',
   'access_token',

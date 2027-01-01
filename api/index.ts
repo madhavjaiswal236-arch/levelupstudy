@@ -230,6 +230,7 @@ const DEFAULT_CLIENT_ID =
 
 const KNOWN_TARGET_REDIRECT_URIS = [
   'https://ais-dev-2euhcrau4rvk3hkgfjrppb-413884331750.asia-southeast1.run.app/api/auth/callback',
+  'https://levelupstudy.vercel.app/api/auth/google/callback',
   'https://levelupstudy.vercel.app',
   'https://levelupstudy.vercel.app/__/auth/handler',
 ];
@@ -1925,6 +1926,12 @@ export default async function handler(
       }
 
       const cookieSecret = tokenData.refresh_token ? tryGetCookieSecretMaterial(activeClient) : null;
+      const hasRefreshCookie = Boolean(tokenData.refresh_token && cookieSecret);
+      const refreshCookieReason = hasRefreshCookie
+        ? null
+        : !tokenData.refresh_token
+          ? 'no_google_refresh_token'
+          : 'missing_session_secret';
       if (tokenData.refresh_token && cookieSecret) {
         const sealed = sealRefreshToken(tokenData.refresh_token, cookieSecret);
         res.setHeader('Set-Cookie', buildRefreshCookieHeader(sealed, isSecure));
@@ -1935,7 +1942,8 @@ export default async function handler(
       return sendJson(res, 200, {
         access_token: tokenData.access_token,
         ...(isNativeCapacitor && tokenData.refresh_token ? { refresh_token: tokenData.refresh_token } : {}),
-        has_refresh_cookie: Boolean(tokenData.refresh_token && cookieSecret),
+        has_refresh_cookie: hasRefreshCookie,
+        refresh_cookie_reason: refreshCookieReason,
         id_token: tokenData.id_token || null,
         expires_in: typeof tokenData.expires_in === 'number' ? tokenData.expires_in : 3599,
         scope: tokenData.scope,
@@ -1965,6 +1973,15 @@ export default async function handler(
       const effectiveRefreshToken = cookieRefreshToken || (!hasBrowserOriginHeaders ? bodyRefreshToken : '');
 
       if (!effectiveRefreshToken) {
+        const hasRawCookie = Boolean(cookies[REFRESH_COOKIE_NAME]);
+        if (!cookieSecret) {
+          return sendJson(res, hasRawCookie ? 503 : 401, {
+            error: hasRawCookie
+              ? 'Server SESSION_SECRET is missing or invalid; cannot decrypt Google session cookie'
+              : 'Missing or expired Google session cookie',
+            details: 'missing_session_secret',
+          });
+        }
         return sendJson(res, 401, { error: 'Missing or expired Google session cookie' });
       }
 
@@ -1982,13 +1999,23 @@ export default async function handler(
 
       const tokenData: any = await tokenRes.json().catch(() => ({}));
       if (!tokenRes.ok || !tokenData.access_token) {
-        if (tokenData.error === 'invalid_grant') {
+        const errCode = typeof tokenData.error === 'string' ? tokenData.error : '';
+        const isRevoked = errCode === 'invalid_grant';
+        if (isRevoked) {
           res.setHeader('Set-Cookie', buildClearRefreshCookieHeader(isSecure));
         }
-        return sendJson(res, 401, {
-          error: 'Failed to refresh token with Google',
-          details: typeof tokenData.error === 'string' ? tokenData.error : `Google token endpoint HTTP ${tokenRes.status}`,
+        const isAuthFailure = isRevoked || errCode === 'invalid_request' || errCode === 'unauthorized_client';
+        return sendJson(res, isAuthFailure ? 401 : 503, {
+          error: isRevoked
+            ? 'Google Calendar session expired or was revoked'
+            : 'Temporarily unable to refresh Google session',
+          details: errCode || (isRevoked ? 'invalid_grant' : `Google token endpoint HTTP ${tokenRes.status}`),
         });
+      }
+
+      // Rolling 180-day cookie renewal on each successful cookie refresh so active users stay signed in
+      if (cookieRefreshToken && cookies[REFRESH_COOKIE_NAME]) {
+        res.setHeader('Set-Cookie', buildRefreshCookieHeader(cookies[REFRESH_COOKIE_NAME], isSecure));
       }
 
       return sendJson(res, 200, {

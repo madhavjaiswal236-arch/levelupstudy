@@ -13,6 +13,8 @@ interface LifeOsWorkspaceOverlayProps {
   isOpen: boolean;
   namespace: string;
   payload: LifeOsSyncPayload;
+  initialView?: string;
+  playIntro?: boolean;
   onClose: () => void;
   onAction: (action: LifeOsAction) => void;
   onProgress?: (progress: LifeOsProgressSnapshot) => void;
@@ -22,6 +24,8 @@ export const LifeOsWorkspaceOverlay = React.memo(function LifeOsWorkspaceOverlay
   isOpen,
   namespace,
   payload,
+  initialView,
+  playIntro = true,
   onClose,
   onAction,
   onProgress,
@@ -31,6 +35,7 @@ export const LifeOsWorkspaceOverlay = React.memo(function LifeOsWorkspaceOverlay
   const onActionRef = useRef(onAction);
   const onCloseRef = useRef(onClose);
   const onProgressRef = useRef(onProgress);
+  const initialViewRef = useRef(initialView);
   const isReadyRef = useRef(false);
   const lastPostedSigRef = useRef<string>('');
 
@@ -42,6 +47,7 @@ export const LifeOsWorkspaceOverlay = React.memo(function LifeOsWorkspaceOverlay
   onActionRef.current = onAction;
   onCloseRef.current = onClose;
   onProgressRef.current = onProgress;
+  initialViewRef.current = initialView;
 
   const postSnapshot = useCallback((targetPayload: LifeOsSyncPayload, force = false) => {
     const win = iframeRef.current?.contentWindow;
@@ -125,6 +131,16 @@ export const LifeOsWorkspaceOverlay = React.memo(function LifeOsWorkspaceOverlay
         setIsReady(true);
         setLoadFailed(false);
         postSnapshot(latestPayloadRef.current, true);
+        if (initialViewRef.current && iframeRef.current?.contentWindow) {
+          try {
+            iframeRef.current.contentWindow.postMessage(
+              { type: 'LEVELUP_NAVIGATE', view: initialViewRef.current },
+              window.location.origin,
+            );
+          } catch {
+            // Ignore detached window
+          }
+        }
       } else if (data.type === 'LIFEOS_PROGRESS_SNAPSHOT' && data.progress) {
         onProgressRef.current?.(data.progress);
       } else if (data.type === 'LIFEOS_CLOSE') {
@@ -149,7 +165,7 @@ export const LifeOsWorkspaceOverlay = React.memo(function LifeOsWorkspaceOverlay
 
   if (typeof document === 'undefined') return null;
 
-  const iframeSrc = `/life-os/index.html?ns=${encodeURIComponent(namespace || 'guest')}&v=${reloadNonce}`;
+  const iframeSrc = `/life-os/index.html?ns=${encodeURIComponent(namespace || 'guest')}${playIntro ? '&intro=1' : ''}&v=${reloadNonce}`;
 
   return createPortal(
     <AnimatePresence>
@@ -230,6 +246,7 @@ export const LifeOsWorkspaceOverlay = React.memo(function LifeOsWorkspaceOverlay
             ref={iframeRef}
             src={iframeSrc}
             title="Life OS 2027 Workspace"
+            referrerPolicy="no-referrer"
             sandbox="allow-scripts allow-same-origin allow-downloads allow-modals allow-forms"
             className="h-full w-full border-0 block bg-[#0a0706]"
           />

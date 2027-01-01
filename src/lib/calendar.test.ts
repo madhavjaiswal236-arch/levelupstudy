@@ -166,4 +166,27 @@ describe('calendar API rate-limit, date validation & secondary calendar isolatio
       })
     ).toBe(false);
   });
+
+  it('does NOT call invalidateOAuthToken (logout) when refresh returns null on a 401 retry', async () => {
+    const firebaseMod = await import('./firebase');
+    const refreshSpy = vi.mocked(firebaseMod.refreshGoogleToken).mockResolvedValueOnce(null);
+    const invalidateSpy = vi.mocked(firebaseMod.invalidateOAuthToken).mockClear();
+    setStudyCalendarIdForTesting('cal_levelup_study');
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { code: 401, message: 'Invalid Credentials' } }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    const result = await fetchGoogleCalendarEventsDetailed(
+      new Date(2026, 11, 1, 0, 0, 0),
+      new Date(2026, 11, 7, 23, 59, 59)
+    );
+
+    expect(refreshSpy).toHaveBeenCalledWith({ forceRefresh: true });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    expect(result.complete).toBe(false);
+  });
 });

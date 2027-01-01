@@ -4,11 +4,17 @@
 (function () {
   'use strict';
   var WP = window.WP, D = WP.dates, S = WP.store, P = WP.parse, C = WP.change;
-  var MENUS = [['today', 'Today'], ['week', 'Week'], ['body', 'Body'], ['reading', 'Reading'], ['goals', 'Goals'], ['people', 'People'], ['journal', 'Journal']], FEW = 4;   /* on a phone the first four stay in the bar */
+  var MENUS = [['today', 'Today'], ['week', 'Calendar'], ['body', 'Body'], ['mind', 'Mind'], ['money', 'Money'], ['goals', 'Quests'], ['brain', 'Brain'], ['journal', 'Journal']], FEW = 4;   /* on a phone the first four stay in the bar */
   /* a menu can hold a few screens, shown as tabs on top */
-  var GROUPS = { body: [['training', 'Overview'], ['workout', 'Workout'], ['food', 'Food'], ['supps', 'Supplements'], ['progress', 'Progress']], goals: [['goals', 'Goals'], ['habits', 'Habits'], ['streaks', 'Streaks']], journal: [['journal', 'Journal'], ['focus', 'Focus']] }, OFF = { body: 'body', reading: 'mind', people: 'people' };
+  var GROUPS = { body: [['training', 'Overview'], ['workout', 'Workout'], ['food', 'Food'], ['supps', 'Supplements'], ['progress', 'Progress']], mind: [['lessons', 'Lessons'], ['brainmix', 'Brain Mix'], ['arcade', 'Arcade'], ['meditation', 'Meditation'], ['reading', 'Reading']], goals: [['goals', 'Goals'], ['habits', 'Habits'], ['streaks', 'Streaks'], ['people', 'People']], journal: [['journal', 'Journal'], ['focus', 'Focus']] }, OFF = { body: 'body', mind: 'mind', reading: 'mind', people: 'people' };
   function menuOf(v) { for (var k in GROUPS) if (GROUPS[k].some(function (x) { return x[0] === v; })) return k; return v; }
-  function menusOn() { return MENUS.filter(function (m) { return (views[m[0]] || GROUPS[m[0]]) && S.get().profile.areas[OFF[m[0]]] !== false; }); }
+  function menusOn() {
+    var hidden = (S.get().profile && S.get().profile.pagesHidden) || [];
+    return MENUS.filter(function (m) {
+      if (m[0] !== 'today' && hidden.indexOf(firstOf(m[0])) >= 0) return false;
+      return (views[m[0]] || GROUPS[m[0]]) && S.get().profile.areas[OFF[m[0]]] !== false;
+    });
+  }
   function firstOf(m) { return GROUPS[m] ? GROUPS[m][0][0] : m; }
   function drawTabs() {
     var g = GROUPS[menuOf(ui.view)], box = $('tabs'); if (g) g = g.filter(function (x) { return views[x[0]]; }); box.hidden = !g || g.length < 2; document.body.classList.toggle('tabbed', !box.hidden);
@@ -142,7 +148,8 @@
     search: 'M11 5a6 6 0 1 0 0 12a6 6 0 0 0 0-12z M15.5 15.5L20 20', pencil: 'M5 19l1-4L16.5 4.5l3 3L9 18z',
     pause: 'M9 6v12 M15 6v12', play: 'M8 5.5v13l10-6.5z', check: 'M5 12.5l4.5 4.5L19 7.5',
     note: 'M6 6h12 M6 10.5h12 M6 15h7', more: 'M6 12h.01 M12 12h.01 M18 12h.01', link: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1 M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
-    drop: 'M12 4c3 4 5.5 6.6 5.5 10a5.5 5.5 0 0 1-11 0C6.5 10.6 9 8 12 4z', arrow: 'M5 12h13 M13.5 7.5L18 12l-4.5 4.5'
+    drop: 'M12 4c3 4 5.5 6.6 5.5 10a5.5 5.5 0 0 1-11 0C6.5 10.6 9 8 12 4z', arrow: 'M5 12h13 M13.5 7.5L18 12l-4.5 4.5',
+    brain: 'M12 9.2a2.8 2.8 0 1 0 0 5.6a2.8 2.8 0 0 0 0-5.6z M5 6a1.7 1.7 0 1 0 0 3.4 M19 7a1.7 1.7 0 1 0 0 3.4 M6 19a1.7 1.7 0 1 0 0 3.4 M18 18a1.7 1.7 0 1 0 0 3.4 M6.3 7.1l3.6 3 M17.6 7.9l-3.3 2.5 M7.2 17.8l2.9-3.7 M16.8 16.9l-2.8-3'
   };
   var fill = patch;
   function icon(name, cls) {
@@ -911,6 +918,7 @@
     var same = ui.view === view;
     WP.app.commitEdit(); WP.app.closePop();
     ui.view = view;
+    if (view !== 'brain') document.body.classList.remove('brain-full');
     document.body.setAttribute('data-view', view);
     var lit = menuOf(view), few = menusOn().slice(0, FEW).some(function (m) { return m[0] === lit; }); drawTabs(); $('rail').querySelector('.rail-more').classList.toggle('on', !few);
     Array.prototype.forEach.call($('rail').querySelectorAll('button[data-view]'), function (b) { if (b.getAttribute('data-view') === lit) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });

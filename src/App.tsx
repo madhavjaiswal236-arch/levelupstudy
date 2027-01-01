@@ -354,12 +354,17 @@ function AppContent() {
       }
     }
 
-    // Prefetch Dashboard chunk during idle time so entering the app feels instantaneous
+    // Prefetch high-traffic chunks (Dashboard, Syllabus, Habits) during idle time so switching tabs feels instantaneous
     if (typeof window !== "undefined") {
+      const prefetchCoreTabs = () => {
+        void import("./pages/Dashboard");
+        void import("./pages/Syllabus");
+        void import("./pages/Protocols");
+      };
       if ("requestIdleCallback" in window) {
-        (window as any).requestIdleCallback(() => { void import("./pages/Dashboard"); });
+        (window as any).requestIdleCallback(prefetchCoreTabs);
       } else {
-        setTimeout(() => { void import("./pages/Dashboard"); }, 300);
+        setTimeout(prefetchCoreTabs, 300);
       }
     }
 
@@ -1429,10 +1434,10 @@ function AppContent() {
       requiredLevel: 1,
     },
     { id: "syllabus", label: "Syllabus", icon: BookOpen, requiredLevel: 1 },
+    { id: "habits", label: "Habits", icon: Shield, requiredLevel: 4 },
     { id: "analytics", label: "Analytics", icon: LineChart, requiredLevel: 1 },
     { id: "history", label: "History", icon: RefreshCw, requiredLevel: 1 },
     { id: "quests", label: "Missions", icon: Target, requiredLevel: 3 },
-    { id: "habits", label: "Habits", icon: Shield, requiredLevel: 4 },
     { id: "store", label: "Store", icon: ShoppingBag, requiredLevel: 8 },
     { id: "backlog", label: "Tracker 360", icon: Layers, requiredLevel: 1 },
     { id: "profile", label: "Profile", icon: User, requiredLevel: 1 },
