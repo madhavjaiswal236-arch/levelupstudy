@@ -147,11 +147,21 @@ export default defineConfig(({ mode }) => {
           ],
           runtimeCaching: [
             {
-              urlPattern: /\/life-os\/.*/i,
+              urlPattern: /\/life-os\/assets\/.*/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'levelup-life-os',
-                expiration: { maxEntries: 80, maxAgeSeconds: 30 * 24 * 60 * 60 },
+                cacheName: 'levelup-life-os-assets-v2',
+                expiration: { maxEntries: 60, maxAgeSeconds: 30 * 24 * 60 * 60 },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
+            {
+              urlPattern: /\/life-os\/.*/i,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'levelup-life-os-code-v2',
+                networkTimeoutSeconds: 3,
+                expiration: { maxEntries: 80, maxAgeSeconds: 7 * 24 * 60 * 60 },
                 cacheableResponse: { statuses: [0, 200] },
               },
             },

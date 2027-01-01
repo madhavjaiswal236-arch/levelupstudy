@@ -34,7 +34,7 @@
     var d = localDefaults();
     return {
       v: VERSION,
-      profile: { name: '', setup: false, unit: d.unit, target: d.unit === 'oz' ? 64 * WP.parse.OZ : 2000, weekStart: d.weekStart, clock: d.clock, reminders: false, sound: false, glass: { oz: 8, ml: 250 }, sizes: { oz: [4, 16, 24], ml: [125, 500, 750] }, lengths: [25, 50, 90], weekView: 'week', weight: d.unit === 'oz' ? 'lb' : 'kg', dist: d.unit === 'oz' ? 'mi' : 'km', cal: null, pro: null, lift: null, chart: 'lift', cards: null, areas: {}, bookGoal: null, readGoal: null, money: null, sleepGoal: null, theme: 'guts', bodyView: '3d', waterView: 'potion', openingOnLaunch: true, aim: '', cardioGoal: null, incGoal: null, topGoal: null, focusAreas: [], navOrder: null, pagesHidden: [], interviewDone: false, igFollowers: null },
+      profile: { name: '', setup: false, unit: d.unit, target: d.unit === 'oz' ? 64 * WP.parse.OZ : 2000, weekStart: d.weekStart, clock: d.clock, reminders: false, sound: false, glass: { oz: 8, ml: 250 }, sizes: { oz: [4, 16, 24], ml: [125, 500, 750] }, lengths: [25, 50, 90], weekView: 'week', weight: d.unit === 'oz' ? 'lb' : 'kg', dist: d.unit === 'oz' ? 'mi' : 'km', cal: null, pro: null, lift: null, chart: 'lift', cards: null, areas: {}, bookGoal: null, readGoal: null, money: null, sleepGoal: null, theme: 'guts', todayLayout: 'lockedin', bodyView: '3d', waterView: 'potion', openingOnLaunch: true, aim: '', cardioGoal: null, incGoal: null, topGoal: null, focusAreas: [], navOrder: null, pagesHidden: [], interviewDone: false, igFollowers: null },
       items: [], water: {}, food: {}, scale: {}, habits: [], goals: [], focus: { sessions: [], active: null }, journal: {}, workout: WP.train.blank(), supps: [], books: [], streaks: [], people: [], money: { savings: [], bills: [], spent: {}, income: {}, skippedCsv: [] }, sleep: {}, vitals: {}, savedMeals: [], cardio: {}, meditation: {}, brainMix: {}, learn: { got: {}, made: [], best: {}, track: 'Mind' }, mainQuests: [{ n: '', now: '', to: '' }, { n: '', now: '', to: '' }, { n: '', now: '', to: '' }], dayLocks: {}
     };
   }
@@ -81,6 +81,7 @@
     b.profile.reminders = !!p.reminders; b.profile.sound = !!p.sound;
     var THEMES = ['guts', 'ship', 'twilight', 'empire', 'sierra', 'wave', 'vesuvius', 'campfire', 'custom'];
     b.profile.theme = THEMES.indexOf(p.theme) >= 0 ? p.theme : 'guts';
+    b.profile.todayLayout = p.todayLayout === 'classic' ? 'classic' : 'lockedin';
     b.profile.bodyView = p.bodyView === '2d' ? '2d' : '3d';
     b.profile.waterView = p.waterView === 'glass' ? 'glass' : 'potion';
     b.profile.openingOnLaunch = p.openingOnLaunch !== false;

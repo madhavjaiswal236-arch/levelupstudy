@@ -115,6 +115,9 @@
         custom ? h('button.btn.small.danger', { type: 'button', text: 'Remove image', 'data-fk': 'li-bg-drop', onclick: function () { WP.themes.removeCustom().then(function () { A.render(); }); } }) : null),
       h('p.dim', { style: 'font-size:.78rem;margin-bottom:.65rem', text: activeCredit }),
       h('div.row-actions', null,
+        h('div.seg', { role: 'group', 'aria-label': 'Today dashboard layout' },
+          h('button', { type: 'button', text: 'Guts / Locked In', 'aria-pressed': String(p.todayLayout !== 'classic'), 'data-fk': 'li-layout-lockedin', onclick: function () { A.change(function (st) { st.profile.todayLayout = 'lockedin'; st.profile.theme = 'guts'; }); if (WP.themes) WP.themes.apply('guts'); A.toast('Switched to Guts / Locked In.'); } }),
+          h('button', { type: 'button', text: 'Classic Life OS', 'aria-pressed': String(p.todayLayout === 'classic'), 'data-fk': 'li-layout-classic', onclick: function () { A.change(function (st) { st.profile.todayLayout = 'classic'; st.profile.theme = 'campfire'; }); if (WP.themes) WP.themes.apply('campfire'); A.toast('Switched to Classic Life OS (Campfire).'); } })),
         h('div.seg', { role: 'group', 'aria-label': 'Body model style' },
           h('button', { type: 'button', text: '3D Body', 'aria-pressed': String(p.bodyView !== '2d'), onclick: function () { A.change(function (st) { st.profile.bodyView = '3d'; }); } }),
           h('button', { type: 'button', text: '2D Body', 'aria-pressed': String(p.bodyView === '2d'), onclick: function () { A.change(function (st) { st.profile.bodyView = '2d'; }); } })),
@@ -125,11 +128,34 @@
   }
 
   function init() {
-    // 1. Default Today view -> Locked In format (retains Life OS Ring, Supps, Reading, People & parser!)
+    // 1. Today view dispatcher -> lets users choose between Locked In / Guts (default) and Classic Life OS
+    var classicToday = A.views.today;
     if (WP.liToday) {
       A.views.today = {
-        render: WP.liToday.render,
-        reset: function () {}
+        render: function (box) {
+          if (A.profile().todayLayout === 'classic' && classicToday && classicToday.render) {
+            return classicToday.render.call(this, box);
+          }
+          return WP.liToday.render.call(this, box);
+        },
+        minute: function () {
+          if (A.profile().todayLayout === 'classic' && classicToday && classicToday.minute) {
+            classicToday.minute();
+          }
+        },
+        reset: function () {
+          if (classicToday && classicToday.reset) classicToday.reset();
+        },
+        resize: function () {
+          if (A.profile().todayLayout === 'classic' && classicToday && classicToday.resize) {
+            classicToday.resize();
+          }
+        },
+        escape: function (target) {
+          if (A.profile().todayLayout === 'classic' && classicToday && classicToday.escape) {
+            classicToday.escape(target);
+          }
+        }
       };
     }
     // 2. Patch Body / Food / Progress with prominent 3D Body, Vitals, Recomp, Cardio, Micros & Saved Meals

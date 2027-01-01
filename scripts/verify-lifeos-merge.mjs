@@ -352,9 +352,29 @@ try {
   const flipped = await evalJs(`window.WP.themes.getCustom()?.flip`);
   assert.equal(flipped, true, 'Custom wallpaper flip must work');
   await evalJs(`window.WP.themes.removeCustom()`);
+  await waitFor('(document.getElementById("photo").style.backgroundImage || "").includes("guts.jpg")');
   const afterRemove = await evalJs(`window.WP.store.get().profile.theme`);
   assert.equal(afterRemove, 'guts', 'Removing custom wallpaper restores guts default');
-  console.log('PASS 11: Custom IndexedDB wallpaper upload, flip & remove verified');
+  console.log('PASS 11: Custom IndexedDB wallpaper upload, flip & remove (restores guts.jpg) verified');
+
+  // Scenario 11b: Switch Today dashboard layout between Guts / Locked In and Classic Life OS (Campfire)
+  await evalJs(`window.WP.app.go('settings')`);
+  await waitFor('!!document.querySelector("[data-fk=li-layout-classic]")');
+  await evalJs(`document.querySelector("[data-fk=li-layout-classic]").click()`);
+  await evalJs(`window.WP.app.go('today')`);
+  await waitFor('!document.querySelector(".li-today") && !!document.querySelector(".lifeview") && document.body.dataset.bg === "campfire" && (document.getElementById("photo").style.backgroundImage || "").includes("photo-desktop.jpg")');
+  const classicOk = await evalJs('window.WP.store.get().profile.todayLayout === "classic" && document.body.dataset.bg === "campfire" && !!document.querySelector(".lifeview")');
+  assert.equal(classicOk, true, 'Classic Life OS Today layout must render authentic Campfire volcano look');
+  await new Promise((r) => setTimeout(r, 700));
+  await shot('today-classic-desktop.png');
+  await evalJs(`window.WP.app.go('settings')`);
+  await waitFor('!!document.querySelector("[data-fk=li-layout-lockedin]")');
+  await evalJs(`document.querySelector("[data-fk=li-layout-lockedin]").click()`);
+  await evalJs(`window.WP.app.go('today')`);
+  await waitFor('!!document.querySelector(".li-today") && document.body.dataset.bg === "guts" && (document.getElementById("photo").style.backgroundImage || "").includes("guts.jpg")');
+  const lockedInOk = await evalJs('window.WP.store.get().profile.todayLayout === "lockedin" && document.body.dataset.bg === "guts" && !!document.querySelector(".li-today")');
+  assert.equal(lockedInOk, true, 'Guts / Locked In Today layout must restore cleanly');
+  console.log('PASS 11b: Today layout switcher (Classic Campfire <-> Guts / Locked In) verified');
 
   // Scenario 12: Multi-account namespace isolation
   await cdp('Page.navigate', { url: `${baseUrl}/life-os/index.html?ns=acct_b` });

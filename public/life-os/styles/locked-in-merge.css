@@ -94,9 +94,16 @@ body[data-bg="vesuvius"] {
 }
 body[data-bg="campfire"] {
   --ac: #ff7a2f; --rgb: 255, 88, 22; --second: #ffd9a0; --muscle: #ff6a22;
+  --li-bg: #0a0706; --li-soft: rgba(255, 244, 236, .8); --li-acc: #ff7a2f; --li-glow: 255, 88, 22; --li-pane: rgba(16, 11, 10, .62);
   --li-a1: #fff0dc; --li-a2: #ff7a2f; --li-a3: #8f3b16; --night: #0a0706; --photo-at: 50% 30%;
-  --glow: radial-gradient(46% 62% at 52% 44%, rgba(255, 88, 18, .3), rgba(255, 70, 12, .06) 55%, transparent);
+  --glow: radial-gradient(46% 62% at 52% 44%, rgba(255, 88, 18, .3), rgba(255, 70, 12, .06) 55%, transparent), radial-gradient(70% 40% at 55% 100%, rgba(255, 80, 20, .3), transparent);
+  --glass-bg: linear-gradient(180deg, rgba(255, 238, 226, .09), rgba(255, 238, 226, .02) 38%), rgba(14, 9, 8, .52);
+  --page-glass: rgba(16, 11, 10, .62);
+  --glass-shadow: inset 0 0 0 1px rgba(255, 226, 208, .1), inset 0 1px 0 rgba(255, 232, 216, .34), 0 1.4rem 2.9rem rgba(0, 0, 0, .45);
+  --shade: linear-gradient(0deg, rgba(8, 4, 3, .5), transparent 34%), radial-gradient(60% 50% at 8% 52%, rgba(6, 4, 6, .55), transparent);
+  --dimmer: rgba(8, 5, 4, .5);
   --ink: #190a04;
+  --by: "Jeferson Argueta";
 }
 /* Override photo background via JS inline style so inactive paintings never download! */
 body[data-bg] .photo { background-image: none; }

@@ -66,6 +66,7 @@
     if (id === 'custom' && customMeta && customUrl) {
       document.body.dataset.bg = 'guts';
       if (photoEl) {
+        photoEl.removeAttribute('data-src');
         photoEl.style.backgroundImage = 'url("' + customUrl + '")';
         photoEl.style.backgroundPosition = '50% 45%';
         photoEl.classList.toggle('flipped', !!customMeta.flip);
@@ -74,12 +75,16 @@
       if (window.Body && window.Body.tint) window.Body.tint('#eaf5ff', '#4d97e6', '#28527f');
       return;
     }
-    document.body.dataset.bg = id === 'custom' ? 'guts' : id;
+    var resolved = id === 'custom' ? 'guts' : id;
+    document.body.dataset.bg = resolved;
     if (photoEl) {
       photoEl.classList.remove('flipped');
       photoEl.style.backgroundPosition = info.pos;
-      var target = info.file;
-      if (photoEl.getAttribute('data-src') !== target) {
+      var target = resolved === 'campfire' && window.innerWidth <= 760
+        ? './assets/photo-mobile.jpg'
+        : info.file;
+      var curBg = photoEl.style.backgroundImage || '';
+      if (photoEl.getAttribute('data-src') !== target || curBg.indexOf(target) === -1) {
         photoEl.setAttribute('data-src', target);
         var img = new Image();
         img.onload = function () {
@@ -142,6 +147,8 @@
     return idbRun('readwrite', function (st) { return st.delete('img'); })
       .catch(function () { return null; })
       .then(function () {
+        var photoEl = document.getElementById('photo');
+        if (photoEl) photoEl.removeAttribute('data-src');
         if (S && S.change) S.change(function (s) { if (s.profile.theme === 'custom') s.profile.theme = 'guts'; });
         applyTheme('guts');
       });
