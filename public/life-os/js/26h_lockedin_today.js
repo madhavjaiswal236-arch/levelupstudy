@@ -17,6 +17,8 @@
   var timerEnd = 0;
   var timerTick = 0;
   var recog = null;
+  var isListening = false;
+  var aiBusy = false;
 
   var BZ_RE = /\b(business|deep\s*work|study|focus|jee|neet)\b/i;
   var SR = (window.isSecureContext || location.protocol === 'file:') && (window.SpeechRecognition || window.webkitSpeechRecognition);
@@ -275,11 +277,86 @@
     if (leftover.length) {
       var rd = A.reader ? A.reader({ id: 'li-rd', date: A.today, commands: true, names: true, redraw: function () {}, focus: function () {} }) : null;
       if (rd) {
-        rd.text = leftover.join(', ');
+        var rawLeft = leftover.join(', ');
+        rd.text = rawLeft;
         var got = rd.take();
-        if (got && got.list && got.list.length && A.act && A.act.run) {
-          var lifeUndo = A.act.run(got.list);
-          handled.push(A.told ? A.told(got.list) : 'Added');
+        var gotList = (got && got.list) || [];
+        var aiReady = !!(WP.bridge && WP.bridge.ai && WP.bridge.ai.isEnabled() && !aiBusy && !mutators.length);
+        var weakUntimed = gotList.length > 0 && gotList.every(function (x) {
+          return x && x.kind === 'item' && x.time == null && !x.dur && !x.repeat && !x.did && !x.wk && !x.asHabit && !(x.said && (x.said.date || x.said.time));
+        });
+        var naturalPromptCue = /\?|\b(plan|schedule|suggest|help me|break down|should i|organize|organise|routine|flow|prepare for|figure out|build me|make me|create a)\b|\b(after|before|then)\b/i.test(rawLeft) || rawLeft.split(/\s+/).length >= 6;
+        var shouldTrySilentAi = aiReady && (!gotList.length || (weakUntimed && naturalPromptCue));
+
+        if (shouldTrySilentAi) {
+          aiBusy = true;
+          saidMsg = 'Reading that\u2026';
+          A.render();
+          WP.bridge.ai.ask('parse_command', text, { today: t }).then(function (resp) {
+            aiBusy = false;
+            if (!resp || !resp.ok || !resp.data || !Array.isArray(resp.data.actions) || !resp.data.actions.length) {
+              // Fall back gracefully to offline save so nothing the user typed is ever lost
+              if (gotList.length && A.act && A.act.run) {
+                var fbUndo = A.act.run(gotList);
+                saidMsg = (A.told ? A.told(gotList) : 'Added') + '.';
+                if (fbUndo) A.toast(saidMsg, fbUndo);
+              } else {
+                saidMsg = 'Try phrasing like "gym at 8", "had 16 oz water", "walked 25 min at 10% incline", or "mood 8".';
+              }
+              A.render();
+              return;
+            }
+            var aiNotes = [];
+            runWithUndo(resp.data.reply || 'Added', function (st) {
+              resp.data.actions.forEach(function (act) {
+                if (!act || !act.kind) return;
+                if (act.kind === 'task' && act.title) {
+                  st.items.push({
+                    id: S.uid(),
+                    title: String(act.title).slice(0, 120),
+                    date: act.date || t,
+                    time: act.time == null ? null : act.time,
+                    dur: act.dur || 60,
+                    done: false,
+                  });
+                  aiNotes.push(act.title);
+                } else if (act.kind === 'water' && act.ml > 0) {
+                  (st.water[t] = Array.isArray(st.water[t]) ? st.water[t] : []).push({ id: S.uid(), ml: act.ml });
+                  aiNotes.push(act.ml + ' ml water');
+                } else if (act.kind === 'mood' && act.value >= 1 && act.value <= 10) {
+                  st.vitals[t] = Object.assign({}, st.vitals[t] || {}, { mood: act.value });
+                  aiNotes.push('Mood ' + act.value + '/10');
+                } else if (act.kind === 'meditation' && act.min > 0) {
+                  (st.meditation[t] = st.meditation[t] || []).push({ id: S.uid(), min: act.min, at: Date.now() });
+                  aiNotes.push('Meditated ' + act.min + ' min');
+                } else if (act.kind === 'cardio' && act.min > 0) {
+                  (st.cardio[t] = st.cardio[t] || []).push({ id: S.uid(), n: act.name || 'Cardio', min: act.min });
+                  aiNotes.push((act.name || 'Cardio') + ' ' + act.min + ' min');
+                } else if (act.kind === 'income' && act.amount > 0) {
+                  (st.money.income[t] = st.money.income[t] || []).push({ id: S.uid(), name: act.name || 'Income', amount: act.amount, source: 'manual' });
+                  aiNotes.push(LI.fmtMoney(act.amount, s.profile.money || '$'));
+                }
+              });
+            });
+            saidMsg = resp.data.reply || (aiNotes.length ? 'Added: ' + aiNotes.join(', ') + '.' : 'Updated your day.');
+            A.render();
+          }).catch(function () {
+            aiBusy = false;
+            if (gotList.length && A.act && A.act.run) {
+              var fbUndo = A.act.run(gotList);
+              saidMsg = (A.told ? A.told(gotList) : 'Added') + '.';
+              if (fbUndo) A.toast(saidMsg, fbUndo);
+            } else {
+              saidMsg = 'Try phrasing like "gym at 8", "had 16 oz water", "walked 25 min at 10% incline", or "mood 8".';
+            }
+            A.render();
+          });
+          return;
+        }
+
+        if (gotList.length && A.act && A.act.run) {
+          var lifeUndo = A.act.run(gotList);
+          handled.push(A.told ? A.told(gotList) : 'Added');
           if (lifeUndo && !mutators.length) A.toast(handled.join('. '), lifeUndo);
         } else if (!mutators.length) {
           saidMsg = 'Try phrasing like "gym at 8", "had 16 oz water", "walked 25 min at 10% incline", or "mood 8".';
@@ -501,17 +578,53 @@
               timerLen = 5; timerLeft = 300; timerRun = true; timerEnd = Date.now() + 300000; persistTimer();
               saidMsg = 'Five minutes started. Just begin.'; tickTimer(); A.render();
             } }) : null),
-          h('form.li-ask.glass.lens', { onsubmit: function (e) { e.preventDefault(); var v = sayInput.value; sayInput.value = ''; handleCommand(v); } },
+          h('form.li-ask.glass.lens', { onsubmit: function (e) { e.preventDefault(); if (recog) { try { recog.stop(); } catch (err) {} } var inp = this.querySelector('#say') || document.getElementById('say'); var v = inp ? inp.value : ''; if (inp) { inp.value = ''; inp._v = ''; } handleCommand(v); } },
             sayInput,
-            SR ? h('button.icon-btn.small', { type: 'button', 'aria-label': 'Talk instead', onclick: function () {
-              if (recog) { recog.stop(); return; }
-              try {
-                recog = new SR(); recog.lang = navigator.language || 'en-US'; recog.interimResults = true;
-                recog.onresult = function (e) { var tx = ''; for (var k = 0; k < e.results.length; k++) tx += e.results[k][0].transcript; sayInput.value = tx; };
-                recog.onend = function () { recog = null; };
-                recog.start();
-              } catch (e) { recog = null; }
-            } }, icon('mic')) : null,
+            SR ? h('button.icon-btn.small' + (isListening ? '.li-mic-on' : ''), {
+              type: 'button',
+              'aria-label': isListening ? 'Stop listening' : 'Talk instead',
+              'aria-pressed': String(isListening),
+              'data-fk': 'li-mic',
+              onclick: function () {
+                if (recog) { try { recog.stop(); } catch (err) {} return; }
+                try {
+                  recog = new SR();
+                  recog.lang = navigator.language || 'en-US';
+                  recog.interimResults = true;
+                  recog.onresult = function (e) {
+                    var tx = '';
+                    for (var k = 0; k < e.results.length; k++) tx += e.results[k][0].transcript;
+                    var inp = document.getElementById('say');
+                    if (inp) { inp.value = tx; inp._v = tx; }
+                  };
+                  recog.onerror = function (e) {
+                    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+                      saidMsg = 'Microphone is blocked. Allow it from the lock icon beside the address bar, or type instead.';
+                      A.render();
+                    } else if (e.error === 'audio-capture') {
+                      saidMsg = 'No microphone detected. Check your device settings or type instead.';
+                      A.render();
+                    } else if (e.error !== 'aborted' && e.error !== 'no-speech') {
+                      saidMsg = 'Could not hear that. Try again or type instead.';
+                      A.render();
+                    }
+                  };
+                  recog.onend = function () {
+                    recog = null;
+                    isListening = false;
+                    A.render();
+                  };
+                  isListening = true;
+                  recog.start();
+                  A.render();
+                } catch (e) {
+                  recog = null;
+                  isListening = false;
+                  saidMsg = 'Voice input is unavailable in this browser. Type instead.';
+                  A.render();
+                }
+              }
+            }, icon('mic')) : null,
             h('button.btn.solid.small', { type: 'submit', text: 'Send', 'data-fk': 'li-send' })),
           h('div.li-told', { role: 'status' },
             saidMsg ? h('span', { text: saidMsg }) : null,

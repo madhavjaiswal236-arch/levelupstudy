@@ -212,6 +212,16 @@ export interface LifeOsSourceState {
 }
 
 export type LifeOsAction =
+  | {
+      kind: 'CREATE_TODO';
+      clientItemId: string;
+      title: string;
+      dateScheduled: string | null;
+      startTime?: string;
+      durationMinutes?: number;
+      completed: boolean;
+      repeat?: string | null;
+    }
   | { kind: 'TOGGLE_TODO'; todoId: string; completed: boolean }
   | {
       kind: 'RESCHEDULE_TODO';
@@ -230,13 +240,37 @@ export type LifeOsAction =
       label?: string;
     };
 
+export type LifeOsAiRequestKind = 'parse_command' | 'mind_spark';
+
+export interface LifeOsAiRequest {
+  requestId: string;
+  kind: LifeOsAiRequestKind;
+  text: string;
+  context?: {
+    today?: string;
+    track?: string;
+    mode?: 'idea' | 'plan' | 'lesson' | 'ask';
+  };
+}
+
 export type LifeOsMessageFromIframe =
   | { type: 'LIFEOS_READY'; namespace?: string }
   | { type: 'LIFEOS_SYNC_ACK'; syncCount?: number; namespace?: string }
   | { type: 'LIFEOS_PROGRESS_SNAPSHOT'; progress: LifeOsProgressSnapshot }
   | { type: 'LIFEOS_CLOSE' }
-  | { type: 'LIFEOS_ACTION'; action: LifeOsAction };
+  | { type: 'LIFEOS_ACTION'; action: LifeOsAction }
+  | ({ type: 'LIFEOS_AI_REQUEST' } & LifeOsAiRequest);
 
 export type LifeOsMessageToIframe =
   | { type: 'LEVELUP_SYNC_SNAPSHOT'; payload: LifeOsSyncPayload }
-  | { type: 'LEVELUP_NAVIGATE'; view: string };
+  | { type: 'LEVELUP_NAVIGATE'; view: string }
+  | { type: 'LEVELUP_ITEM_LINKED'; clientItemId: string; uid: string }
+  | { type: 'LEVELUP_AI_STATUS'; enabled: boolean }
+  | {
+      type: 'LEVELUP_AI_RESPONSE';
+      requestId: string;
+      ok: boolean;
+      reason?: string;
+      data?: unknown;
+      error?: string;
+    };

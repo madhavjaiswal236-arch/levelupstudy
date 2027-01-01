@@ -8,6 +8,8 @@ import type {
   LifeOsAction,
   LifeOsProgressSnapshot,
 } from '@/lib/lifeos/types';
+import { isLifeOsAiAvailable, runLifeOsAiRequest } from '@/lib/lifeos/lifeOsAiBridge';
+import { AI_CONFIG_CHANGED_EVENT } from '@/lib/ai/aiConfigStore';
 
 interface LifeOsWorkspaceOverlayProps {
   isOpen: boolean;
@@ -16,7 +18,7 @@ interface LifeOsWorkspaceOverlayProps {
   initialView?: string;
   playIntro?: boolean;
   onClose: () => void;
-  onAction: (action: LifeOsAction) => void;
+  onAction: (action: LifeOsAction) => string | null | void;
   onProgress?: (progress: LifeOsProgressSnapshot) => void;
 }
 
@@ -118,6 +120,20 @@ export const LifeOsWorkspaceOverlay = React.memo(function LifeOsWorkspaceOverlay
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;
 
+    const postToIframe = (msg: unknown) => {
+      const win = iframeRef.current?.contentWindow;
+      if (!win) return;
+      try {
+        win.postMessage(msg, window.location.origin);
+      } catch {
+        // Ignore detached window
+      }
+    };
+
+    const pushAiStatus = () => {
+      postToIframe({ type: 'LEVELUP_AI_STATUS', enabled: isLifeOsAiAvailable() });
+    };
+
     const handleMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
       if (event.source !== iframeRef.current?.contentWindow) return;
@@ -131,28 +147,44 @@ export const LifeOsWorkspaceOverlay = React.memo(function LifeOsWorkspaceOverlay
         setIsReady(true);
         setLoadFailed(false);
         postSnapshot(latestPayloadRef.current, true);
-        if (initialViewRef.current && iframeRef.current?.contentWindow) {
-          try {
-            iframeRef.current.contentWindow.postMessage(
-              { type: 'LEVELUP_NAVIGATE', view: initialViewRef.current },
-              window.location.origin,
-            );
-          } catch {
-            // Ignore detached window
-          }
+        pushAiStatus();
+        if (initialViewRef.current) {
+          postToIframe({ type: 'LEVELUP_NAVIGATE', view: initialViewRef.current });
         }
       } else if (data.type === 'LIFEOS_PROGRESS_SNAPSHOT' && data.progress) {
         onProgressRef.current?.(data.progress);
       } else if (data.type === 'LIFEOS_CLOSE') {
         onCloseRef.current();
       } else if (data.type === 'LIFEOS_ACTION' && data.action) {
-        onActionRef.current(data.action);
+        const linkedUid = onActionRef.current(data.action);
+        if (data.action.kind === 'CREATE_TODO' && typeof linkedUid === 'string' && linkedUid) {
+          // Stamp the Life OS item synchronously before the debounced snapshot arrives so zero duplicates occur
+          postToIframe({
+            type: 'LEVELUP_ITEM_LINKED',
+            clientItemId: data.action.clientItemId,
+            uid: linkedUid,
+          });
+        }
+      } else if (data.type === 'LIFEOS_AI_REQUEST') {
+        const expectedNs = namespace;
+        void runLifeOsAiRequest(data).then((result) => {
+          if (isReadyRef.current && expectedNs === namespace) {
+            postToIframe({
+              type: 'LEVELUP_AI_RESPONSE',
+              ...result,
+            });
+          }
+        });
       }
     };
 
     window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
-  }, [isOpen, postSnapshot]);
+    window.addEventListener(AI_CONFIG_CHANGED_EVENT, pushAiStatus);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      window.removeEventListener(AI_CONFIG_CHANGED_EVENT, pushAiStatus);
+    };
+  }, [isOpen, namespace, postSnapshot]);
 
   // Push debounced live updates from AppContext into Life OS whenever payload updates
   useEffect(() => {
@@ -247,6 +279,7 @@ export const LifeOsWorkspaceOverlay = React.memo(function LifeOsWorkspaceOverlay
             src={iframeSrc}
             title="Life OS 2027 Workspace"
             referrerPolicy="no-referrer"
+            allow="microphone"
             sandbox="allow-scripts allow-same-origin allow-downloads allow-modals allow-forms"
             className="h-full w-full border-0 block bg-[#0a0706]"
           />

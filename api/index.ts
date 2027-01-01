@@ -15,7 +15,7 @@ const REFRESH_COOKIE_PATH = '/api/auth/google';
 const REFRESH_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 180; // 180 days
 
 const PERMISSIONS_POLICY_HEADER =
-  'camera=(), microphone=(), geolocation=(), payment=(self "https://checkout.razorpay.com" "https://api.razorpay.com"), usb=()';
+  'camera=(), microphone=(self), geolocation=(), payment=(self "https://checkout.razorpay.com" "https://api.razorpay.com"), usb=()';
 
 function buildCspHeader(scriptNonce?: string): string {
   const scriptSrc = scriptNonce

@@ -8,6 +8,8 @@
 
   var KN = { Mind: 'Psychology', AI: 'AI & Building', Biz: 'Business AI' };
   var lessonState = { s: 'home', L: null, Q: [], i: 0, r: 0, back: false };
+  var sparkState = { mode: 'idea', prompt: '', busy: false, result: null, err: '', savedBrain: false, savedLesson: false, addedTasks: {} };
+  var sparkStatusWired = false;
   var arcStop = null, arcResult = null;
   var bmActive = false, bmTimer = 0, bmCleanup = null, bmLastPractice = null;
 
@@ -143,9 +145,134 @@
               h('span.li-dots', { style: 'margin-left:auto', 'aria-label': Math.min(4, st.n) + ' of 4 mastery' }, [1, 2, 3, 4].map(function (i) { return h('i' + (st.n >= i ? '.on' : '')); }))));
         })));
 
+      var sparkCard = null;
+      if (WP.bridge && WP.bridge.ai && WP.bridge.ai.isEnabled()) {
+        if (!sparkStatusWired && WP.bridge.ai.onStatus) {
+          sparkStatusWired = true;
+          WP.bridge.ai.onStatus(function () { if (A.ui.view === 'lessons') A.render(); });
+        }
+        var sparkModes = [
+          ['idea', 'New Idea'],
+          ['plan', 'Unstuck Plan'],
+          ['lesson', 'Deep Lesson'],
+          ['ask', 'Ask']
+        ];
+        var sparkInput = h('input.field', {
+          type: 'text',
+          maxlength: 400,
+          value: sparkState.prompt,
+          'data-fk': 'li-spark-in',
+          'aria-label': 'Topic or question for Ideas and Productivity',
+          placeholder: sparkState.mode === 'lesson'
+            ? 'Topic to turn into a micro-lesson (e.g. Second-order thinking)'
+            : sparkState.mode === 'plan'
+              ? 'Goal to break into steps (e.g. Master Electrostatics this week)'
+              : 'Ask for a fresh idea, mental model, or focus tactic\u2026',
+          oninput: function () { sparkState.prompt = this.value; }
+        });
+        var runSpark = function (e) {
+          if (e) e.preventDefault();
+          if (sparkState.busy) return;
+          var liveInp = (this && this.querySelector && this.querySelector('[data-fk="li-spark-in"]')) || document.querySelector('[data-fk="li-spark-in"]');
+          var q = String((liveInp && liveInp.value) || sparkState.prompt || '').trim() || (sparkState.mode === 'idea' ? 'Give me one fresh productivity idea for ' + (KN[trk] || 'deep focus') : '');
+          if (!q) return;
+          sparkState.prompt = q;
+          sparkState.busy = true;
+          sparkState.err = '';
+          sparkState.result = null;
+          sparkState.savedBrain = false;
+          sparkState.savedLesson = false;
+          sparkState.addedTasks = {};
+          A.render();
+          WP.bridge.ai.ask('mind_spark', q, { today: t, track: trk, mode: sparkState.mode }).then(function (resp) {
+            sparkState.busy = false;
+            if (resp && resp.ok && resp.data) {
+              sparkState.result = resp.data;
+            } else {
+              sparkState.err = (resp && resp.reason === 'offline')
+                ? 'You are offline right now. Your 21 built-in lessons remain available.'
+                : 'Could not generate a response right now. Try a shorter prompt.';
+            }
+            if (A.ui.view === 'lessons') A.render();
+          }).catch(function () {
+            sparkState.busy = false;
+            sparkState.err = 'Could not generate a response right now.';
+            if (A.ui.view === 'lessons') A.render();
+          });
+        };
+        var res = sparkState.result;
+        sparkCard = h('section.panel.glass.lens.li-spark-card', { key: 'l-spark', 'data-fk': 'li-spark-panel' },
+          h('div.head', null, h('h2', { text: 'Ideas & Productivity' }), h('span.meta', { text: KN[trk] || 'Mind' })),
+          h('div.seg', { role: 'group', 'aria-label': 'Idea mode' }, sparkModes.map(function (pm) {
+            return h('button', {
+              type: 'button', key: pm[0], text: pm[1], 'data-fk': 'li-sp-' + pm[0],
+              'aria-pressed': String(sparkState.mode === pm[0]),
+              onclick: function () { sparkState.mode = pm[0]; sparkState.err = ''; A.render(); }
+            });
+          })),
+          h('form.inline-add', { onsubmit: runSpark },
+            sparkInput,
+            h('button.btn.solid', { type: 'submit', disabled: sparkState.busy, 'data-fk': 'li-spark-go', text: sparkState.busy ? 'Thinking\u2026' : 'Generate' })),
+          sparkState.err ? h('p.dim', { role: 'status', text: sparkState.err }) : null,
+          res ? h('div.li-spark-out', { key: 'sp-out' },
+            h('h3', { style: 'color:#fff;font-size:1.08rem', text: res.title || 'Idea' }),
+            h('p.li-spark-body', { text: res.body || '' }),
+            h('div.row-actions', null,
+              WP.brain && WP.brain.addIdea ? h('button.btn.small', {
+                type: 'button', disabled: sparkState.savedBrain, 'data-fk': 'li-spark-brain',
+                text: sparkState.savedBrain ? 'Saved to Brain' : 'Save to Brain',
+                onclick: function () {
+                  var targetGrp = sparkState.mode === 'plan' ? 'goals' : trk === 'Biz' ? 'business' : 'decisions';
+                  if (WP.brain.addIdea(res.title, res.body, targetGrp)) {
+                    sparkState.savedBrain = true;
+                    A.toast('Saved to Brain Galaxy.');
+                    A.render();
+                  }
+                }
+              }) : null,
+              res.lesson ? h('button.btn.small.solid', {
+                type: 'button', disabled: sparkState.savedLesson, 'data-fk': 'li-spark-lesson',
+                text: sparkState.savedLesson ? 'Lesson saved' : 'Save & Review Lesson',
+                onclick: function () {
+                  A.change(function (st) {
+                    st.learn.made = st.learn.made || [];
+                    st.learn.made.push(res.lesson);
+                  });
+                  sparkState.savedLesson = true;
+                  lessonState = { s: 'read', L: res.lesson };
+                  A.toast('Lesson added to spaced repetition.');
+                  A.render();
+                }
+              }) : null),
+            Array.isArray(res.suggestedTasks) && res.suggestedTasks.length ? h('div.li-spark-tasks', null,
+              res.suggestedTasks.map(function (tk, idx) {
+                var added = !!sparkState.addedTasks[idx];
+                return h('button.btn.small', {
+                  type: 'button', key: idx, disabled: added, 'data-fk': 'li-spark-task-' + idx,
+                  text: added ? ('Added: ' + tk.title) : ('+ Task: ' + tk.title),
+                  onclick: function () {
+                    A.change(function (st) {
+                      st.items.push({
+                        id: S.uid(),
+                        title: String(tk.title || '').slice(0, 120),
+                        date: tk.date || t,
+                        time: tk.time == null ? null : tk.time,
+                        dur: tk.dur || 60,
+                        done: false
+                      });
+                    });
+                    sparkState.addedTasks[idx] = true;
+                    A.toast('Added to Today & synced to LevelUp Calendar.');
+                    A.render();
+                  }
+                });
+              })) : null) : null);
+      }
+
       A.patch(box, h('div.pageview', null,
         h('div.bar', null, h('h1.title.fadein', { text: 'Mind & Lessons' })),
-        h('div.li-mind-grid', null, card, knownCard)));
+        h('div.li-mind-grid', null, card, knownCard),
+        sparkCard));
     }
   };
 

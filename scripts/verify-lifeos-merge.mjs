@@ -30,9 +30,44 @@ const MIME = {
 };
 
 const requested = new Set();
+const HOST_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>Bridge Test Host</title></head><body style="margin:0;background:#000">
+<iframe id="f" src="/life-os/index.html?ns=acct_bridge" allow="microphone" style="width:1440px;height:900px;border:0"></iframe>
+<script>
+window.__msgs = [];
+window.__aiMode = 'off';
+const fr = document.getElementById('f');
+window.addEventListener('message', (e) => {
+  if (e.origin !== location.origin) return;
+  const d = e.data;
+  if (!d || typeof d !== 'object') return;
+  window.__msgs.push(d);
+  if (d.type === 'LIFEOS_READY') {
+    fr.contentWindow.postMessage({ type: 'LEVELUP_SYNC_SNAPSHOT', payload: { profile: { name: 'Tester' }, todayStr: '2027-01-02', items: [], habits: [], goals: [], streaks: [], focus: { sessions: [] }, books: [], sleep: {} } }, location.origin);
+    fr.contentWindow.postMessage({ type: 'LEVELUP_AI_STATUS', enabled: window.__aiMode === 'on' }, location.origin);
+  } else if (d.type === 'LIFEOS_ACTION' && d.action && d.action.kind === 'CREATE_TODO') {
+    fr.contentWindow.postMessage({ type: 'LEVELUP_ITEM_LINKED', clientItemId: d.action.clientItemId, uid: 'levelup:todo:li_e2e_' + d.action.clientItemId }, location.origin);
+  } else if (d.type === 'LIFEOS_AI_REQUEST') {
+    if (d.kind === 'parse_command') {
+      fr.contentWindow.postMessage({ type: 'LEVELUP_AI_RESPONSE', requestId: d.requestId, ok: true, data: { actions: [{ kind: 'task', title: 'Evening Wind Down', date: '2027-01-02', time: 1320, dur: 30 }, { kind: 'water', ml: 300 }], reply: 'Added Evening Wind Down and 300 ml water.' } }, location.origin);
+    } else if (d.kind === 'mind_spark') {
+      if (d.context && d.context.mode === 'lesson') {
+        fr.contentWindow.postMessage({ type: 'LEVELUP_AI_RESPONSE', requestId: d.requestId, ok: true, data: { mode: 'lesson', title: 'Inversion Thinking', paragraphs: ['Avoid stupidity before chasing genius.'], suggestedTasks: [], lesson: { id: 'custom_e2e_1', k: 'Mind', t: 'Inversion Thinking', b: ['Avoid stupidity before chasing genius.'], q: [['What does inversion ask?', ['What fails?', 'What shines?', 'What waits?'], 0, 'Spotting failure modes prevents avoidable mistakes.']] } } }, location.origin);
+      } else {
+        fr.contentWindow.postMessage({ type: 'LEVELUP_AI_RESPONSE', requestId: d.requestId, ok: true, data: { mode: d.context && d.context.mode || 'idea', title: 'Focus Ritual', body: '- Phone outside the room\\n- 50 min single task', suggestedTasks: [{ title: 'Deep study sprint', date: '2027-01-02', time: 600, dur: 50 }] } }, location.origin);
+      }
+    }
+  }
+});
+</script></body></html>`;
+
 const server = http.createServer((req, res) => {
   const cleanUrl = (req.url || '/').split('?')[0];
   requested.add(cleanUrl);
+  if (cleanUrl === '/__test_host.html') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(HOST_HTML), 'Connection': 'close' });
+    res.end(HOST_HTML);
+    return;
+  }
   const filePath = path.join(ROOT, cleanUrl === '/' ? 'life-os/index.html' : cleanUrl);
   if (!filePath.startsWith(ROOT) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
     res.writeHead(404);
@@ -411,6 +446,94 @@ try {
   const overflowBrain = await evalJs('document.documentElement.scrollWidth - document.documentElement.clientWidth');
   assert.ok(overflowBrain <= 2, 'Mobile Brain horizontal overflow: ' + overflowBrain);
   console.log('PASS 13: Mobile 360x780 responsive layout verified (overflow:', overflowToday, '/', overflowBrain, ')');
+
+  // Scenario 14: End-to-end iframe bridge — "workout at 7" -> CREATE_TODO -> LEVELUP_ITEM_LINKED -> TOGGLE_TODO (0 dupes) + silent AI fallback + Mind Studio
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await cdp('Page.navigate', { url: `${baseUrl}/__test_host.html` });
+  await waitFor('Array.isArray(window.__msgs) && !!document.getElementById("f")?.contentWindow?.WP?.bridge && window.__msgs.some(m => m.type === "LIFEOS_READY")');
+  await waitFor('!!document.getElementById("f").contentDocument.querySelector(".li-today")');
+
+  // 14a: Type "workout at 7" -> CREATE_TODO emitted + stamped with levelup:todo: UID + no duplicate on toggle
+  await evalJs(`(() => {
+    const doc = document.getElementById('f').contentDocument;
+    const inp = doc.getElementById('say');
+    inp.value = 'workout at 7';
+    doc.querySelector('form.li-ask').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  })()`);
+  await waitFor('window.__msgs.some(m => m.type === "LIFEOS_ACTION" && m.action.kind === "CREATE_TODO" && /workout/i.test(m.action.title))');
+  const linkedCheck = await evalJs(`(() => {
+    const win = document.getElementById('f').contentWindow;
+    const created = window.__msgs.find(m => m.type === 'LIFEOS_ACTION' && m.action.kind === 'CREATE_TODO');
+    const item = win.WP.store.get().items.find(it => String(it.id) === created.action.clientItemId);
+    return { hasStartTime: !!created.action.startTime, linkedUid: item && item.uid, createsCount: window.__msgs.filter(m => m.type === 'LIFEOS_ACTION' && m.action.kind === 'CREATE_TODO').length };
+  })()`);
+  assert.equal(linkedCheck.hasStartTime, true, 'workout at 7 must carry parsed startTime');
+  assert.equal(String(linkedCheck.linkedUid || '').startsWith('levelup:todo:li_e2e_'), true, 'LEVELUP_ITEM_LINKED must stamp item uid');
+  assert.equal(linkedCheck.createsCount, 1, 'Expected exactly 1 CREATE_TODO');
+
+  // Toggle that item done -> must emit TOGGLE_TODO and NO extra CREATE_TODO
+  await evalJs(`(() => {
+    const win = document.getElementById('f').contentWindow;
+    const item = win.WP.store.get().items[0];
+    win.WP.store.change(s => { const t = s.items.find(x => x.id === item.id); if (t) t.done = true; });
+  })()`);
+  await waitFor('window.__msgs.some(m => m.type === "LIFEOS_ACTION" && m.action.kind === "TOGGLE_TODO" && m.action.completed === true)');
+  const dupCount = await evalJs('window.__msgs.filter(m => m.type === "LIFEOS_ACTION" && m.action.kind === "CREATE_TODO").length');
+  assert.equal(dupCount, 1, 'Toggling linked item must NOT emit duplicate CREATE_TODO');
+  console.log('PASS 14: Iframe bridge CREATE_TODO -> LEVELUP_ITEM_LINKED -> TOGGLE_TODO (0 dupes) verified');
+
+  // 15a: With AI disabled (no key), Mind spark panel stays hidden and Today has zero AI wording
+  await evalJs(`document.getElementById('f').contentWindow.WP.app.go('lessons')`);
+  await new Promise((r) => setTimeout(r, 300));
+  const hiddenWhenOff = await evalJs(`(() => {
+    const doc = document.getElementById('f').contentDocument;
+    return !doc.querySelector('[data-fk="li-spark-panel"]');
+  })()`);
+  assert.equal(hiddenWhenOff, true, 'Mind Ideas & Productivity panel must stay hidden when no API key is set');
+
+  // 15b: Enable AI status via parent message -> verify silent Today fallback + water array safety + neutral message
+  await evalJs(`(() => {
+    const fr = document.getElementById('f');
+    fr.contentWindow.postMessage({ type: 'LEVELUP_AI_STATUS', enabled: true }, location.origin);
+    fr.contentWindow.WP.app.go('today');
+  })()`);
+  await waitFor('!!document.getElementById("f").contentDocument.querySelector(".li-today")');
+  await evalJs(`(() => {
+    const doc = document.getElementById('f').contentDocument;
+    const inp = doc.getElementById('say');
+    inp.value = 'completely custom evening decompression flow';
+    doc.querySelector('form.li-ask').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  })()`);
+  await waitFor('window.__msgs.some(m => m.type === "LIFEOS_AI_REQUEST" && m.kind === "parse_command") && window.__msgs.some(m => m.type === "LIFEOS_ACTION" && m.action.kind === "CREATE_TODO" && m.action.title === "Evening Wind Down")');
+  const todayAiCheck = await evalJs(`(() => {
+    const win = document.getElementById('f').contentWindow;
+    const doc = document.getElementById('f').contentDocument;
+    const wArr = win.WP.store.get().water['2027-01-02'] || Object.values(win.WP.store.get().water)[0];
+    const told = (doc.querySelector('.li-told')?.textContent || '');
+    return { isWaterArr: Array.isArray(wArr), waterMl: win.WP.app.waterOn(win.WP.app.today()), mentionsAi: /\\b(ai|gemini|api key)\\b/i.test(told), told };
+  })()`);
+  assert.equal(todayAiCheck.isWaterArr, true, 'AI-parsed water must stay an array of {id, ml}');
+  assert.equal(todayAiCheck.waterMl >= 300, true, 'AI-parsed 300 ml water must be reflected in waterOn()');
+  assert.equal(todayAiCheck.mentionsAi, false, 'Today confirmation must NOT mention AI/Gemini/API key: ' + todayAiCheck.told);
+  console.log('PASS 15: Silent Today fallback + water array safety + CREATE_TODO sync verified (no AI wording)');
+
+  // 16: Mind Ideas & Productivity Studio -> Generate Idea -> Save to Brain -> + Task (CREATE_TODO)
+  await evalJs(`document.getElementById('f').contentWindow.WP.app.go('lessons')`);
+  await waitFor('!!document.getElementById("f").contentDocument.querySelector("[data-fk=li-spark-panel]")');
+  await evalJs(`(() => {
+    const doc = document.getElementById('f').contentDocument;
+    doc.querySelector('[data-fk="li-spark-in"]').value = 'focus ritual';
+    doc.querySelector('[data-fk="li-spark-go"]').click();
+  })()`);
+  await waitFor('!!document.getElementById("f").contentDocument.querySelector("[data-fk=li-spark-brain]")');
+  await evalJs(`document.getElementById('f').contentDocument.querySelector('[data-fk="li-spark-brain"]').click()`);
+  await evalJs(`document.getElementById('f').contentDocument.querySelector('[data-fk="li-spark-task-0"]').click()`);
+  await waitFor('window.__msgs.some(m => m.type === "LIFEOS_ACTION" && m.action.kind === "CREATE_TODO" && m.action.title === "Deep study sprint")');
+  const brainCountAfter = await evalJs(`document.getElementById('f').contentWindow.WP.brain.getStats().pages`);
+  assert.ok(brainCountAfter >= 1, 'Saving Mind idea must add a Brain Galaxy page');
+  const brainRaw = await evalJs(`localStorage.getItem('lifeOS.v1:acct_bridge:brain') || ''`);
+  assert.equal(brainRaw.includes('"g":"decisions"'), true, 'Saved Mind idea must land in a real BRG group ("decisions")');
+  console.log('PASS 16: Mind Ideas & Productivity Studio -> Save to Brain + Add as synced Task verified');
 
   assert.deepEqual(errors, [], 'Runtime errors detected:\n' + errors.join('\n'));
   console.log('\nALL 13 REAL-BROWSER E2E SCENARIOS PASSED WITH ZERO CONSOLE/PAGE ERRORS!');

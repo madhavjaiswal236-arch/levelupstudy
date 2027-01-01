@@ -1294,6 +1294,43 @@ textarea.li-br-input { min-height: 11rem; resize: vertical; line-height: 1.45; }
   .li-recomp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .li-brain { grid-template-columns: minmax(0, 1fr) 20rem; }
 }
+.li-mic-on {
+  color: #ff6b6b !important;
+  box-shadow: 0 0 0 2px rgba(255, 107, 107, .35), 0 0 14px rgba(255, 107, 107, .4) !important;
+  animation: li-mic-pulse 1.2s ease-in-out infinite;
+}
+@keyframes li-mic-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.08); }
+}
+.li-spark-card {
+  margin-top: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: .75rem;
+}
+.li-spark-out {
+  border-radius: 1rem;
+  padding: .9rem 1rem;
+  background: rgba(255, 255, 255, .045);
+  border: 1px solid rgba(255, 255, 255, .1);
+  display: flex;
+  flex-direction: column;
+  gap: .55rem;
+}
+.li-spark-body {
+  white-space: pre-wrap;
+  line-height: 1.55;
+  font-size: .92rem;
+  color: var(--mist, rgba(255, 255, 255, .86));
+}
+.li-spark-tasks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .45rem;
+  margin-top: .25rem;
+}
+
 @media (max-width: 760px) {
   body[data-bg="guts"] #rail.rail,
   body[data-bg="ship"] #rail.rail {

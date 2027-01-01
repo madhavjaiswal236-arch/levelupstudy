@@ -16,6 +16,11 @@
   var isApplyingSync = false;
   var lastSyncedSnapshot = null;
   var emittedFocusIds = {};
+  var emittedCreateIds = {};
+  var aiEnabled = false;
+  var aiSeq = 0;
+  var aiPending = {};
+  var aiStatusListeners = [];
   var syncCount = 0;
   var rolloverMinutes = 0;
   var lastPayloadSig = '';
@@ -36,6 +41,7 @@
 
   function snapshotTrackedState(state) {
     var todos = {};
+    var personalItemIds = {};
     var habits = {};
     var goals = {};
     var focusIds = {};
@@ -50,6 +56,8 @@
           dur: it.dur == null ? null : it.dur,
           title: it.title || '',
         };
+      } else if (it && it.id) {
+        personalItemIds[it.id] = true;
       }
     });
 
@@ -75,7 +83,7 @@
       if (f && f.id) focusIds[f.id] = true;
     });
 
-    return { todos: todos, habits: habits, goals: goals, focusIds: focusIds };
+    return { todos: todos, personalItemIds: personalItemIds, habits: habits, goals: goals, focusIds: focusIds };
   }
 
   function minutesToHHMM(mins) {
@@ -274,10 +282,15 @@
       syncCount += 1;
       lastPayloadSig = nextSig;
       lastSyncedSnapshot = snapshotTrackedState(S.get());
-      // Seed emittedFocusIds so synced/historical focus sessions are never echoed back
+      // Seed emittedFocusIds & emittedCreateIds so historical items are never echoed back on first open
       Object.keys(lastSyncedSnapshot.focusIds).forEach(function (id) {
         emittedFocusIds[id] = true;
       });
+      if (isFirstSync) {
+        Object.keys(lastSyncedSnapshot.personalItemIds).forEach(function (id) {
+          emittedCreateIds[id] = true;
+        });
+      }
     } finally {
       isApplyingSync = false;
     }
@@ -451,6 +464,31 @@
     var prev = lastSyncedSnapshot;
     lastSyncedSnapshot = next;
 
+    // 0. Brand-new personal items (including scheduled workouts like "workout at 7") created in Life OS
+    //    -> create personal Todo in LevelUp Study + Google Calendar
+    var currentItems = S.get().items || [];
+    currentItems.forEach(function (it) {
+      if (!it || !it.id || isLuId(it.uid)) return;
+      if (!String(it.title || '').trim()) return;
+      if ((prev.personalItemIds && prev.personalItemIds[it.id]) || emittedCreateIds[it.id]) return;
+      emittedCreateIds[it.id] = true;
+      var dateStr = it.date || null;
+      var startIso = dateStr && it.time != null ? dateStr + 'T' + minutesToHHMM(it.time) + ':00' : undefined;
+      postToParent({
+        type: 'LIFEOS_ACTION',
+        action: {
+          kind: 'CREATE_TODO',
+          clientItemId: String(it.id),
+          title: String(it.title).trim().slice(0, 140),
+          dateScheduled: dateStr,
+          startTime: startIso,
+          durationMinutes: it.dur != null && it.dur >= 15 ? Math.min(720, Math.round(it.dur)) : 60,
+          completed: !!it.done,
+          repeat: it.rep || null,
+        },
+      });
+    });
+
     // 1. Todo completion & reschedule diffs
     Object.keys(next.todos).forEach(function (uid) {
       var cur = next.todos[uid];
@@ -553,6 +591,39 @@
 
     if (data.type === 'LEVELUP_SYNC_SNAPSHOT' && data.payload) {
       applySyncPayload(data.payload);
+    } else if (data.type === 'LEVELUP_ITEM_LINKED' && typeof data.clientItemId === 'string' && typeof data.uid === 'string' && isLuId(data.uid)) {
+      isApplyingSync = true;
+      try {
+        S.change(function (s) {
+          var hit = (s.items || []).filter(function (it) { return String(it.id) === data.clientItemId; })[0];
+          if (hit && !isLuId(hit.uid)) {
+            hit.uid = data.uid;
+          }
+        }, { why: 'levelup-sync' });
+        lastSyncedSnapshot = snapshotTrackedState(S.get());
+      } finally {
+        isApplyingSync = false;
+      }
+    } else if (data.type === 'LEVELUP_AI_STATUS') {
+      var nextEnabled = !!data.enabled;
+      if (aiEnabled !== nextEnabled) {
+        aiEnabled = nextEnabled;
+        aiStatusListeners.slice().forEach(function (fn) {
+          try { fn(aiEnabled); } catch (e) {}
+        });
+      }
+    } else if (data.type === 'LEVELUP_AI_RESPONSE' && typeof data.requestId === 'string') {
+      var entry = aiPending[data.requestId];
+      if (entry) {
+        clearTimeout(entry.timer);
+        delete aiPending[data.requestId];
+        entry.resolve({
+          ok: !!data.ok,
+          reason: data.reason,
+          data: data.data,
+          error: data.error,
+        });
+      }
     } else if (data.type === 'LEVELUP_NAVIGATE' && typeof data.view === 'string') {
       if (WP.app && WP.app.views && WP.app.views[data.view]) {
         WP.app.go(data.view, { quiet: true });
@@ -566,6 +637,9 @@
         lastSyncedSnapshot = snapshotTrackedState(S.get());
         Object.keys(lastSyncedSnapshot.focusIds).forEach(function (id) {
           emittedFocusIds[id] = true;
+        });
+        Object.keys(lastSyncedSnapshot.personalItemIds).forEach(function (id) {
+          emittedCreateIds[id] = true;
         });
         S.on(handleLocalChange);
       }
@@ -588,6 +662,39 @@
       return D.fromDate(new Date(Date.now() - rolloverMinutes * 60000));
     },
     applySyncPayload: applySyncPayload,
+    ai: {
+      isEnabled: function () { return aiEnabled; },
+      onStatus: function (fn) {
+        if (typeof fn !== 'function') return function () {};
+        aiStatusListeners.push(fn);
+        return function () {
+          var idx = aiStatusListeners.indexOf(fn);
+          if (idx >= 0) aiStatusListeners.splice(idx, 1);
+        };
+      },
+      ask: function (kind, text, context) {
+        if (!isEmbedded || !aiEnabled) {
+          return Promise.resolve({ ok: false, reason: 'no_key' });
+        }
+        var requestId = 'req_' + (++aiSeq) + '_' + Date.now().toString(36);
+        return new Promise(function (resolve) {
+          var timer = setTimeout(function () {
+            if (aiPending[requestId]) {
+              delete aiPending[requestId];
+              resolve({ ok: false, reason: 'timeout' });
+            }
+          }, 26000);
+          aiPending[requestId] = { resolve: resolve, timer: timer };
+          postToParent({
+            type: 'LIFEOS_AI_REQUEST',
+            requestId: requestId,
+            kind: kind,
+            text: String(text || '').slice(0, 600),
+            context: context || {},
+          });
+        });
+      },
+    },
     getStats: function () {
       var st = S ? S.get() : null;
       return {

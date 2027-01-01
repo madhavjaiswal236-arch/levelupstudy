@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'motion/react';
 import { CheckSquare, Activity, Target, Plus, Trash2, Shield, Moon, Smartphone, Clock, Sparkles, Flame } from 'lucide-react';
-import { useAppContext, MonthlyGoal, Habit, getLogicalDate, getStandardDateKey, isSameLogicalDay } from '../context/AppContext';
+import { useAppContext, MonthlyGoal, Habit, Todo, generateUniqueTaskId, getLogicalDate, getStandardDateKey, isSameLogicalDay } from '../context/AppContext';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
@@ -19,6 +19,8 @@ import {
 import { LifeOsPortalGate } from '@/components/lifeos/LifeOsPortalGate';
 import { LifeOsWorkspaceOverlay } from '@/components/lifeos/LifeOsWorkspaceOverlay';
 import { processCanonicalTaskToggle } from '@/lib/taskContract';
+import { createCalendarEventDirect } from '@/lib/calendar';
+import { getAccessTokenSync } from '@/lib/firebase';
 import { getActiveStorageNamespace, profileSessionKey } from '@/lib/utils';
 import { useCallback, useRef } from 'react';
 
@@ -58,6 +60,7 @@ const Protocols = React.memo(function Protocols() {
  logFocusSession,
  saveStateToCloudNow,
  firebaseUser,
+ hasToken,
  } = useAppContext();
 
  const isDesktopWorkspace = useIsDesktopWorkspace();
@@ -78,6 +81,7 @@ const Protocols = React.memo(function Protocols() {
  }, [firebaseUser?.uid]);
 
  const awardedFocusIdsRef = useRef<Set<string>>(new Set());
+ const createdFromLifeOsRef = useRef<Map<string, string>>(new Map());
  useEffect(() => {
    try {
      const key = profileSessionKey('lifeos_awarded_focus_ids', activeNamespace);
@@ -86,6 +90,16 @@ const Protocols = React.memo(function Protocols() {
      awardedFocusIdsRef.current = new Set(Array.isArray(parsed) ? parsed.map(String) : []);
    } catch {
      awardedFocusIdsRef.current = new Set();
+   }
+   try {
+     const linkKey = profileSessionKey('lifeos_linked_todos', activeNamespace);
+     const rawLinks = sessionStorage.getItem(linkKey);
+     const parsedLinks = rawLinks ? JSON.parse(rawLinks) : {};
+     createdFromLifeOsRef.current = new Map(
+       parsedLinks && typeof parsedLinks === 'object' ? Object.entries(parsedLinks).map(([k, v]) => [String(k), String(v)]) : [],
+     );
+   } catch {
+     createdFromLifeOsRef.current = new Map();
    }
  }, [activeNamespace]);
 
@@ -99,6 +113,8 @@ const Protocols = React.memo(function Protocols() {
   todosRef.current = todos;
   const syllabusRef = useRef(syllabus);
   syllabusRef.current = syllabus;
+  const activeUidRef = useRef<string | null>(firebaseUser?.uid || null);
+  activeUidRef.current = firebaseUser?.uid || null;
   const [dateTick, setDateTick] = useState(0);
   useEffect(() => {
     const id = window.setInterval(() => setDateTick((n) => n + 1), 60_000);
@@ -402,7 +418,111 @@ const Protocols = React.memo(function Protocols() {
  );
 
  const handleLifeOsAction = useCallback(
-   (action: LifeOsAction) => {
+   (action: LifeOsAction): string | null | void => {
+       if (action.kind === 'CREATE_TODO') {
+         const clientItemId = String(action.clientItemId || '').trim();
+         const safeTitle = String(action.title || '').trim().slice(0, 140);
+         if (!clientItemId || !safeTitle) return null;
+
+         // Idempotency: return existing LevelUp UID if this Life OS item was already linked
+         const alreadyLinked = createdFromLifeOsRef.current.get(clientItemId);
+         if (alreadyLinked) return alreadyLinked;
+
+         const dateStr = typeof action.dateScheduled === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(action.dateScheduled)
+           ? action.dateScheduled
+           : todayDateKey;
+         const dur = Number.isFinite(Number(action.durationMinutes)) && Number(action.durationMinutes) >= 15
+           ? Math.min(720, Math.round(Number(action.durationMinutes)))
+           : 60;
+
+         let startTime: string | undefined;
+         let endTime: string | undefined;
+         let startDateObj: Date | null = null;
+         let endDateObj: Date | null = null;
+         if (typeof action.startTime === 'string') {
+           const m = action.startTime.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+           if (m) {
+             const [, yy, mo, dd, hh, mm] = m;
+             startDateObj = new Date(Number(yy), Number(mo) - 1, Number(dd), Number(hh), Number(mm), 0, 0);
+             if (!Number.isNaN(startDateObj.getTime())) {
+               endDateObj = new Date(startDateObj.getTime() + dur * 60 * 1000);
+               const fmtLocal = (d: Date) =>
+                 `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:00`;
+               startTime = fmtLocal(startDateObj);
+               endTime = fmtLocal(endDateObj);
+             }
+           }
+         }
+
+         const nowMs = Date.now();
+         const id = generateUniqueTaskId('li');
+         const newTodo: Todo = {
+           id,
+           text: safeTitle,
+           completed: Boolean(action.completed),
+           completedAt: action.completed ? nowMs : undefined,
+           completedDate: action.completed ? dateStr : undefined,
+           xpReward: 0,
+           type: 'Personal',
+           subject: 'Personal',
+           dateScheduled: dateStr,
+           startTime,
+           endTime,
+           durationMinutes: dur,
+           isBacklogTask: false,
+           updatedAt: nowMs,
+         };
+
+         const nextTodos = [...todosRef.current, newTodo];
+         todosRef.current = nextTodos;
+         setTodos(nextTodos);
+         void saveStateToCloudNow({ todos: nextTodos });
+
+         const linkedUid = `levelup:todo:${id}`;
+         createdFromLifeOsRef.current.set(clientItemId, linkedUid);
+         try {
+           const linkKey = profileSessionKey('lifeos_linked_todos', activeNamespace);
+           sessionStorage.setItem(linkKey, JSON.stringify(Object.fromEntries(createdFromLifeOsRef.current)));
+         } catch {
+           // Ignore sessionStorage quota issues
+         }
+
+         // Best-effort Google Calendar push onto the dedicated secondary "LevelUp Study" calendar
+         if (
+           startDateObj &&
+           endDateObj &&
+           (typeof navigator === 'undefined' || navigator.onLine !== false) &&
+           (hasToken || Boolean(getAccessTokenSync()))
+         ) {
+           const syncUid = firebaseUser?.uid || null;
+           void createCalendarEventDirect(
+             safeTitle,
+             startDateObj,
+             endDateObj,
+             'Custom',
+             Boolean(action.completed),
+             id,
+           )
+             .then((ev) => {
+               if (!ev?.id) return;
+               if (syncUid && activeUidRef.current !== syncUid) return;
+               const patched = todosRef.current.map((t) =>
+                 String(t.id) === id
+                   ? { ...t, calendarEventId: ev.id, calendarSynced: true, updatedAt: Date.now() }
+                   : t,
+               );
+               todosRef.current = patched;
+               setTodos(patched);
+               void saveStateToCloudNow({ todos: patched });
+             })
+             .catch(() => {
+               // Offline or rate-limited: local Todo stays intact for StudyCalendar sync
+             });
+         }
+
+         return linkedUid;
+       }
+
        if (action.kind === 'TOGGLE_TODO') {
          const targetId = String(action.todoId);
          const liveTodos = todosRef.current;
@@ -445,9 +565,23 @@ const Protocols = React.memo(function Protocols() {
          const targetId = String(action.todoId);
          const existing = todosRef.current.find((t) => String(t.id) === targetId);
          if (!existing) return;
+         let endTime: string | undefined;
+         const nextDur = action.durationMinutes ?? existing.durationMinutes ?? 60;
+         if (typeof action.startTime === 'string') {
+           const m = action.startTime.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+           if (m) {
+             const [, yy, mo, dd, hh, mm] = m;
+             const sDt = new Date(Number(yy), Number(mo) - 1, Number(dd), Number(hh), Number(mm), 0, 0);
+             if (!Number.isNaN(sDt.getTime())) {
+               const eDt = new Date(sDt.getTime() + Math.max(15, nextDur) * 60 * 1000);
+               endTime = `${eDt.getFullYear()}-${String(eDt.getMonth() + 1).padStart(2, '0')}-${String(eDt.getDate()).padStart(2, '0')}T${String(eDt.getHours()).padStart(2, '0')}:${String(eDt.getMinutes()).padStart(2, '0')}:00`;
+             }
+           }
+         }
          updateTask(existing.id, {
            dateScheduled: action.dateScheduled ?? undefined,
            startTime: action.startTime,
+           endTime,
            durationMinutes: action.durationMinutes,
          });
        return;
@@ -530,6 +664,8 @@ const Protocols = React.memo(function Protocols() {
      setMonthlyGoals,
      activeNamespace,
      logFocusSession,
+     hasToken,
+     firebaseUser?.uid,
    ],
  );
 

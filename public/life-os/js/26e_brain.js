@@ -938,6 +938,17 @@
 
   WP.brain = {
     exportText: function () { return JSON.stringify({ app: 'life-os-brain', ns: S.ns || 'guest', data: brl }, null, 2); },
-    getStats: function () { return { key: BRK, pages: Object.keys(brl.p).filter(function (k) { return brl.p[k].k === 'p'; }).length }; }
+    getStats: function () { return { key: BRK, pages: Object.keys(brl.p).filter(function (k) { return brl.p[k].k === 'p'; }).length }; },
+    addIdea: function (title, body, groupId) {
+      var safeTitle = String(title || '').trim().slice(0, 120);
+      var safeBody = String(body || '').trim().slice(0, 4000);
+      if (!safeTitle && !safeBody) return null;
+      var id = 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+      var grp = groupId && typeof groupId === 'string' && BRG.some(function (x) { return x[0] === groupId; }) ? groupId : 'decisions';
+      var now = Date.now();
+      brl.p[id] = { k: 'p', g: grp, n: safeTitle || 'Mind Note', b: safeBody, l: [], ph: [], made: now, at: now };
+      saveStore();
+      return id;
+    }
   };
 })();
