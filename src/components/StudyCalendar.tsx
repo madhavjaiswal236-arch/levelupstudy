@@ -1901,6 +1901,9 @@ export function StudyCalendar({
                       let colWidth = gridRect ? gridRect.width / numVisibleDays : 100;
                       const origTopPx = startHour * 80;
                       const origHeightPx = Math.max(38, duration * 80 - 2);
+                      const origLeftStyle = `calc(${laneLeftPct}% + 3px)`;
+                      const origWidthStyle = `calc(${laneWidthPct}% - 6px)`;
+                      let didMutateHorizontalStyle = false;
 
                       const updateDropPreview = (colIdx: number, deltaMins: number) => {
                         const targetMins = Math.round(startHour * 60 + deltaMins);
@@ -1965,6 +1968,7 @@ export function StudyCalendar({
                           if (potentialDayIndex !== currentDayIndex) {
                             currentDayIndex = potentialDayIndex;
                             hasMoved = true;
+                            didMutateHorizontalStyle = true;
                             target.style.left = `calc(${currentDayIndex * (100 / numVisibleDays)}% + 3px)`;
                             target.style.width = `calc(${100 / numVisibleDays}% - 6px)`;
                           }
@@ -2111,10 +2115,13 @@ export function StudyCalendar({
                           handlePointerUp as EventListener,
                         );
 
-                        // Reset inline positioning so React's overlap lane geometry always stays authoritative
+                        // Restore exact React inline geometry when drag mutated columns; clearing to ""
+                        // leaves DOM auto-sized because React skips re-applying unchanged style strings.
                         target.style.transform = "";
-                        target.style.left = "";
-                        target.style.width = "";
+                        if (didMutateHorizontalStyle) {
+                          target.style.left = origLeftStyle;
+                          target.style.width = origWidthStyle;
+                        }
 
                         if (hasMoved && isDragging) {
                           setUnsyncedChanges(true);
