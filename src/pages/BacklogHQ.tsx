@@ -194,12 +194,22 @@ export default function BacklogHQ() {
 
       // Authoritative full-app + Google Calendar roadmap sync when a BacklogPlan roadmap exists
       if (activePlan && activePlan.roadmap && activePlan.roadmap.length > 0) {
+        let lastProgressUiAt = 0;
         const result = await syncScheduleWithRoadmap({
           backlogPlan: activePlan,
           todos: todosRef.current,
           pendingTasks: pendingTasksRef.current,
           hasGoogleAuth: Boolean(token),
           todayStr: currentTodayStr,
+          syncOptions: {
+            onProgress: (info) => {
+              const nowMs = Date.now();
+              if (info.phase === "done" || info.phase === "verifying" || info.phase === "retrying" || nowMs - lastProgressUiAt >= 600) {
+                lastProgressUiAt = nowMs;
+                showSyncStatus(info.message, "info", 60000);
+              }
+            },
+          },
         });
         if (result.abortedDueToFetchError) throw new Error(result.fetchError);
         if (planWasUpdated && activePlan) setBacklogPlan(activePlan);
@@ -224,15 +234,18 @@ export default function BacklogHQ() {
         });
 
         if (token) {
+          const verifiedLabel = result.verificationComplete && result.verifiedGoogleCount !== undefined
+            ? `${result.verifiedGoogleCount}/${result.roadmapTaskCount} verified`
+            : `${result.createdGoogleCount} created, ${result.keptGoogleCount} matched`;
           if (result.failedGoogleCount > 0) {
             showSyncStatus(
-              `Synced ${result.roadmapTaskCount} roadmap tasks across the app (${result.createdGoogleCount} created, ${result.keptGoogleCount} matched on Google Calendar; ${result.failedGoogleCount} rate-limited — click Sync Roadmap again to finish remaining).`,
+              `Synced ${result.roadmapTaskCount} roadmap tasks across the app (${verifiedLabel} on Google Calendar; ${result.failedGoogleCount} pending — click Sync Roadmap again to finish remaining).`,
               "warning",
               8000
             );
           } else {
             showSyncStatus(
-              `Synced all ${result.roadmapTaskCount} roadmap tasks across the app & Google Calendar (${result.createdGoogleCount} created, ${result.keptGoogleCount} matched, ${result.deletedGoogleCount} stray calendar events & unrelated work kept)!`,
+              `Synced and verified all ${result.roadmapTaskCount} roadmap tasks across the app & Google Calendar (${verifiedLabel}; unrelated work kept)!`,
               "success",
               7000
             );

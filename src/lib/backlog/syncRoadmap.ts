@@ -394,6 +394,13 @@ export interface RoadmapCalendarOps {
   ) => Promise<{ id: string; startTime: string; endTime: string } | null>;
 }
 
+export interface SyncProgressInfo {
+  phase: 'fetching' | 'updating' | 'creating' | 'retrying' | 'verifying' | 'done';
+  completed: number;
+  total: number;
+  message: string;
+}
+
 export interface SyncScheduleWithRoadmapResult {
   finalTodos: Todo[];
   finalPendingTasks: Todo[];
@@ -406,6 +413,9 @@ export interface SyncScheduleWithRoadmapResult {
   createdGoogleCount: number;
   failedGoogleCount: number;
   keptGoogleCount: number;
+  verifiedGoogleCount?: number;
+  missingGoogleCount?: number;
+  verificationComplete?: boolean;
   remainingGoogleEvents: any[];
   cancelled?: boolean;
   abortedDueToFetchError?: boolean;
@@ -418,6 +428,9 @@ export interface SyncScheduleOptions {
   retryDelayMs?: number;
   waveSize?: number;
   waveCooldownMs?: number;
+  verifyAfterSync?: boolean;
+  verifyDelayMs?: number;
+  onProgress?: (progress: SyncProgressInfo) => void;
 }
 
 /** Reconcile a single plan. Ordinary sync never removes unmatched work. */
@@ -497,32 +510,57 @@ export async function syncScheduleWithRoadmap(params: {
   // Also expand end bound slightly in case a heavy day rolls past midnight
   const fetchEnd = new Date(rangeEnd.getTime() + 12 * 60 * 60 * 1000);
 
-  // Fail-closed Google Calendar fetch (FORT-005): NEVER proceed to delete/create if fetch fails or is partial.
-  let fetchResult: CalendarEventsFetchResult;
-  if (calendarOps?.fetchEventsDetailed) {
-    try {
-      fetchResult = await calendarOps.fetchEventsDetailed(rangeStart, fetchEnd);
-    } catch (err: any) {
-      fetchResult = {
-        events: [],
-        complete: false,
-        error: err?.message || 'Calendar fetch threw an error.',
-      };
+  // Fail-closed Google Calendar fetch helper (FORT-005): NEVER proceed to delete/create if initial fetch fails or is partial.
+  const fetchCalendarRange = async (): Promise<CalendarEventsFetchResult> => {
+    if (calendarOps?.fetchEventsDetailed) {
+      try {
+        return await calendarOps.fetchEventsDetailed(rangeStart, fetchEnd);
+      } catch (err: any) {
+        return {
+          events: [],
+          complete: false,
+          error: err?.message || 'Calendar fetch threw an error.',
+        };
+      }
     }
-  } else if (calendarOps?.fetchEvents) {
-    try {
-      const evs = await calendarOps.fetchEvents(rangeStart, fetchEnd);
-      fetchResult = { events: Array.isArray(evs) ? evs : [], complete: true };
-    } catch (err: any) {
-      fetchResult = {
-        events: [],
-        complete: false,
-        error: err?.message || 'Calendar fetch threw an error.',
-      };
+    if (calendarOps?.fetchEvents) {
+      try {
+        const evs = await calendarOps.fetchEvents(rangeStart, fetchEnd);
+        return { events: Array.isArray(evs) ? evs : [], complete: true };
+      } catch (err: any) {
+        return {
+          events: [],
+          complete: false,
+          error: err?.message || 'Calendar fetch threw an error.',
+        };
+      }
     }
-  } else {
-    fetchResult = await fetchGoogleCalendarEventsDetailed(rangeStart, fetchEnd);
-  }
+    return fetchGoogleCalendarEventsDetailed(rangeStart, fetchEnd);
+  };
+
+  const emitProgress = (info: SyncProgressInfo) => {
+    try {
+      syncOptions?.onProgress?.(info);
+    } catch {}
+  };
+
+  const isExactTimeMatch = (task: Todo, event: any): boolean => {
+    if (!task.startTime || !task.endTime || !event?.start?.dateTime || !event?.end?.dateTime) {
+      return false;
+    }
+    const s = new Date(task.startTime).getTime();
+    const e = new Date(task.endTime).getTime();
+    return !isNaN(s) && !isNaN(e) && s === Date.parse(event.start.dateTime) && e === Date.parse(event.end.dateTime);
+  };
+
+  emitProgress({
+    phase: 'fetching',
+    completed: 0,
+    total: activeRoadmapTodos.length,
+    message: 'Reading Google Calendar...',
+  });
+
+  const fetchResult = await fetchCalendarRange();
 
   if (!fetchResult.complete) {
     console.warn(
@@ -547,30 +585,27 @@ export async function syncScheduleWithRoadmap(params: {
     };
   }
 
-  const gcalEvents = fetchResult.events;
+  let latestGcalEvents = fetchResult.events;
+  const updateFn = calendarOps?.updateEvent ?? updateCalendarEventTime;
 
   const keptGoogleIds = new Set<string>();
-  const matchedEventsList: any[] = [];
-  const updatedRoadmapTodos = activeRoadmapTodos.map(rt => {
-    const event = gcalEvents.find(ge => !keptGoogleIds.has(ge.id) && isOwnedCalendarEvent(ge, rt));
+  const matchedEventsByTaskIdx = new Map<number, any>();
+  const updatedRoadmapTodos = activeRoadmapTodos.map((rt, idx) => {
+    const event = latestGcalEvents.find((ge) => !keptGoogleIds.has(ge.id) && isOwnedCalendarEvent(ge, rt));
     if (!event) return { ...rt, calendarEventId: undefined, calendarSynced: false };
     keptGoogleIds.add(event.id);
-    matchedEventsList.push(event);
+    matchedEventsByTaskIdx.set(idx, event);
     return { ...rt, calendarEventId: event.id, calendarSynced: true };
   });
-  let failedUpdates = 0;
-  for (const task of updatedRoadmapTodos) {
-    if (!task.calendarEventId) continue;
-    const event = matchedEventsList.find(e => e.id === task.calendarEventId);
-    const start = new Date(task.startTime!), end = new Date(task.endTime!);
-    if (+start === Date.parse(event.start?.dateTime) && +end === Date.parse(event.end?.dateTime)) continue;
-    const update = calendarOps?.updateEvent ?? updateCalendarEventTime;
-    if (!await update(event.id, start, end, undefined, undefined, task)) {
-      task.calendarSynced = false;
-      failedUpdates++;
-    }
-  }
-  let deletedGoogleCount = 0;
+
+  const toUpdateIndices: number[] = [];
+  updatedRoadmapTodos.forEach((task, idx) => {
+    if (!task.calendarEventId) return;
+    const event = matchedEventsByTaskIdx.get(idx);
+    if (!event || isExactTimeMatch(task, event)) return;
+    toUpdateIndices.push(idx);
+  });
+
   const toCreateIndices: number[] = [];
   updatedRoadmapTodos.forEach((rt, idx) => {
     if (!rt.calendarEventId && rt.startTime && rt.endTime) {
@@ -578,15 +613,40 @@ export async function syncScheduleWithRoadmap(params: {
     }
   });
 
-  const totalMutations = deletedGoogleCount + toCreateIndices.length;
+  let deletedGoogleCount = 0;
+  const totalMutations = deletedGoogleCount + toUpdateIndices.length + toCreateIndices.length;
+  const isSmallFastSync = totalMutations <= 3;
   const isLargeSync = totalMutations > 40;
-  const batchSize = Math.max(1, syncOptions?.batchSize ?? (isLargeSync ? 1 : 2));
-  const batchDelayMs = syncOptions?.batchDelayMs ?? (isLargeSync ? 380 : 260);
-  const retryDelayMs = syncOptions?.retryDelayMs ?? (isLargeSync ? 32000 : 1800);
+  const batchSize = Math.max(
+    1,
+    syncOptions?.batchSize ?? (isLargeSync ? 1 : isSmallFastSync ? Math.min(2, Math.max(1, totalMutations)) : 2),
+  );
+  const batchDelayMs = syncOptions?.batchDelayMs ?? (isLargeSync ? 380 : isSmallFastSync ? 0 : 260);
+  const retryDelayMs = syncOptions?.retryDelayMs ?? (isLargeSync ? 32000 : isSmallFastSync ? 900 : 1800);
   const waveSize = Math.max(10, syncOptions?.waveSize ?? 45);
   const waveCooldownMs = syncOptions?.waveCooldownMs ?? (isLargeSync ? 16000 : 0);
+  const usingRealCalendarApi = !calendarOps?.fetchEvents && !calendarOps?.fetchEventsDetailed;
+  const shouldVerifyAfterSync = syncOptions?.verifyAfterSync ?? usingRealCalendarApi;
+  const verifyDelayMs = syncOptions?.verifyDelayMs ?? (usingRealCalendarApi ? 800 : 0);
 
   let createdGoogleCount = 0;
+  let completedMutations = 0;
+  let writesSinceWavePause = deletedGoogleCount;
+
+  const tryUpdateSingle = async (idx: number): Promise<boolean> => {
+    const task = updatedRoadmapTodos[idx];
+    if (!task?.calendarEventId || !task.startTime || !task.endTime) return false;
+    const startDt = new Date(task.startTime);
+    const endDt = new Date(task.endTime);
+    if (isNaN(startDt.getTime()) || isNaN(endDt.getTime())) return false;
+    const ok = await updateFn(task.calendarEventId, startDt, endDt, undefined, undefined, task);
+    if (ok) {
+      updatedRoadmapTodos[idx] = { ...updatedRoadmapTodos[idx], calendarSynced: true };
+      return true;
+    }
+    updatedRoadmapTodos[idx] = { ...updatedRoadmapTodos[idx], calendarSynced: false };
+    return false;
+  };
 
   const tryCreateSingle = async (idx: number): Promise<boolean> => {
     const task = updatedRoadmapTodos[idx];
@@ -601,7 +661,8 @@ export async function syncScheduleWithRoadmap(params: {
       endDt,
       task.type || 'Lecture',
       Boolean(task.completed),
-      task.id, backlogPlan.id
+      task.id,
+      backlogPlan.id,
     );
     if (created?.id) {
       updatedRoadmapTodos[idx] = {
@@ -615,11 +676,45 @@ export async function syncScheduleWithRoadmap(params: {
     return false;
   };
 
-  // Pass 1: Quota-safe paced batches with rolling-window wave breathers on large (40+) syncs
+  // Pass 1a: Paced updates for matched roadmap events whose times changed
+  let failedUpdateIndices: number[] = [];
+  for (let i = 0; i < toUpdateIndices.length; i++) {
+    if (waveCooldownMs > 0 && writesSinceWavePause >= waveSize && i > 0) {
+      await new Promise((resolve) => setTimeout(resolve, waveCooldownMs));
+      writesSinceWavePause = 0;
+    }
+    const idx = toUpdateIndices[i];
+    try {
+      const ok = await tryUpdateSingle(idx);
+      if (!ok) failedUpdateIndices.push(idx);
+    } catch (err) {
+      console.warn('Update failed for task', updatedRoadmapTodos[idx]?.text, err);
+      updatedRoadmapTodos[idx] = { ...updatedRoadmapTodos[idx], calendarSynced: false };
+      failedUpdateIndices.push(idx);
+    }
+    writesSinceWavePause++;
+    completedMutations++;
+    emitProgress({
+      phase: 'updating',
+      completed: completedMutations,
+      total: Math.max(1, totalMutations),
+      message: `Updating roadmap tasks on Google Calendar (${completedMutations}/${totalMutations})...`,
+    });
+    if (batchDelayMs > 0 && i + 1 < toUpdateIndices.length) {
+      await new Promise((resolve) => setTimeout(resolve, batchDelayMs));
+    }
+  }
+
+  // Pass 1b: Quota-safe paced batches with rolling-window wave breathers on large (40+) syncs
   let failedIndices: number[] = [];
-  let writesSinceWavePause = deletedGoogleCount;
   for (let i = 0; i < toCreateIndices.length; i += batchSize) {
     if (waveCooldownMs > 0 && writesSinceWavePause >= waveSize && i > 0) {
+      emitProgress({
+        phase: 'creating',
+        completed: completedMutations,
+        total: Math.max(1, totalMutations),
+        message: `Pacing API cooldown (${completedMutations}/${totalMutations} placed)...`,
+      });
       await new Promise((resolve) => setTimeout(resolve, waveCooldownMs));
       writesSinceWavePause = 0;
     }
@@ -627,21 +722,99 @@ export async function syncScheduleWithRoadmap(params: {
     const results = await Promise.allSettled(chunk.map((idx) => tryCreateSingle(idx)));
     results.forEach((res, offset) => {
       writesSinceWavePause++;
+      completedMutations++;
       if (res.status !== 'fulfilled' || !res.value) {
         failedIndices.push(chunk[offset]);
       }
+    });
+    emitProgress({
+      phase: 'creating',
+      completed: completedMutations,
+      total: Math.max(1, totalMutations),
+      message: `Placing roadmap tasks on Google Calendar (${completedMutations}/${totalMutations})...`,
     });
     if (batchDelayMs > 0 && i + batchSize < toCreateIndices.length) {
       await new Promise((resolve) => setTimeout(resolve, batchDelayMs));
     }
   }
 
-  // Pass 2 & Pass 3: Sequential recovery after rolling-quota cooldown for any stragglers
-  for (let retryRound = 0; retryRound < 2 && failedIndices.length > 0; retryRound++) {
+  // Helper to reconcile failed create indices against a fresh Calendar listing so transient
+  // post-create timeouts never generate duplicate events on retry.
+  const reconcileMissingAgainstFresh = async (candidateCreateIndices: number[]): Promise<{
+    remainingCreates: number[];
+    newlyFoundMismatchedUpdates: number[];
+  }> => {
+    if (candidateCreateIndices.length === 0) {
+      return { remainingCreates: [], newlyFoundMismatchedUpdates: [] };
+    }
+    const preRetryFetch = await fetchCalendarRange();
+    if (!preRetryFetch.complete) {
+      return { remainingCreates: candidateCreateIndices, newlyFoundMismatchedUpdates: [] };
+    }
+    latestGcalEvents = preRetryFetch.events;
+    const claimedIds = new Set<string>(
+      updatedRoadmapTodos.map((t) => t.calendarEventId).filter((id): id is string => Boolean(id)),
+    );
+    const remainingCreates: number[] = [];
+    const newlyFoundMismatchedUpdates: number[] = [];
+    for (const idx of candidateCreateIndices) {
+      const task = updatedRoadmapTodos[idx];
+      const existing = latestGcalEvents.find(
+        (ge) => ge?.id && !claimedIds.has(ge.id) && isOwnedCalendarEvent(ge, task),
+      );
+      if (existing?.id) {
+        claimedIds.add(existing.id);
+        keptGoogleIds.add(existing.id);
+        const exact = isExactTimeMatch(task, existing);
+        updatedRoadmapTodos[idx] = {
+          ...task,
+          calendarEventId: existing.id,
+          calendarSynced: exact,
+        };
+        if (!exact) newlyFoundMismatchedUpdates.push(idx);
+      } else {
+        remainingCreates.push(idx);
+      }
+    }
+    return { remainingCreates, newlyFoundMismatchedUpdates };
+  };
+
+  // Pass 2 & Pass 3: Duplicate-safe sequential recovery after rolling-quota cooldown for stragglers
+  for (let retryRound = 0; retryRound < 2 && (failedIndices.length > 0 || failedUpdateIndices.length > 0); retryRound++) {
     const cooldown = retryRound === 0 ? retryDelayMs : Math.round(retryDelayMs * 1.4);
+    emitProgress({
+      phase: 'retrying',
+      completed: Math.max(0, totalMutations - failedIndices.length - failedUpdateIndices.length),
+      total: Math.max(1, totalMutations),
+      message: `Retrying ${failedIndices.length + failedUpdateIndices.length} pending task(s) (pass ${retryRound + 2})...`,
+    });
     if (cooldown > 0) {
       await new Promise((resolve) => setTimeout(resolve, cooldown));
     }
+
+    if (failedIndices.length > 0) {
+      const reconciled = await reconcileMissingAgainstFresh(failedIndices);
+      failedIndices = reconciled.remainingCreates;
+      if (reconciled.newlyFoundMismatchedUpdates.length > 0) {
+        failedUpdateIndices = [...new Set([...failedUpdateIndices, ...reconciled.newlyFoundMismatchedUpdates])];
+      }
+    }
+
+    const stillFailedUpdates: number[] = [];
+    for (const idx of failedUpdateIndices) {
+      try {
+        const ok = await tryUpdateSingle(idx);
+        if (!ok) stillFailedUpdates.push(idx);
+      } catch (err) {
+        console.warn('Sequential retry update failed for task', updatedRoadmapTodos[idx]?.text, err);
+        stillFailedUpdates.push(idx);
+      }
+      if (batchDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, batchDelayMs));
+      }
+    }
+    failedUpdateIndices = stillFailedUpdates;
+
     const stillFailed: number[] = [];
     for (const idx of failedIndices) {
       try {
@@ -658,15 +831,143 @@ export async function syncScheduleWithRoadmap(params: {
     failedIndices = stillFailed;
   }
 
-  const failedGoogleCount = failedIndices.length + failedUpdates;
-  const ownedRemovals = removal.filter(t => t.calendarEventId && !keptGoogleIds.has(t.calendarEventId) &&
-    gcalEvents.some(ev => ev.id === t.calendarEventId && isOwnedCalendarEvent(ev, t)));
+  // Pass 4: Post-sync verification re-check — re-reads Google Calendar to confirm every single
+  // roadmap task actually landed with exact start/end times, recovering any dropped/mismatched ones.
+  let verifiedGoogleCount: number | undefined;
+  let missingGoogleCount: number | undefined;
+  let verificationComplete: boolean | undefined;
+
+  if (shouldVerifyAfterSync && updatedRoadmapTodos.length > 0) {
+    emitProgress({
+      phase: 'verifying',
+      completed: updatedRoadmapTodos.length - failedIndices.length - failedUpdateIndices.length,
+      total: updatedRoadmapTodos.length,
+      message: `Verifying all ${updatedRoadmapTodos.length} roadmap tasks on Google Calendar...`,
+    });
+    if (verifyDelayMs > 0 && (createdGoogleCount > 0 || toUpdateIndices.length > 0)) {
+      await new Promise((resolve) => setTimeout(resolve, verifyDelayMs));
+    }
+
+    const verifyAudit = async (): Promise<{
+      complete: boolean;
+      missingIdxs: number[];
+      mismatchedIdxs: number[];
+      verified: number;
+    }> => {
+      const checkFetch = await fetchCalendarRange();
+      if (!checkFetch.complete) {
+        return { complete: false, missingIdxs: [], mismatchedIdxs: [], verified: 0 };
+      }
+      latestGcalEvents = checkFetch.events;
+      const usedIds = new Set<string>();
+      const missingIdxs: number[] = [];
+      const mismatchedIdxs: number[] = [];
+      let verified = 0;
+
+      for (let idx = 0; idx < updatedRoadmapTodos.length; idx++) {
+        const task = updatedRoadmapTodos[idx];
+        if (!task.startTime || !task.endTime) continue;
+        // Prefer matching by existing linked calendarEventId first, then any unclaimed owned event
+        let match = task.calendarEventId
+          ? latestGcalEvents.find(
+              (ge) =>
+                ge?.id === task.calendarEventId &&
+                !usedIds.has(ge.id) &&
+                isOwnedCalendarEvent(ge, task),
+            )
+          : undefined;
+        if (!match) {
+          match = latestGcalEvents.find(
+            (ge) => ge?.id && !usedIds.has(ge.id) && isOwnedCalendarEvent(ge, task),
+          );
+        }
+        if (!match?.id) {
+          updatedRoadmapTodos[idx] = { ...task, calendarEventId: undefined, calendarSynced: false };
+          missingIdxs.push(idx);
+          continue;
+        }
+        usedIds.add(match.id);
+        keptGoogleIds.add(match.id);
+        if (isExactTimeMatch(task, match)) {
+          updatedRoadmapTodos[idx] = { ...task, calendarEventId: match.id, calendarSynced: true };
+          verified++;
+        } else {
+          updatedRoadmapTodos[idx] = { ...task, calendarEventId: match.id, calendarSynced: false };
+          mismatchedIdxs.push(idx);
+        }
+      }
+      return { complete: true, missingIdxs, mismatchedIdxs, verified };
+    };
+
+    let audit = await verifyAudit();
+    if (audit.complete && (audit.missingIdxs.length > 0 || audit.mismatchedIdxs.length > 0)) {
+      emitProgress({
+        phase: 'retrying',
+        completed: audit.verified,
+        total: updatedRoadmapTodos.length,
+        message: `Recovering ${audit.missingIdxs.length + audit.mismatchedIdxs.length} missing/mismatched task(s)...`,
+      });
+      const recUpdates: number[] = [];
+      for (const idx of audit.mismatchedIdxs) {
+        try {
+          const ok = await tryUpdateSingle(idx);
+          if (!ok) recUpdates.push(idx);
+        } catch {
+          recUpdates.push(idx);
+        }
+        if (batchDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, batchDelayMs));
+      }
+      const recCreates: number[] = [];
+      for (const idx of audit.missingIdxs) {
+        try {
+          const ok = await tryCreateSingle(idx);
+          if (!ok) recCreates.push(idx);
+        } catch {
+          recCreates.push(idx);
+        }
+        if (batchDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, batchDelayMs));
+      }
+      failedUpdateIndices = recUpdates;
+      failedIndices = recCreates;
+      if (verifyDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, verifyDelayMs));
+      }
+      audit = await verifyAudit();
+    }
+
+    verificationComplete = audit.complete;
+    if (audit.complete) {
+      verifiedGoogleCount = audit.verified;
+      missingGoogleCount = audit.missingIdxs.length + audit.mismatchedIdxs.length;
+    }
+  }
+
+  const failedGoogleCount = Math.max(
+    failedIndices.length + failedUpdateIndices.length,
+    verificationComplete ? missingGoogleCount ?? 0 : 0,
+  );
+  const ownedRemovals = removal.filter(
+    (t) =>
+      t.calendarEventId &&
+      !keptGoogleIds.has(t.calendarEventId) &&
+      latestGcalEvents.some((ev) => ev.id === t.calendarEventId && isOwnedCalendarEvent(ev, t)),
+  );
   if (!failedGoogleCount && ownedRemovals.length && params.confirmRemoval?.(ownedRemovals)) {
-    const ids = ownedRemovals.map(t => t.calendarEventId);
-    deletedGoogleCount = calendarOps?.batchDeleteEvents ? await calendarOps.batchDeleteEvents(ids) :
-      await batchDeleteCalendarEvents(ids, ownedRemovals);
+    const ids = ownedRemovals.map((t) => t.calendarEventId);
+    deletedGoogleCount = calendarOps?.batchDeleteEvents
+      ? await calendarOps.batchDeleteEvents(ids)
+      : await batchDeleteCalendarEvents(ids, ownedRemovals);
   }
   const finalTodos = [...preservedOutsideTodos, ...updatedRoadmapTodos, ...deletedTodos];
+
+  emitProgress({
+    phase: 'done',
+    completed: verificationComplete ? verifiedGoogleCount ?? 0 : updatedRoadmapTodos.length - failedGoogleCount,
+    total: updatedRoadmapTodos.length,
+    message: failedGoogleCount > 0
+      ? `Synced with ${failedGoogleCount} task(s) remaining.`
+      : `Verified all ${updatedRoadmapTodos.length} roadmap tasks on Google Calendar.`,
+  });
 
   return {
     finalTodos,
@@ -680,7 +981,10 @@ export async function syncScheduleWithRoadmap(params: {
     createdGoogleCount,
     failedGoogleCount,
     keptGoogleCount: keptGoogleIds.size,
-    remainingGoogleEvents: gcalEvents.filter(event => event.status !== "cancelled"),
+    ...(verifiedGoogleCount !== undefined ? { verifiedGoogleCount } : {}),
+    ...(missingGoogleCount !== undefined ? { missingGoogleCount } : {}),
+    ...(verificationComplete !== undefined ? { verificationComplete } : {}),
+    remainingGoogleEvents: latestGcalEvents.filter((event) => event.status !== "cancelled"),
   };
 }
 

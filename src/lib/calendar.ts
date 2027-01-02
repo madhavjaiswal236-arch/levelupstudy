@@ -55,10 +55,10 @@ async function getValidToken(): Promise<string | null> {
 }
 
 // Serialized pacing gate for Google Calendar write operations (POST/PATCH/DELETE)
-// Prevents burst 403 rateLimitExceeded / 429 failures when syncing 5..100+ tasks.
+// Prevents burst 403 rateLimitExceeded / 429 failures while keeping 1-3 task instant syncs snappy (~120ms gap).
 let lastWriteDispatchAt = 0;
 let writeGatePromise: Promise<void> = Promise.resolve();
-const MIN_WRITE_GAP_MS = 180;
+const MIN_WRITE_GAP_MS = 120;
 
 function acquireWriteSlot(): Promise<void> {
   const next = writeGatePromise.then(async () => {

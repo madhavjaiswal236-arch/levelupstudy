@@ -261,14 +261,28 @@ export function StudyCalendar({
     "info",
   );
 
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showToast = (
     msg: string,
     type: "success" | "info" | "error" = "info",
+    durationMs: number = 5000,
   ) => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
     setToastMessage(msg);
     setToastType(type);
-    setTimeout(() => setToastMessage(""), 5000);
+    if (durationMs > 0) {
+      toastTimerRef.current = setTimeout(() => {
+        setToastMessage("");
+        toastTimerRef.current = null;
+      }, durationMs);
+    }
   };
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+  }, []);
 
   const [activeCalendars, setActiveCalendars] = useState<string[]>([
     "Physics",
@@ -855,20 +869,99 @@ export function StudyCalendar({
         console.warn("Calendar auth check note:", authErr);
       }
 
+      // Fast direct sync helper for newly created / non-roadmap calendar tasks (1-3 tasks sync immediately)
+      const syncUnsyncedNonRoadmapTasks = async (candidateTodos: Todo[]): Promise<{
+        synced: number;
+        failed: number;
+        updatedTodos: Todo[];
+      }> => {
+        const unsyncedOutside = candidateTodos.filter(
+          (t) =>
+            !t.isDeleted &&
+            !t.isBacklogTask &&
+            (!t.calendarEventId || t.calendarEventId.startsWith("local-")) &&
+            t.startTime &&
+            t.endTime &&
+            !inFlightTaskIdsRef.current.has(t.id),
+        );
+        if (!unsyncedOutside.length) {
+          return { synced: 0, failed: 0, updatedTodos: candidateTodos };
+        }
+        const nextTodos = [...candidateTodos];
+        let synced = 0;
+        let failed = 0;
+        for (const t of unsyncedOutside) {
+          inFlightTaskIdsRef.current.add(t.id);
+          try {
+            const tStart = new Date(t.startTime!);
+            const tEnd = new Date(t.endTime!);
+            if (isNaN(tStart.getTime()) || isNaN(tEnd.getTime())) continue;
+            const created = await createCalendarEventDirect(
+              t.text,
+              tStart,
+              tEnd,
+              t.type || "Lecture",
+              Boolean(t.completed),
+              t.id,
+              t.backlogPlanId,
+            );
+            if (created?.id && !String(created.id).startsWith("local-")) {
+              const idx = nextTodos.findIndex((item) => String(item.id) === String(t.id));
+              if (idx !== -1) {
+                nextTodos[idx] = {
+                  ...nextTodos[idx],
+                  calendarEventId: created.id,
+                  calendarSynced: true,
+                  updatedAt: Date.now(),
+                };
+              }
+              synced++;
+            } else {
+              failed++;
+            }
+          } catch (err) {
+            console.warn("Fast sync for calendar task failed:", t.text, err);
+            failed++;
+          } finally {
+            inFlightTaskIdsRef.current.delete(t.id);
+          }
+        }
+        return { synced, failed, updatedTodos: nextTodos };
+      };
+
       // Authoritative roadmap sync when a BacklogPlan roadmap exists
       if (backlogPlan && backlogPlan.roadmap && backlogPlan.roadmap.length > 0) {
+        let lastProgressUiAt = 0;
         const result = await syncScheduleWithRoadmap({
           backlogPlan,
           todos: todosRef.current,
           pendingTasks: pendingTasksRef.current,
           hasGoogleAuth: hasAuth,
+          syncOptions: {
+            onProgress: (info) => {
+              const nowMs = Date.now();
+              if (info.phase === "done" || info.phase === "verifying" || info.phase === "retrying" || nowMs - lastProgressUiAt >= 600) {
+                lastProgressUiAt = nowMs;
+                setToastType("info");
+                setToastMessage(info.message);
+              }
+            },
+          },
         });
         if (result.abortedDueToFetchError) throw new Error(result.fetchError);
-        const mergedFinalTodos = mergeSyncedTodosWithLatest(
+        let mergedFinalTodos = mergeSyncedTodosWithLatest(
           todosRef.current,
           result.finalTodos,
           syncStartedAtMs,
         );
+        let extraSynced = 0;
+        let extraFailed = 0;
+        if (hasAuth) {
+          const extra = await syncUnsyncedNonRoadmapTasks(mergedFinalTodos);
+          mergedFinalTodos = extra.updatedTodos;
+          extraSynced = extra.synced;
+          extraFailed = extra.failed;
+        }
         const mergedTodoIds = new Set(mergedFinalTodos.map((t) => String(t.id)));
         const mergedPendingTasks = mergeSyncedTodosWithLatest(
           pendingTasksRef.current,
@@ -892,15 +985,23 @@ export function StudyCalendar({
               });
               return [...outside, ...result.remainingGoogleEvents];
             });
-            if (result.failedGoogleCount > 0) {
+            const totalFailed = result.failedGoogleCount + extraFailed;
+            if (totalFailed > 0) {
               allSuccess = false;
-              errorMessage = `Synced ${result.createdGoogleCount + result.keptGoogleCount}/${result.roadmapTaskCount} roadmap tasks to "LevelUp Study" calendar (${result.failedGoogleCount} rate-limited — click Apply Timeline again to finish remaining).`;
+              const verifiedText = result.verificationComplete && result.verifiedGoogleCount !== undefined
+                ? ` (${result.verifiedGoogleCount}/${result.roadmapTaskCount} verified)`
+                : "";
+              errorMessage = `Synced roadmap tasks to "LevelUp Study" calendar${verifiedText}; ${totalFailed} pending — click Apply Timeline again to finish remaining.`;
               setCalendarSyncHealth("error");
               setLastSyncErrorMsg(errorMessage);
             } else {
               setCalendarSyncHealth("synced");
               setLastSyncErrorMsg("");
-              customSuccessMsg = `Synced ${result.roadmapTaskCount} roadmap tasks to "LevelUp Study" calendar (${result.createdGoogleCount} created, ${result.keptGoogleCount} matched, unrelated work kept).`;
+              const verifiedBadge = result.verificationComplete && result.verifiedGoogleCount !== undefined
+                ? `${result.verifiedGoogleCount}/${result.roadmapTaskCount} verified`
+                : `${result.createdGoogleCount} created, ${result.keptGoogleCount} matched`;
+              const extraBadge = extraSynced > 0 ? `, +${extraSynced} calendar task(s)` : "";
+              customSuccessMsg = `Synced roadmap tasks to "LevelUp Study" calendar (${verifiedBadge}${extraBadge}, unrelated work kept).`;
             }
           }
         } else {
@@ -1074,6 +1175,7 @@ export function StudyCalendar({
               return false;
             };
 
+            const fastBurst = eventsToCreate.length <= 3;
             for (const t of eventsToCreate) {
               inFlightTaskIdsRef.current.add(t.id);
               try {
@@ -1085,7 +1187,9 @@ export function StudyCalendar({
               } finally {
                 inFlightTaskIdsRef.current.delete(t.id);
               }
-              await new Promise((resolve) => setTimeout(resolve, 220));
+              if (!fastBurst) {
+                await new Promise((resolve) => setTimeout(resolve, 220));
+              }
             }
 
             if (retryCreateQueue.length > 0) {
@@ -1171,6 +1275,89 @@ export function StudyCalendar({
     return getLocalDateString();
   };
 
+  const syncSingleCalendarTaskInstant = useCallback(async (task: Todo) => {
+    if (!task.startTime || !task.endTime) return;
+    if (inFlightTaskIdsRef.current.has(task.id)) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setCalendarSyncHealth("offline");
+      setUnsyncedChanges(true);
+      return;
+    }
+    inFlightTaskIdsRef.current.add(task.id);
+    setCalendarSyncHealth("syncing");
+    try {
+      const authed = await ensureCalendarAuth();
+      if (!authed) {
+        setCalendarSyncHealth("disconnected");
+        setUnsyncedChanges(true);
+        return;
+      }
+      const startDt = new Date(task.startTime);
+      const endDt = new Date(task.endTime);
+      if (isNaN(startDt.getTime()) || isNaN(endDt.getTime())) return;
+
+      const res = await createCalendarEventDirect(
+        task.text,
+        startDt,
+        endDt,
+        task.type || "Lecture",
+        Boolean(task.completed),
+        task.id,
+        task.backlogPlanId,
+      );
+      if (res?.id && !String(res.id).startsWith("local-")) {
+        const linkedAt = Date.now();
+        setCalendarTodos((prev) =>
+          prev.map((t) =>
+            String(t.id) === String(task.id)
+              ? { ...t, calendarEventId: res.id, calendarSynced: true, updatedAt: linkedAt }
+              : t,
+          ),
+        );
+        setGoogleEvents((prev) => [
+          ...prev.filter((ge) => ge?.id !== res.id),
+          {
+            id: res.id,
+            summary: task.completed ? `[Done] ${task.text}` : task.text,
+            status: "confirmed",
+            start: { dateTime: startDt.toISOString() },
+            end: { dateTime: endDt.toISOString() },
+            extendedProperties: {
+              private: {
+                levelupManaged: "true",
+                ...(task.backlogPlanId ? { levelupPlanId: task.backlogPlanId } : {}),
+                levelupTaskId: String(task.id),
+              },
+            },
+          },
+        ]);
+        setCalendarSyncHealth("synced");
+        setLastSyncErrorMsg("");
+        const remainingUnsynced = todosRef.current.some(
+          (t) =>
+            !t.isDeleted &&
+            String(t.id) !== String(task.id) &&
+            t.startTime &&
+            t.endTime &&
+            (!t.calendarEventId || t.calendarEventId.startsWith("local-")),
+        );
+        if (!remainingUnsynced) setUnsyncedChanges(false);
+        showToast(`"${task.text}" synced to Google Calendar!`, "success");
+      } else {
+        setUnsyncedChanges(true);
+        setCalendarSyncHealth("error");
+      }
+    } catch (err: any) {
+      console.warn("Instant calendar sync failed; queued for next sync:", err);
+      setUnsyncedChanges(true);
+      const msg = String(err?.message || "");
+      setCalendarSyncHealth(msg.toLowerCase().includes("expired") ? "reconnect" : "error");
+      setLastSyncErrorMsg(msg || "Instant sync failed — click Apply Timeline to retry.");
+    } finally {
+      inFlightTaskIdsRef.current.delete(task.id);
+    }
+  }, [ensureCalendarAuth, setCalendarTodos]);
+
   const handleScheduleSingle = async (task: Todo) => {
     const activeBlock = getActiveStudyBlock(scheduleProfile, backlogPlan);
     const intendedDate = resolveIntendedDateForTask(task);
@@ -1220,13 +1407,14 @@ export function StudyCalendar({
           task.type || "Lecture",
           Boolean(task.completed), task.id, task.backlogPlanId
         );
-        if (res && res.id) {
+        if (res && res.id && !String(res.id).startsWith("local-")) {
           const linkedAt = Date.now();
           setCalendarTodos((prev) =>
             prev.map((t) =>
               t.id === task.id ? { ...t, calendarEventId: res.id, calendarSynced: true, updatedAt: linkedAt } : t,
             ),
           );
+          setCalendarSyncHealth("synced");
         }
       }
     } catch (err: any) {
@@ -1280,6 +1468,7 @@ export function StudyCalendar({
     let failedCount = 0;
     if (authed && scheduledIds.length > 0) {
       const retryQueue: (string | number)[] = [];
+      const fastAutoBurst = scheduledIds.length <= 3;
       for (const tid of scheduledIds) {
         const item = workingTodos.find((t) => t.id === tid);
         if (!item?.startTime || !item?.endTime) continue;
@@ -1305,7 +1494,9 @@ export function StudyCalendar({
           console.warn("Auto-schedule calendar create pass 1 failed:", item.text, err);
           retryQueue.push(tid);
         }
-        await new Promise((resolve) => setTimeout(resolve, 220));
+        if (!fastAutoBurst) {
+          await new Promise((resolve) => setTimeout(resolve, 220));
+        }
       }
 
       if (retryQueue.length > 0) {
@@ -1843,7 +2034,7 @@ export function StudyCalendar({
                     displayStart.getHours() + displayStart.getMinutes() / 60;
                 } else if (resizingEventId === ev.id) {
                   const displayDurationMins = Math.max(
-                    15,
+                    5,
                     duration * 60 + liveResizeDeltaMins,
                   );
                   displayEnd = new Date(
@@ -1891,7 +2082,6 @@ export function StudyCalendar({
                       let rafId: number | null = null;
                       let pendingClientX = startX;
                       let pendingClientY = startY;
-                      let pendingShiftKey = false;
 
                       // Cache grid geometry once at drag start to eliminate layout thrashing
                       const gridContainer = target.parentElement;
@@ -1942,9 +2132,8 @@ export function StudyCalendar({
 
                         const rawDeltaMins = deltaY / (80 / 60);
                         const currentStartMins = startHour * 60 + rawDeltaMins;
-                        // Snap cleanly to 15-min grid slots; hold Shift for 1-minute precision
-                        const snapUnit = pendingShiftKey ? 1 : 15;
-                        const snappedStartMins = Math.round(currentStartMins / snapUnit) * snapUnit;
+                        // Exact 1-minute drag precision matching previous build
+                        const snappedStartMins = Math.round(currentStartMins);
                         let newDeltaMins = snappedStartMins - Math.round(startHour * 60);
 
                         const origStartMins = startHour * 60;
@@ -1983,10 +2172,9 @@ export function StudyCalendar({
                         }
                       };
 
-                      const scheduleUpdate = (clientX: number, clientY: number, shiftKey = false) => {
+                      const scheduleUpdate = (clientX: number, clientY: number) => {
                         pendingClientX = clientX;
                         pendingClientY = clientY;
-                        pendingShiftKey = shiftKey;
                         if (!rafId) {
                           rafId = requestAnimationFrame(renderDragFrame);
                         }
@@ -2038,7 +2226,7 @@ export function StudyCalendar({
                           }
                         }
 
-                        scheduleUpdate(moveEvent.clientX, moveEvent.clientY, moveEvent.shiftKey);
+                        scheduleUpdate(moveEvent.clientX, moveEvent.clientY);
 
                         if (container && containerRect) {
                           const topEdge = containerRect.top + 60;
@@ -2532,8 +2720,8 @@ export function StudyCalendar({
                           let newDurationMins =
                             originalDurationMins + rawDeltaMins;
 
-                          if (newDurationMins < 15) newDurationMins = 15; // Minimum 15 minutes matching scheduler
-                          newDurationMins = Math.round(newDurationMins / 5) * 5; // Clean 5-minute resize increments
+                          if (newDurationMins < 5) newDurationMins = 5; // Minimum 5 minutes
+                          newDurationMins = Math.round(newDurationMins); // Exact minute precision
 
                           const maxDurationMins = (24 - startHour) * 60;
                           if (newDurationMins > maxDurationMins)
@@ -3451,7 +3639,7 @@ export function StudyCalendar({
                         }
 
                         const durationMins = Math.max(
-                          15,
+                          5,
                           Math.round((end.getTime() - start.getTime()) / 60000),
                         );
                         let baseXpPerHour = 120; // 120 XP per hour by default
@@ -3506,6 +3694,16 @@ export function StudyCalendar({
                           updatedAt: createdAtMs,
                         };
 
+                        const isDuplicateTask = todosRef.current.some(
+                          (t) =>
+                            !t.isDeleted &&
+                            (t.id === newTask.id ||
+                              (t.text === newTask.text &&
+                                t.type === newTask.type &&
+                                t.subject === newTask.subject &&
+                                t.chapter === newTask.chapter &&
+                                !t.completed)),
+                        );
                         setCalendarTodos((prev) => {
                           const isDuplicate = prev.some(
                             (t) =>
@@ -3522,9 +3720,14 @@ export function StudyCalendar({
                         setShowTaskModal(false);
                         setDragSelection(null);
                         setTaskName("");
-                        showToast("Session created!", "success");
 
-                        setUnsyncedChanges(true);
+                        if (!isDuplicateTask) {
+                          setUnsyncedChanges(true);
+                          showToast("Session created — syncing...", "info", 2500);
+                          void syncSingleCalendarTaskInstant(newTask);
+                        } else {
+                          showToast("Session already exists.", "info");
+                        }
                       }}
                       className="flex-1 py-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-sm font-bold shadow-md shadow-indigo-500/20 transition-all"
                     >

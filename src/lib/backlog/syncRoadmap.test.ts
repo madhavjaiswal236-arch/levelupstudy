@@ -1259,5 +1259,191 @@ describe('syncRoadmap', () => {
     const kept = filterCompletedBacklogDuplicates(incoming, completed);
     expect(kept.map((t) => t.id)).toEqual(['new_phy_l2', 'new_chem_l1', 'new_phy_final']);
   });
+
+  it('re-checks Google Calendar before retry so post-create timeouts never duplicate events', async () => {
+    const roadmap = makeRoadmap().slice(0, 1); // 1 task on 2026-11-14
+    const plan = makePlan(roadmap);
+    const serverEvents: any[] = [];
+    const createCalls: string[] = [];
+
+    const res = await syncScheduleWithRoadmap({
+      backlogPlan: plan,
+      todos: [],
+      hasGoogleAuth: true,
+      todayStr: '2026-11-14',
+      calendarOps: {
+        fetchEventsDetailed: async () => ({ events: [...serverEvents], complete: true }),
+        createEventDirect: async (title, start, end, _type, _done, taskId, planId) => {
+          createCalls.push(title);
+          serverEvents.push({
+            id: 'gcal_timeout_survived',
+            summary: title,
+            status: 'confirmed',
+            start: { dateTime: start.toISOString() },
+            end: { dateTime: end.toISOString() },
+            extendedProperties: {
+              private: {
+                levelupManaged: 'true',
+                levelupTaskId: String(taskId),
+                levelupPlanId: planId || '',
+              },
+            },
+          });
+          // Simulate network timeout AFTER Google already stored the event
+          throw new Error('Network timeout after server commit');
+        },
+      },
+      syncOptions: {
+        batchSize: 1,
+        batchDelayMs: 0,
+        retryDelayMs: 0,
+        verifyAfterSync: true,
+        verifyDelayMs: 0,
+      },
+    });
+
+    expect(createCalls).toHaveLength(1);
+    expect(serverEvents).toHaveLength(1);
+    expect(res.failedGoogleCount).toBe(0);
+    expect(res.verificationComplete).toBe(true);
+    expect(res.verifiedGoogleCount).toBe(1);
+    expect(res.missingGoogleCount).toBe(0);
+    expect(res.remainingGoogleEvents).toHaveLength(1);
+    const linked = res.finalTodos.find((t) => !t.isDeleted);
+    expect(linked?.calendarEventId).toBe('gcal_timeout_survived');
+    expect(linked?.calendarSynced).toBe(true);
+  });
+
+  it('retries failed updateEvent calls and verifies final start/end times on Google Calendar', async () => {
+    const roadmap = makeRoadmap().slice(0, 1); // 1 task: 2026-11-14 09:00..12:00
+    const plan = makePlan(roadmap);
+    const serverEvents: any[] = [
+      {
+        id: 'gcal_drifted_1',
+        summary: 'friction — Lecture 1',
+        status: 'confirmed',
+        start: { dateTime: new Date('2026-11-14T15:00:00').toISOString() },
+        end: { dateTime: new Date('2026-11-14T18:00:00').toISOString() },
+        extendedProperties: {
+          private: {
+            levelupManaged: 'true',
+            levelupTaskId: 't_d14_1',
+            levelupPlanId: plan.id,
+          },
+        },
+      },
+    ];
+    let updateAttempts = 0;
+
+    const res = await syncScheduleWithRoadmap({
+      backlogPlan: plan,
+      todos: [
+        {
+          id: 't_d14_1',
+          text: 'friction — Lecture 1',
+          completed: false,
+          xpReward: 270,
+          type: 'Lecture',
+          subject: 'Physics',
+          chapter: 'friction',
+          lectureNumber: 1,
+          backlogPlanId: plan.id,
+          backlogChapterId: 'ch_fric',
+          backlogTaskType: 'lecture',
+          isBacklogTask: true,
+          calendarEventId: 'gcal_drifted_1',
+          calendarSynced: true,
+        },
+      ],
+      hasGoogleAuth: true,
+      todayStr: '2026-11-14',
+      calendarOps: {
+        fetchEventsDetailed: async () => ({ events: [...serverEvents], complete: true }),
+        updateEvent: async (id, start, end) => {
+          updateAttempts++;
+          if (updateAttempts === 1) return false; // transient 429 on first attempt
+          const ev = serverEvents.find((e) => e.id === id);
+          if (ev && start && end) {
+            ev.start = { dateTime: start.toISOString() };
+            ev.end = { dateTime: end.toISOString() };
+          }
+          return true;
+        },
+      },
+      syncOptions: {
+        batchSize: 1,
+        batchDelayMs: 0,
+        retryDelayMs: 0,
+        verifyAfterSync: true,
+        verifyDelayMs: 0,
+      },
+    });
+
+    expect(updateAttempts).toBe(2);
+    expect(res.failedGoogleCount).toBe(0);
+    expect(res.verificationComplete).toBe(true);
+    expect(res.verifiedGoogleCount).toBe(1);
+    expect(res.missingGoogleCount).toBe(0);
+  });
+
+  it('detects a silently dropped event during verification re-check, recovers it, and reports phased progress', async () => {
+    const roadmap = makeRoadmap(); // 6 tasks
+    const plan = makePlan(roadmap);
+    const serverEvents: any[] = [];
+    const phases: string[] = [];
+    let droppedOnce = false;
+
+    const res = await syncScheduleWithRoadmap({
+      backlogPlan: plan,
+      todos: [],
+      hasGoogleAuth: true,
+      todayStr: '2026-11-14',
+      calendarOps: {
+        fetchEventsDetailed: async () => ({ events: [...serverEvents], complete: true }),
+        createEventDirect: async (title, start, end, _type, _done, taskId, planId) => {
+          const id = `gcal_v_${serverEvents.length + 1}_${String(taskId)}`;
+          if (!droppedOnce && title.includes('Lecture 4')) {
+            // Simulate silent drop where create returned an ID but event is missing on verification read
+            droppedOnce = true;
+            return { id, startTime: start.toISOString(), endTime: end.toISOString() };
+          }
+          serverEvents.push({
+            id,
+            summary: title,
+            status: 'confirmed',
+            start: { dateTime: start.toISOString() },
+            end: { dateTime: end.toISOString() },
+            extendedProperties: {
+              private: {
+                levelupManaged: 'true',
+                levelupTaskId: String(taskId),
+                levelupPlanId: planId || '',
+              },
+            },
+          });
+          return { id, startTime: start.toISOString(), endTime: end.toISOString() };
+        },
+      },
+      syncOptions: {
+        batchSize: 2,
+        batchDelayMs: 0,
+        retryDelayMs: 0,
+        verifyAfterSync: true,
+        verifyDelayMs: 0,
+        onProgress: (info) => phases.push(info.phase),
+      },
+    });
+
+    expect(res.roadmapTaskCount).toBe(6);
+    expect(res.failedGoogleCount).toBe(0);
+    expect(res.verificationComplete).toBe(true);
+    expect(res.verifiedGoogleCount).toBe(6);
+    expect(res.missingGoogleCount).toBe(0);
+    expect(res.remainingGoogleEvents).toHaveLength(6);
+    expect(phases).toContain('fetching');
+    expect(phases).toContain('creating');
+    expect(phases).toContain('verifying');
+    expect(phases).toContain('done');
+  });
 });
 

@@ -395,11 +395,22 @@ const Profile = React.memo(function Profile() {
 
       // Authoritative roadmap sync when active backlogPlan exists
       if (backlogPlan && backlogPlan.roadmap && backlogPlan.roadmap.length > 0) {
+        let lastProgressUiAt = 0;
         const result = await syncScheduleWithRoadmap({
           backlogPlan,
           todos: todosRef.current,
           pendingTasks: pendingTasksRef.current,
           hasGoogleAuth: Boolean(token),
+          syncOptions: {
+            onProgress: (info) => {
+              const nowMs = Date.now();
+              if (info.phase === "verifying" || info.phase === "retrying" || nowMs - lastProgressUiAt >= 1200) {
+                lastProgressUiAt = nowMs;
+                setToastType("success");
+                setToastMessage(info.message);
+              }
+            },
+          },
         });
         if (result.abortedDueToFetchError) throw new Error(result.fetchError);
         const mergedFinalTodos = mergeSyncedTodosWithLatest(
@@ -423,9 +434,15 @@ const Profile = React.memo(function Profile() {
         if (!token) {
           showToast("Schedule synced strictly to your roadmap locally!", "success");
         } else if (result.failedGoogleCount > 0) {
-          showToast(`Synced ${result.createdGoogleCount + result.keptGoogleCount}/${result.roadmapTaskCount} events (${result.failedGoogleCount} rate-limited — click Sync again to finish).`, "error");
+          const verifiedNote = result.verificationComplete && result.verifiedGoogleCount !== undefined
+            ? `${result.verifiedGoogleCount}/${result.roadmapTaskCount} verified`
+            : `${result.createdGoogleCount + result.keptGoogleCount}/${result.roadmapTaskCount}`;
+          showToast(`Synced ${verifiedNote} events (${result.failedGoogleCount} pending — click Sync again to finish).`, "error");
         } else {
-          showToast(`Synced ${result.roadmapTaskCount} roadmap tasks to Google Calendar!`, "success");
+          const verifiedNote = result.verificationComplete && result.verifiedGoogleCount !== undefined
+            ? `verified all ${result.verifiedGoogleCount}/${result.roadmapTaskCount}`
+            : `synced ${result.roadmapTaskCount}`;
+          showToast(`Successfully ${verifiedNote} roadmap tasks to Google Calendar!`, "success");
         }
         setIsRescheduling(false);
         return;
